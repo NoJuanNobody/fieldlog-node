@@ -1,4 +1,5 @@
 mod agent;
+mod auth;
 mod identity;
 mod signal;
 mod store;
@@ -6,6 +7,7 @@ mod vad;
 mod voice;
 
 use agent::AgentHarness;
+use auth::AuthGate;
 use axum::{
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, Path as AxumPath, Query, State},
@@ -38,6 +40,7 @@ struct AppState {
     vad: NeuralVad,
     agent: AgentHarness,
     signal: SignalHub,
+    auth: AuthGate,
     http: reqwest::Client,
 }
 
@@ -139,6 +142,7 @@ async fn main() -> anyhow::Result<()> {
         .parse()?;
 
     let identity = NodeIdentity::load_or_create(&data_dir.join("identity.key"))?;
+    let auth = AuthGate::from_env(identity.node_id().as_bytes());
     let default_signal_url = env::var("FIELDLOG_SIGNAL_URL")
         .ok()
         .filter(|s| !s.trim().is_empty());
@@ -158,6 +162,7 @@ async fn main() -> anyhow::Result<()> {
         bind = %bind_addr,
         neural_vad = vad.is_enabled(),
         agent_harness = agent.is_enabled(),
+        allowlist_auth = auth.is_enabled(),
         "FieldLog IoT node starting"
     );
 
@@ -167,6 +172,7 @@ async fn main() -> anyhow::Result<()> {
         vad,
         agent,
         signal,
+        auth,
         http,
     });
 
@@ -176,6 +182,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/transcriptions", get(serve_transcriptions))
         .route("/epk", get(serve_epk))
         .route("/api/brand/{*path}", get(serve_brand_asset))
+        .route("/api/auth/me", get(auth_me))
+        .route("/api/auth/login", post(auth_login))
+        .route("/api/auth/logout", post(auth_logout))
         .route("/api/node/info", get(node_info))
         .route("/api/entries", get(list_entries).post(create_entry))
         .route("/api/entries/transcribe-all", post(transcribe_all_entries))
@@ -695,8 +704,10 @@ async fn sync_log(
 
 async fn agent_run(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(req): Json<AgentRunReq>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
     if req.prompt.trim().is_empty() {
         return Err((StatusCode::BAD_REQUEST, "empty prompt".to_string()));
     }
@@ -818,8 +829,10 @@ async fn add_peer(
 
 async fn voice_turn(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
     if body.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "empty audio".to_string()));
     }
@@ -894,8 +907,10 @@ async fn voice_turn(
 
 async fn voice_turn_stream(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
     if body.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "empty audio".to_string()));
     }
@@ -924,13 +939,64 @@ async fn voice_turn_stream(
 
 async fn voice_realtime_session(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
     let session = state
         .voice
         .create_realtime_session()
         .await
         .map_err(internal_err)?;
     Ok(Json(session))
+}
+
+#[derive(Deserialize)]
+struct LoginReq {
+    email: String,
+    #[serde(default)]
+    passcode: String,
+}
+
+async fn auth_me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Json<serde_json::Value> {
+    let email = state.auth.authenticated_email(&headers);
+    Json(serde_json::json!({
+        "auth_required": state.auth.is_enabled(),
+        "authenticated": email.is_some(),
+        "email": email
+    }))
+}
+
+async fn auth_login(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<LoginReq>,
+) -> Result<Response, (StatusCode, String)> {
+    if !state.auth.verify_credentials(&req.email, &req.passcode) {
+        return Err((StatusCode::UNAUTHORIZED, "Email not on allowlist or invalid passcode".to_string()));
+    }
+    let is_https = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.eq_ignore_ascii_case("https"))
+        .unwrap_or(false);
+    let cookie = state.auth.issue_session_cookie(&req.email, is_https);
+    let resp = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::SET_COOKIE, cookie)
+        .body(Body::from(serde_json::json!({"ok": true, "email": req.email.trim().to_ascii_lowercase()}).to_string()))
+        .map_err(internal_err)?;
+    Ok(resp)
+}
+
+async fn auth_logout(State(state): State<Arc<AppState>>) -> Result<Response, (StatusCode, String)> {
+    let resp = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::SET_COOKIE, state.auth.clear_session_cookie())
+        .body(Body::from(r#"{"ok":true}"#))
+        .map_err(internal_err)?;
+    Ok(resp)
 }
 
 async fn voice_reset(State(state): State<Arc<AppState>>) -> StatusCode {
