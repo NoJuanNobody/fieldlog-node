@@ -114,6 +114,231 @@
       stroke: var(--emerald);
     }
 
+    /* Top-right screen record toggle button */
+    #btn-screen {
+      position: fixed;
+      top: max(16px, env(safe-area-inset-top));
+      right: 140px;
+      width: 40px;
+      height: 40px;
+      z-index: 25;
+      background: var(--glass);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+    }
+
+    #btn-screen svg {
+      width: 18px;
+      height: 18px;
+    }
+
+    #btn-screen.active {
+      border-color: rgba(56, 189, 248, 0.78);
+      background: rgba(56, 189, 248, 0.24);
+      box-shadow: 0 0 18px rgba(56, 189, 248, 0.45);
+    }
+
+    #btn-screen.active svg {
+      stroke: var(--cyan);
+    }
+
+    /* Multi-input audio mixer popover */
+    #mixer-popover {
+      position: fixed;
+      top: max(64px, calc(env(safe-area-inset-top) + 48px));
+      right: 18px;
+      width: min(300px, calc(100vw - 36px));
+      background: rgba(12, 16, 14, 0.92);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 16px;
+      padding: 14px;
+      z-index: 35;
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      font-family: -apple-system, BlinkMacSystemFont, Inter, sans-serif;
+      color: #f2f5ef;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
+    }
+
+    #mixer-popover.open {
+      display: flex;
+    }
+
+    .mixer-title {
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #10b981;
+      font-family: ui-monospace, monospace;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .mixer-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 9px;
+      border-radius: 9px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    .mixer-row span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+    }
+
+    .mixer-row input[type="checkbox"] {
+      accent-color: #10b981;
+      width: 15px;
+      height: 15px;
+      cursor: pointer;
+    }
+
+    .mixer-slider-row {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 7px 9px;
+      border-radius: 9px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      font-size: 11.5px;
+    }
+
+    .mixer-slider-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      color: #d6ddd3;
+    }
+
+    .mixer-slider-head .pct {
+      font-family: ui-monospace, monospace;
+      font-size: 10.5px;
+      color: #10b981;
+    }
+
+    .mixer-slider-row input[type="range"] {
+      width: 100%;
+      accent-color: #10b981;
+      cursor: pointer;
+    }
+
+    .voice-knob-panel {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 10px;
+      margin-bottom: 8px;
+      border-radius: 10px;
+      background: rgba(16, 185, 129, 0.08);
+      border: 1px solid rgba(16, 185, 129, 0.28);
+    }
+
+    .voice-knob-info {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .voice-knob-title {
+      font-size: 11px;
+      font-weight: 600;
+      color: #e6efe9;
+      letter-spacing: 0.01em;
+    }
+
+    .voice-knob-val {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      font-weight: 700;
+      color: #34d399;
+    }
+
+    .voice-knob-hint {
+      font-size: 9.5px;
+      color: #8b9e93;
+    }
+
+    .rotary-knob {
+      width: 52px;
+      height: 52px;
+      flex-shrink: 0;
+      cursor: ns-resize;
+      user-select: none;
+      touch-action: none;
+      display: grid;
+      place-items: center;
+    }
+
+    .rotary-knob svg {
+      width: 52px;
+      height: 52px;
+      overflow: visible;
+    }
+
+    .mixer-divider {
+      height: 1px;
+      background: rgba(255, 255, 255, 0.1);
+      margin: 2px 0;
+    }
+
+    #screen-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      background: #050706;
+      display: none;
+      z-index: 5;
+    }
+
+    #screen-canvas.active {
+      display: block;
+    }
+
+    /* Top-right headphone/system audio toggle button */
+    #btn-headphones {
+      position: fixed;
+      top: max(16px, env(safe-area-inset-top));
+      right: 92px;
+      width: 40px;
+      height: 40px;
+      z-index: 25;
+      background: var(--glass);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+    }
+
+    #btn-headphones svg {
+      width: 18px;
+      height: 18px;
+    }
+
+    #btn-headphones.active {
+      border-color: rgba(16, 185, 129, 0.72);
+      background: rgba(16, 185, 129, 0.22);
+      box-shadow: 0 0 18px rgba(16, 185, 129, 0.42);
+    }
+
+    #btn-headphones.active svg {
+      stroke: var(--emerald);
+    }
+
     /* Top-right dashboard icon button */
     #btn-dashboard {
       position: fixed;
@@ -130,6 +355,19 @@
     #btn-dashboard svg {
       width: 18px;
       height: 18px;
+    }
+
+    /* Hide FieldLog Node menu button when native Sidekick is open & close the gap */
+    body.sidekick-open #btn-dashboard {
+      display: none !important;
+    }
+
+    body.sidekick-open #btn-headphones {
+      right: 44px;
+    }
+
+    body.sidekick-open #btn-screen {
+      right: 92px;
     }
 
     /* Top-right minimal node status indicator */
@@ -643,6 +881,7 @@
   <div id="stage">
     <video id="remote-video" autoplay playsinline></video>
     <video id="preview" autoplay playsinline muted></video>
+    <canvas id="screen-canvas" width="1280" height="720"></canvas>
   </div>
   <div id="call-bar">
     <button id="btn-call-accept" class="icon-btn call-accept" style="display:none;" aria-label="Accept incoming call">
@@ -665,6 +904,26 @@
       <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6a1 1 0 0 1 1-1h1V3H7v2h1a1 1 0 0 1 1 1z"></path>
     </svg>
   </button>
+  <button id="btn-screen" class="icon-btn" aria-label="Toggle screen recording for YouTube clips" title="Screen Record + Camera PiP (YouTube-ready)">
+    <svg viewBox="0 0 24 24">
+      <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+      <line x1="8" y1="21" x2="16" y2="21"></line>
+      <line x1="12" y1="17" x2="12" y2="21"></line>
+    </svg>
+  </button>
+  <button id="btn-headphones" class="icon-btn" aria-label="Open simultaneous multi-input audio mixer" title="Simultaneous Audio Inputs (Mac + Bluetooth + Phone + Headphones)">
+    <svg viewBox="0 0 24 24">
+      <path d="M3 18v-6a9 9 0 0 1 18 0v6"></path>
+      <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"></path>
+    </svg>
+  </button>
+  <div id="mixer-popover" aria-label="Audio input mixer">
+    <div class="mixer-title">
+      <span>Live Audio Mix</span>
+      <span id="mixer-count">0 active</span>
+    </div>
+    <div id="mixer-list"></div>
+  </div>
   <a id="btn-dashboard" class="icon-btn" href="/dashboard" aria-label="Open node dashboard">
     <svg viewBox="0 0 24 24">
       <line x1="4" y1="6" x2="20" y2="6"></line>
@@ -742,6 +1001,12 @@
     const preview = document.getElementById('preview');
     const recAura = document.getElementById('rec-aura');
     const btnFloat = document.getElementById('btn-float');
+    const btnScreen = document.getElementById('btn-screen');
+    const btnHeadphones = document.getElementById('btn-headphones');
+    const mixerPopover = document.getElementById('mixer-popover');
+    const mixerList = document.getElementById('mixer-list');
+    const mixerCount = document.getElementById('mixer-count');
+    const screenCanvas = document.getElementById('screen-canvas');
     const statusDot = document.getElementById('status-dot');
     const voiceHalo = document.getElementById('voice-halo');
     const btnRecord = document.getElementById('btn-record');
@@ -805,36 +1070,23 @@
 
     async function ensureCamera() {
       if (mediaStream) return mediaStream;
-      let audioConstraint = { echoCancellation: true, noiseSuppression: true };
       let videoConstraint = { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } };
       try {
-        // Avoid macOS Continuity Camera hijacking a nearby iPhone mic/camera when a built-in Mac device exists
         const devices = await navigator.mediaDevices.enumerateDevices();
-        const isContinuity = (d) => /iphone|ipad|continuity/i.test(d.label || '');
         const isBuiltIn = (d) => /macbook|built-in|facetime|internal/i.test(d.label || '');
-        const mics = devices.filter((d) => d.kind === 'audioinput' && d.deviceId);
         const cams = devices.filter((d) => d.kind === 'videoinput' && d.deviceId);
-        const savedMic = localStorage.getItem('fieldlog_mic_id');
-        const preferredMic =
-          (savedMic && mics.find((d) => d.deviceId === savedMic)) ||
-          mics.find((d) => isBuiltIn(d) && !isContinuity(d)) ||
-          mics.find((d) => !isContinuity(d));
-        const preferredCam =
-          cams.find((d) => isBuiltIn(d) && !isContinuity(d)) ||
-          cams.find((d) => !isContinuity(d));
-        if (preferredMic && preferredMic.deviceId !== 'default') {
-          audioConstraint = { deviceId: { ideal: preferredMic.deviceId }, echoCancellation: true, noiseSuppression: true };
-        }
+        const preferredCam = cams.find((d) => isBuiltIn(d)) || cams[0];
         if (preferredCam) {
           videoConstraint = { deviceId: { ideal: preferredCam.deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } };
         }
       } catch (_) {}
       mediaStream = await navigator.mediaDevices.getUserMedia({
         video: videoConstraint,
-        audio: audioConstraint
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
       });
       preview.srcObject = mediaStream;
       preview.classList.add('ready');
+      refreshAudioInputDevices().catch(() => {});
       return mediaStream;
     }
 
@@ -867,16 +1119,742 @@
       return new Promise((resolve) => posterCanvas.toBlob(resolve, 'image/jpeg', 0.78));
     }
 
+    // --- SIMULTANEOUS MULTI-INPUT AUDIO MIXER (Mac + Bluetooth + iPhone/Phone + Headphones) & SCREEN RECORDER ---
+    let sysAudioState = { native: false, enabled: false, active: false, screenActive: false, separateMusic: true, status: 'idle' };
+    let sysAudioStream = null; // browser getDisplayMedia audio track
+    let displayVideoStream = null; // browser getDisplayMedia video track
+    let displayVideoEl = null;
+    let screenModeActive = false;
+    let readyScreenImg = null;
+    let screenHasNativeFrame = false;
+    let screenCompositorRaf = null;
+
+    let detectedAudioInputs = [];
+    let disabledInputIds = new Set(JSON.parse(localStorage.getItem('fieldlog_disabled_mics') || '[]'));
+    let activeExtraMicStreams = [];
+
+    let sysAudioQueue = [];
+    let sysAudioQueueSamples = 0;
+    const MAX_SYS_QUEUE_SAMPLES = 16000 * 1.5; // cap latency at 1.5s
+    let sysAudioReadOffset = 0;
+
+    let musicAudioQueue = [];
+    let musicAudioQueueSamples = 0;
+    let musicAudioReadOffset = 0;
+    let musicPacketSeen = false;
+
+    let mixerCtx = null;
+    let mixerNodes = [];
+    let liveMicGainNode = null;
+    let liveSysGainNode = null;
+    let liveMusicGainNode = null;
+    let liveMusicDuckNode = null;
+    let duckMeterRaf = null;
+
+    let mixerCfg = { micGain: 1.7, voiceBoost: 1.7, sysGain: 1.0, musicGain: 0.35, musicEnabled: true, autoDuckMusic: true };
+    try {
+      const savedMixer = JSON.parse(localStorage.getItem('fieldlog_mixer_cfg') || '{}');
+      Object.assign(mixerCfg, savedMixer);
+      if (savedMixer.voiceBoost === undefined) {
+        mixerCfg.voiceBoost = 1.7;
+        if (savedMixer.micGain === undefined || savedMixer.micGain === 1.0) mixerCfg.micGain = 1.7;
+      }
+    } catch (_) {}
+
+    let realtimeGainNode = null;
+
+    function getVoiceBoostGain() {
+      const v = Number(mixerCfg.voiceBoost);
+      return Number.isFinite(v) ? Math.max(0.5, Math.min(2.5, v)) : 1.7;
+    }
+
+    function saveMixerCfg() {
+      try { localStorage.setItem('fieldlog_mixer_cfg', JSON.stringify(mixerCfg)); } catch (_) {}
+      applyLiveMixerGains();
+    }
+
+    function applyLiveMixerGains() {
+      const vb = getVoiceBoostGain();
+      if (mixerCtx) {
+        const t = mixerCtx.currentTime;
+        if (liveMicGainNode) liveMicGainNode.gain.setTargetAtTime(mixerCfg.micGain, t, 0.02);
+        if (liveSysGainNode) liveSysGainNode.gain.setTargetAtTime(mixerCfg.sysGain, t, 0.02);
+        if (liveMusicGainNode) {
+          liveMusicGainNode.gain.setTargetAtTime(mixerCfg.musicEnabled ? mixerCfg.musicGain : 0.0, t, 0.02);
+        }
+      }
+      if (audioCtx) {
+        const at = audioCtx.currentTime;
+        if (aiGainNode) aiGainNode.gain.setTargetAtTime(vb, at, 0.02);
+        if (realtimeGainNode) realtimeGainNode.gain.setTargetAtTime(vb, at, 0.02);
+      }
+    }
+
+    function saveDisabledInputs() {
+      try {
+        localStorage.setItem('fieldlog_disabled_mics', JSON.stringify(Array.from(disabledInputIds)));
+      } catch (_) {}
+    }
+
+    async function refreshAudioInputDevices() {
+      try {
+        const all = await navigator.mediaDevices.enumerateDevices();
+        const rawMics = all.filter((d) => d.kind === 'audioinput' && d.deviceId);
+        // Deduplicate synthetic 'default'/'communications' aliases when specific physical devices exist
+        const realMics = rawMics.filter((d) => d.deviceId !== 'default' && d.deviceId !== 'communications');
+        detectedAudioInputs = realMics.length > 0 ? realMics : rawMics;
+        renderMixerPopover();
+      } catch (_) {}
+    }
+
+    if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+      navigator.mediaDevices.addEventListener('devicechange', () => {
+        refreshAudioInputDevices().catch(() => {});
+      });
+    }
+
+    function renderMixerPopover() {
+      if (!mixerList) return;
+      mixerList.innerHTML = '';
+      let activeCount = 0;
+
+      // Rotary Voice Boost Knob (+70% default, 50%–250% range)
+      const knobPanel = document.createElement('div');
+      knobPanel.className = 'voice-knob-panel';
+      const vbInit = getVoiceBoostGain();
+      const boostPct = Math.round((vbInit - 1) * 100);
+      const boostSign = boostPct >= 0 ? `+${boostPct}%` : `${boostPct}%`;
+      knobPanel.innerHTML = `
+        <div class="voice-knob-info">
+          <div class="voice-knob-title">🔊 Voice Boost Knob</div>
+          <div class="voice-knob-val">${Math.round(vbInit * 100)}% (${boostSign})</div>
+          <div class="voice-knob-hint">Drag up/down · Dbl-click +70%</div>
+        </div>
+        <div class="rotary-knob" title="Drag vertically or scroll to adjust Voice Boost (double-click to reset to 170%)">
+          <svg viewBox="0 0 64 64">
+            <circle cx="32" cy="32" r="24" fill="#0d1411" stroke="rgba(255,255,255,0.12)" stroke-width="4" />
+            <circle class="knob-arc" cx="32" cy="32" r="24" fill="none" stroke="#10b981" stroke-width="4" stroke-linecap="round" stroke-dasharray="113 151" transform="rotate(135 32 32)" />
+            <g class="knob-dial" transform="rotate(0 32 32)">
+              <circle cx="32" cy="32" r="16" fill="#17231e" stroke="rgba(255,255,255,0.18)" stroke-width="1.2" />
+              <line x1="32" y1="32" x2="32" y2="18" stroke="#34d399" stroke-width="2.5" stroke-linecap="round" />
+            </g>
+          </svg>
+        </div>
+      `;
+      const knobEl = knobPanel.querySelector('.rotary-knob');
+      const knobValEl = knobPanel.querySelector('.voice-knob-val');
+      const knobArc = knobPanel.querySelector('.knob-arc');
+      const knobDial = knobPanel.querySelector('.knob-dial');
+      const updateKnobVisual = (val) => {
+        const clamped = Math.max(0.5, Math.min(2.5, Math.round(val * 20) / 20));
+        const norm = (clamped - 0.5) / 2.0;
+        const deg = -135 + norm * 270;
+        const arcLen = Math.max(2, norm * 113);
+        knobArc.setAttribute('stroke-dasharray', `${arcLen.toFixed(1)} 151`);
+        knobDial.setAttribute('transform', `rotate(${deg.toFixed(1)} 32 32)`);
+        const delta = Math.round((clamped - 1) * 100);
+        knobValEl.textContent = `${Math.round(clamped * 100)}% (${delta >= 0 ? '+' : ''}${delta}%)`;
+      };
+      updateKnobVisual(vbInit);
+
+      const setVoiceBoost = (nextVal) => {
+        const clamped = Math.max(0.5, Math.min(2.5, Math.round(nextVal * 20) / 20));
+        mixerCfg.voiceBoost = clamped;
+        mixerCfg.micGain = clamped;
+        updateKnobVisual(clamped);
+        saveMixerCfg();
+        const micRange = mixerList.querySelector('input[data-key="micGain"]');
+        if (micRange) {
+          micRange.value = clamped;
+          const pctEl = micRange.parentElement?.querySelector('.pct');
+          if (pctEl) pctEl.textContent = `${Math.round(clamped * 100)}%`;
+        }
+      };
+
+      let knobDragY = null;
+      let knobStartVal = vbInit;
+      knobEl.addEventListener('pointerdown', (ev) => {
+        ev.preventDefault();
+        knobEl.setPointerCapture(ev.pointerId);
+        knobDragY = ev.clientY;
+        knobStartVal = getVoiceBoostGain();
+      });
+      knobEl.addEventListener('pointermove', (ev) => {
+        if (knobDragY === null) return;
+        const dy = knobDragY - ev.clientY;
+        setVoiceBoost(knobStartVal + dy * 0.012);
+      });
+      knobEl.addEventListener('pointerup', () => { knobDragY = null; });
+      knobEl.addEventListener('pointercancel', () => { knobDragY = null; });
+      knobEl.addEventListener('wheel', (ev) => {
+        ev.preventDefault();
+        setVoiceBoost(getVoiceBoostGain() + (ev.deltaY < 0 ? 0.05 : -0.05));
+      }, { passive: false });
+      knobEl.addEventListener('dblclick', () => setVoiceBoost(1.7));
+      mixerList.appendChild(knobPanel);
+
+      // Bus Volume Sliders (Mics, System/Calls, Music Apps)
+      const addSlider = (label, key, maxVal) => {
+        const wrap = document.createElement('div');
+        wrap.className = 'mixer-slider-row';
+        const pctVal = Math.round((mixerCfg[key] ?? 1.0) * 100);
+        wrap.innerHTML = `<div class="mixer-slider-head"><span>${label}</span><span class="pct">${pctVal}%</span></div><input data-key="${key}" type="range" min="0" max="${maxVal}" step="0.05" value="${mixerCfg[key] ?? 1.0}" />`;
+        const inp = wrap.querySelector('input');
+        const pct = wrap.querySelector('.pct');
+        inp.addEventListener('input', () => {
+          mixerCfg[key] = parseFloat(inp.value);
+          if (key === 'micGain') {
+            mixerCfg.voiceBoost = Math.max(0.5, Math.min(2.5, mixerCfg.micGain));
+            updateKnobVisual(mixerCfg.voiceBoost);
+          }
+          pct.textContent = `${Math.round(mixerCfg[key] * 100)}%`;
+          saveMixerCfg();
+        });
+        mixerList.appendChild(wrap);
+      };
+
+      addSlider('🎙️ Microphones', 'micGain', '2.5');
+      addSlider('🎧 System / Calls', 'sysGain', '1.5');
+      addSlider(`🎵 Music Apps${musicPacketSeen ? ' (live)' : ''}`, 'musicGain', '1.0');
+
+      const musicToggleRow = document.createElement('label');
+      musicToggleRow.className = 'mixer-row';
+      musicToggleRow.innerHTML = `<span>🎵 Route Music Apps into Mix</span><input type="checkbox" ${mixerCfg.musicEnabled ? 'checked' : ''} />`;
+      musicToggleRow.querySelector('input').addEventListener('change', (ev) => {
+        mixerCfg.musicEnabled = ev.target.checked;
+        saveMixerCfg();
+        renderMixerPopover();
+      });
+      mixerList.appendChild(musicToggleRow);
+
+      const duckRow = document.createElement('label');
+      duckRow.className = 'mixer-row';
+      duckRow.innerHTML = `<span>🔉 Auto-Duck Music on Speech</span><input type="checkbox" ${mixerCfg.autoDuckMusic ? 'checked' : ''} />`;
+      duckRow.querySelector('input').addEventListener('change', (ev) => {
+        mixerCfg.autoDuckMusic = ev.target.checked;
+        saveMixerCfg();
+      });
+      mixerList.appendChild(duckRow);
+
+      const div = document.createElement('div');
+      div.className = 'mixer-divider';
+      mixerList.appendChild(div);
+
+      // 1. Headphone / System Audio (Bluetooth / Speakers / Apps)
+      const sysOn = hasHeadphoneAudioSource() || (sysAudioState.native && sysAudioState.enabled);
+      if (sysOn) activeCount++;
+      if (mixerCfg.musicEnabled && sysOn) activeCount++;
+      const sysRow = document.createElement('label');
+      sysRow.className = 'mixer-row';
+      const sysStatusTag = sysAudioState.status && sysAudioState.status.startsWith('perm_needed')
+        ? ' (Grant Perm)'
+        : '';
+      sysRow.innerHTML = `<span>🎧 System Audio Bus${sysStatusTag}</span><input type="checkbox" ${sysOn ? 'checked' : ''} />`;
+      sysRow.querySelector('input').addEventListener('change', () => toggleHeadphoneAudioSource());
+      mixerList.appendChild(sysRow);
+
+      // 2. All detected physical microphones (Built-in + Bluetooth + iPhone/Phone + USB) simultaneously!
+      for (const dev of detectedAudioInputs) {
+        const enabled = !disabledInputIds.has(dev.deviceId);
+        if (enabled) activeCount++;
+        const label = dev.label || `Mic (${dev.deviceId.slice(0, 6)})`;
+        const icon = /iphone|ipad|continuity/i.test(label) ? '📱'
+          : /airpods|bluetooth|beats|bose|sony|jabra|headset/i.test(label) ? '🎧'
+          : '🎙️';
+        const row = document.createElement('label');
+        row.className = 'mixer-row';
+        row.innerHTML = `<span title="${label}">${icon} ${label}</span><input type="checkbox" ${enabled ? 'checked' : ''} />`;
+        row.querySelector('input').addEventListener('change', (ev) => {
+          if (ev.target.checked) disabledInputIds.delete(dev.deviceId);
+          else disabledInputIds.add(dev.deviceId);
+          saveDisabledInputs();
+          renderMixerPopover();
+        });
+        mixerList.appendChild(row);
+      }
+
+      if (mixerCount) mixerCount.textContent = `${activeCount} active`;
+      if (btnHeadphones) btnHeadphones.classList.toggle('active', activeCount > 0);
+    }
+
+    window.__fieldlogSystemAudioState = function(st) {
+      sysAudioState = Object.assign(sysAudioState, st || {});
+      if (typeof sysAudioState.screenActive === 'boolean') {
+        screenModeActive = sysAudioState.screenActive;
+        updateScreenVisualState();
+      }
+      renderMixerPopover();
+    };
+
+    window.__fieldlogPushScreenFrame = function(b64) {
+      if (!b64 || !screenModeActive) return;
+      const next = new Image();
+      next.onload = () => {
+        readyScreenImg = next;
+        screenHasNativeFrame = true;
+      };
+      next.src = 'data:image/jpeg;base64,' + b64;
+    };
+
+    function updateScreenVisualState() {
+      if (btnScreen) btnScreen.classList.toggle('active', screenModeActive);
+      if (screenCanvas) screenCanvas.classList.toggle('active', screenModeActive);
+      if (screenModeActive) {
+        startScreenCompositor();
+      } else {
+        stopScreenCompositor();
+      }
+    }
+
+    function startScreenCompositor() {
+      if (screenCompositorRaf || !screenCanvas) return;
+      const ctx = screenCanvas.getContext('2d');
+      const drawLoop = () => {
+        if (!screenModeActive) {
+          screenCompositorRaf = null;
+          return;
+        }
+        const cw = screenCanvas.width;
+        const ch = screenCanvas.height;
+        ctx.fillStyle = '#050706';
+        ctx.fillRect(0, 0, cw, ch);
+
+        // Draw screen source (either browser getDisplayMedia video or native macOS ScreenCaptureKit double-buffered frame)
+        if (displayVideoEl && displayVideoEl.readyState >= 2) {
+          ctx.drawImage(displayVideoEl, 0, 0, cw, ch);
+        } else if (screenHasNativeFrame && readyScreenImg && readyScreenImg.naturalWidth > 0) {
+          ctx.drawImage(readyScreenImg, 0, 0, cw, ch);
+        }
+
+        // Composite rounded Camera PiP in bottom-right corner for YouTube-ready clips
+        if (preview && preview.readyState >= 2 && preview.videoWidth > 0) {
+          const pipW = Math.round(cw * 0.20);
+          const pipH = Math.round(pipW * (preview.videoHeight / preview.videoWidth));
+          const x = cw - pipW - 22;
+          const y = ch - pipH - 22;
+          ctx.save();
+          ctx.beginPath();
+          ctx.roundRect(x, y, pipW, pipH, 16);
+          ctx.clip();
+          ctx.translate(x + pipW, y);
+          ctx.scale(-1, 1);
+          ctx.drawImage(preview, 0, 0, pipW, pipH);
+          ctx.restore();
+          ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.roundRect(x, y, pipW, pipH, 16);
+          ctx.stroke();
+        }
+        screenCompositorRaf = requestAnimationFrame(drawLoop);
+      };
+      screenCompositorRaf = requestAnimationFrame(drawLoop);
+    }
+
+    function stopScreenCompositor() {
+      if (screenCompositorRaf) {
+        cancelAnimationFrame(screenCompositorRaf);
+        screenCompositorRaf = null;
+      }
+      screenHasNativeFrame = false;
+    }
+
+    async function toggleScreenRecordMode() {
+      chime(620, 0.06, 0.04);
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.screenCaptureToggle) {
+        window.webkit.messageHandlers.screenCaptureToggle.postMessage({});
+        return;
+      }
+      // Browser screen capture (Chrome/Edge/Safari)
+      if (displayVideoStream) {
+        displayVideoStream.getTracks().forEach((t) => t.stop());
+        displayVideoStream = null;
+        displayVideoEl = null;
+        screenModeActive = false;
+        updateScreenVisualState();
+        return;
+      }
+      try {
+        const disp = await navigator.mediaDevices.getDisplayMedia({
+          video: { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+          audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+        });
+        displayVideoStream = disp;
+        displayVideoEl = document.createElement('video');
+        displayVideoEl.srcObject = new MediaStream(disp.getVideoTracks());
+        displayVideoEl.muted = true;
+        await displayVideoEl.play();
+        if (disp.getAudioTracks().length > 0) {
+          sysAudioStream = new MediaStream(disp.getAudioTracks());
+        }
+        disp.getVideoTracks()[0].onended = () => {
+          displayVideoStream = null;
+          displayVideoEl = null;
+          screenModeActive = false;
+          updateScreenVisualState();
+          renderMixerPopover();
+        };
+        screenModeActive = true;
+        updateScreenVisualState();
+        renderMixerPopover();
+      } catch (_) {}
+    }
+
+    if (btnScreen) {
+      btnScreen.addEventListener('click', toggleScreenRecordMode);
+    }
+
+    function decodePcm16Base64(b64) {
+      const bin = atob(b64);
+      const len = bin.length;
+      const u8 = new Uint8Array(len);
+      for (let i = 0; i < len; i++) u8[i] = bin.charCodeAt(i);
+      const view = new DataView(u8.buffer);
+      const n = Math.floor(len / 2);
+      const f32 = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        f32[i] = view.getInt16(i * 2, true) / 32768.0;
+      }
+      return f32;
+    }
+
+    window.__fieldlogPushSystemAudio = function(b64) {
+      if (!b64) return;
+      try {
+        const f32 = decodePcm16Base64(b64);
+        sysAudioQueue.push(f32);
+        sysAudioQueueSamples += f32.length;
+        while (sysAudioQueueSamples > MAX_SYS_QUEUE_SAMPLES && sysAudioQueue.length > 1) {
+          const dropped = sysAudioQueue.shift();
+          sysAudioQueueSamples -= dropped.length;
+          sysAudioReadOffset = 0;
+        }
+      } catch (_) {}
+    };
+
+    window.__fieldlogPushMusicAudio = function(b64) {
+      if (!b64) return;
+      try {
+        if (!musicPacketSeen) {
+          musicPacketSeen = true;
+          renderMixerPopover();
+        }
+        const f32 = decodePcm16Base64(b64);
+        musicAudioQueue.push(f32);
+        musicAudioQueueSamples += f32.length;
+        while (musicAudioQueueSamples > MAX_SYS_QUEUE_SAMPLES && musicAudioQueue.length > 1) {
+          const dropped = musicAudioQueue.shift();
+          musicAudioQueueSamples -= dropped.length;
+          musicAudioReadOffset = 0;
+        }
+      } catch (_) {}
+    };
+
+    function hasHeadphoneAudioSource() {
+      return Boolean(
+        (sysAudioState.native && sysAudioState.active) ||
+        (sysAudioStream && sysAudioStream.getAudioTracks().some((t) => t.readyState === 'live'))
+      );
+    }
+
+    async function toggleHeadphoneAudioSource() {
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.systemAudioToggle) {
+        window.webkit.messageHandlers.systemAudioToggle.postMessage({});
+        return;
+      }
+      if (sysAudioStream) {
+        sysAudioStream.getTracks().forEach((t) => t.stop());
+        sysAudioStream = null;
+        renderMixerPopover();
+        return;
+      }
+      try {
+        const disp = await navigator.mediaDevices.getDisplayMedia({
+          audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+          video: true
+        });
+        disp.getVideoTracks().forEach((t) => t.stop());
+        const audioTracks = disp.getAudioTracks();
+        if (audioTracks.length === 0) {
+          setStatus('error');
+          return;
+        }
+        sysAudioStream = new MediaStream(audioTracks);
+        audioTracks[0].onended = () => {
+          sysAudioStream = null;
+          renderMixerPopover();
+        };
+        renderMixerPopover();
+      } catch (_) {}
+    }
+
+    if (btnHeadphones) {
+      btnHeadphones.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        chime(560, 0.05, 0.04);
+        refreshAudioInputDevices().catch(() => {});
+        if (mixerPopover) mixerPopover.classList.toggle('open');
+      });
+      document.addEventListener('click', (ev) => {
+        if (mixerPopover && mixerPopover.classList.contains('open') && !mixerPopover.contains(ev.target) && ev.target !== btnHeadphones) {
+          mixerPopover.classList.remove('open');
+        }
+      });
+    }
+
+    function teardownRecordingMixer() {
+      if (duckMeterRaf) {
+        cancelAnimationFrame(duckMeterRaf);
+        duckMeterRaf = null;
+      }
+      liveMicGainNode = null;
+      liveSysGainNode = null;
+      liveMusicGainNode = null;
+      liveMusicDuckNode = null;
+      for (const s of activeExtraMicStreams) {
+        try { s.getTracks().forEach((t) => t.stop()); } catch (_) {}
+      }
+      activeExtraMicStreams = [];
+      for (const n of mixerNodes) {
+        try { n.disconnect(); } catch (_) {}
+      }
+      mixerNodes = [];
+      if (mixerCtx) {
+        try { mixerCtx.close(); } catch (_) {}
+        mixerCtx = null;
+      }
+    }
+
+    // Build a simultaneous multi-input recording stream:
+    //   Left (FL)  = ALL enabled microphones simultaneously (Mac + Bluetooth + iPhone/Phone + USB)
+    //   Right (FR) = Headphone / System Audio (ScreenCaptureKit / Display audio)
+    //   Video      = Screen + Camera PiP (when Screen mode active) OR Camera viewfinder
+    async function buildRecordingStream(camStream) {
+      teardownRecordingMixer();
+      await refreshAudioInputDevices();
+      const useHeadphones = hasHeadphoneAudioSource();
+
+      try {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        mixerCtx = new Ctx({ sampleRate: 48000 });
+        if (mixerCtx.state === 'suspended') await mixerCtx.resume();
+
+        const merger = mixerCtx.createChannelMerger(2);
+        const dest = mixerCtx.createMediaStreamDestination();
+        merger.connect(dest);
+        mixerNodes.push(merger, dest);
+
+        // Shared mic bus with live slider gain + limiter/compressor + 85Hz highpass
+        const micBus = mixerCtx.createGain();
+        micBus.gain.value = 1.0;
+        liveMicGainNode = mixerCtx.createGain();
+        liveMicGainNode.gain.value = mixerCfg.micGain;
+        const micAnalyser = mixerCtx.createAnalyser();
+        micAnalyser.fftSize = 512;
+        const micComp = mixerCtx.createDynamicsCompressor();
+        micComp.threshold.value = -16;
+        micComp.knee.value = 12;
+        micComp.ratio.value = 4;
+        const micHp = mixerCtx.createBiquadFilter();
+        micHp.type = 'highpass';
+        micHp.frequency.value = 85;
+        micBus.connect(micHp);
+        micHp.connect(micComp);
+        micComp.connect(liveMicGainNode);
+        liveMicGainNode.connect(micAnalyser);
+        liveMicGainNode.connect(merger, 0, 0);
+        if (!useHeadphones) {
+          liveMicGainNode.connect(merger, 0, 1);
+        }
+        mixerNodes.push(micBus, micHp, micComp, liveMicGainNode, micAnalyser);
+
+        // Open EVERY enabled microphone simultaneously (Mac + Bluetooth + iPhone Continuity + USB)
+        const enabledMics = detectedAudioInputs.filter((d) => !disabledInputIds.has(d.deviceId));
+        let connectedMics = 0;
+        const openedStreams = await Promise.all(
+          enabledMics.map((dev) =>
+            navigator.mediaDevices.getUserMedia({
+              audio: {
+                deviceId: { exact: dev.deviceId },
+                echoCancellation: true,
+                noiseSuppression: true,
+                autoGainControl: true
+              }
+            }).catch(() => null)
+          )
+        );
+        for (const s of openedStreams) {
+          if (!s || s.getAudioTracks().length === 0) continue;
+          activeExtraMicStreams.push(s);
+          const src = mixerCtx.createMediaStreamSource(s);
+          src.connect(micBus);
+          mixerNodes.push(src);
+          connectedMics++;
+        }
+        // Fallback to primary camera mic track if no explicit device streams opened
+        if (connectedMics === 0 && camStream.getAudioTracks().length > 0) {
+          const fallbackSrc = mixerCtx.createMediaStreamSource(new MediaStream(camStream.getAudioTracks()));
+          fallbackSrc.connect(micBus);
+          mixerNodes.push(fallbackSrc);
+          connectedMics = 1;
+        }
+        // Normalize mic bus gain gently when multiple mics are active simultaneously
+        if (connectedMics > 1) {
+          micBus.gain.value = Math.min(1.0, 1.35 / Math.sqrt(connectedMics));
+        }
+
+        // Channel 1 (Right): Headphone/System Audio Bus + Dedicated Auto-Ducked Music Apps Bus
+        if (useHeadphones) {
+          liveSysGainNode = mixerCtx.createGain();
+          liveSysGainNode.gain.value = mixerCfg.sysGain;
+          const sysAnalyser = mixerCtx.createAnalyser();
+          sysAnalyser.fftSize = 512;
+          const sysHp = mixerCtx.createBiquadFilter();
+          sysHp.type = 'highpass';
+          sysHp.frequency.value = 100;
+          const sysLp = mixerCtx.createBiquadFilter();
+          sysLp.type = 'lowpass';
+          sysLp.frequency.value = 7600;
+          sysHp.connect(sysLp);
+          sysLp.connect(liveSysGainNode);
+          liveSysGainNode.connect(sysAnalyser);
+          liveSysGainNode.connect(merger, 0, 1);
+          mixerNodes.push(sysHp, sysLp, liveSysGainNode, sysAnalyser);
+
+          if (sysAudioStream && sysAudioStream.getAudioTracks().some((t) => t.readyState === 'live')) {
+            const sysSrc = mixerCtx.createMediaStreamSource(sysAudioStream);
+            sysSrc.connect(sysHp);
+            mixerNodes.push(sysSrc);
+          } else {
+            sysAudioQueue = [];
+            sysAudioQueueSamples = 0;
+            sysAudioReadOffset = 0;
+            const ratio = 16000 / mixerCtx.sampleRate;
+            let fracPos = 0;
+            let lastSample = 0;
+            const pullNode = mixerCtx.createScriptProcessor(2048, 0, 1);
+            pullNode.onaudioprocess = (ev) => {
+              const out = ev.outputBuffer.getChannelData(0);
+              for (let i = 0; i < out.length; i++) {
+                fracPos += ratio;
+                while (fracPos >= 1.0) {
+                  fracPos -= 1.0;
+                  if (sysAudioQueue.length > 0) {
+                    const head = sysAudioQueue[0];
+                    lastSample = head[sysAudioReadOffset++];
+                    sysAudioQueueSamples = Math.max(0, sysAudioQueueSamples - 1);
+                    if (sysAudioReadOffset >= head.length) {
+                      sysAudioQueue.shift();
+                      sysAudioReadOffset = 0;
+                    }
+                  } else {
+                    lastSample *= 0.96;
+                  }
+                }
+                out[i] = lastSample;
+              }
+            };
+            pullNode.connect(sysHp);
+            mixerNodes.push(pullNode);
+          }
+
+          // Dedicated Music Apps Bus (Spotify, Apple Music, Tidal, SoundCloud) with Auto-Ducking sidechain!
+          musicAudioQueue = [];
+          musicAudioQueueSamples = 0;
+          musicAudioReadOffset = 0;
+          liveMusicGainNode = mixerCtx.createGain();
+          liveMusicGainNode.gain.value = mixerCfg.musicEnabled ? mixerCfg.musicGain : 0.0;
+          liveMusicDuckNode = mixerCtx.createGain();
+          liveMusicDuckNode.gain.value = 1.0;
+          const mRatio = 16000 / mixerCtx.sampleRate;
+          let mFrac = 0;
+          let mLast = 0;
+          const musicPull = mixerCtx.createScriptProcessor(2048, 0, 1);
+          musicPull.onaudioprocess = (ev) => {
+            const out = ev.outputBuffer.getChannelData(0);
+            for (let i = 0; i < out.length; i++) {
+              mFrac += mRatio;
+              while (mFrac >= 1.0) {
+                mFrac -= 1.0;
+                if (musicAudioQueue.length > 0) {
+                  const head = musicAudioQueue[0];
+                  mLast = head[musicAudioReadOffset++];
+                  musicAudioQueueSamples = Math.max(0, musicAudioQueueSamples - 1);
+                  if (musicAudioReadOffset >= head.length) {
+                    musicAudioQueue.shift();
+                    musicAudioReadOffset = 0;
+                  }
+                } else {
+                  mLast *= 0.96;
+                }
+              }
+              out[i] = mLast;
+            }
+          };
+          musicPull.connect(liveMusicDuckNode);
+          liveMusicDuckNode.connect(liveMusicGainNode);
+          liveMusicGainNode.connect(merger, 0, 1);
+          mixerNodes.push(musicPull, liveMusicDuckNode, liveMusicGainNode);
+
+          // Real-time Auto-Duck sidechain: ducks Music Apps to 15% whenever Mic or System Call speaks
+          const micBuf = new Float32Array(micAnalyser.fftSize);
+          const sysBuf = new Float32Array(sysAnalyser.fftSize);
+          let lastSpeechAt = 0;
+          const duckTick = () => {
+            if (!mixerCtx || !liveMusicDuckNode) return;
+            micAnalyser.getFloatTimeDomainData(micBuf);
+            sysAnalyser.getFloatTimeDomainData(sysBuf);
+            let mSum = 0, sSum = 0;
+            for (let i = 0; i < micBuf.length; i++) mSum += micBuf[i] * micBuf[i];
+            for (let i = 0; i < sysBuf.length; i++) sSum += sysBuf[i] * sysBuf[i];
+            const micRms = Math.sqrt(mSum / micBuf.length);
+            const sysRms = Math.sqrt(sSum / sysBuf.length);
+            const now = performance.now();
+            if (micRms > 0.018 || sysRms > 0.018) lastSpeechAt = now;
+            const shouldDuck = mixerCfg.autoDuckMusic && (now - lastSpeechAt < 450);
+            const target = shouldDuck ? 0.15 : 1.0;
+            liveMusicDuckNode.gain.setTargetAtTime(target, mixerCtx.currentTime, shouldDuck ? 0.04 : 0.22);
+            duckMeterRaf = requestAnimationFrame(duckTick);
+          };
+          duckMeterRaf = requestAnimationFrame(duckTick);
+        }
+
+        // Choose video source: Screen + Camera PiP canvas when Screen mode is ON, else Camera
+        let videoTracks = camStream.getVideoTracks();
+        if (screenModeActive && screenCanvas && screenCanvas.captureStream) {
+          startScreenCompositor();
+          const canvasStream = screenCanvas.captureStream(24);
+          if (canvasStream.getVideoTracks().length > 0) {
+            videoTracks = canvasStream.getVideoTracks();
+          }
+        }
+
+        const combinedTracks = [
+          ...videoTracks,
+          ...dest.stream.getAudioTracks()
+        ];
+        return {
+          stream: new MediaStream(combinedTracks),
+          audioMode: useHeadphones ? 'mic+headphones' : (connectedMics > 1 ? 'multi-mic' : 'mic'),
+          videoBitrate: screenModeActive ? 3500000 : 1800000
+        };
+      } catch (_) {
+        teardownRecordingMixer();
+        return { stream: camStream, audioMode: 'mic', videoBitrate: 1800000 };
+      }
+    }
+
     // --- LONG-FORM STREAMING VIDEO FIELD LOG ---
     async function startRecording() {
       try {
-        const stream = await ensureCamera();
+        const camStream = await ensureCamera();
+        const { stream, audioMode, videoBitrate } = await buildRecordingStream(camStream);
         const mimeType = pickVideoMime();
 
         const res = await fetch('/api/entries', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ mime_type: mimeType.split(';')[0] })
+          body: JSON.stringify({ mime_type: mimeType.split(';')[0], audio_mode: audioMode })
         });
         if (!res.ok) throw new Error('create failed');
         const manifest = await res.json();
@@ -893,7 +1871,7 @@
 
         uploadChain = Promise.resolve();
         chunkStartTime = Date.now();
-        videoRecorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 1800000 });
+        videoRecorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: videoBitrate || 1800000 });
 
         videoRecorder.ondataavailable = (ev) => {
           if (!ev.data || ev.data.size === 0 || !activeEntryId) return;
@@ -938,6 +1916,7 @@
         videoRecorder.onstop = resolve;
         videoRecorder.stop();
       });
+      teardownRecordingMixer();
 
       setStatus('syncing');
       await uploadChain;
@@ -1153,8 +2132,15 @@
         if (audioCtx.state === 'suspended') await audioCtx.resume();
 
         aiGainNode = audioCtx.createGain();
-        aiGainNode.gain.setValueAtTime(1.0, audioCtx.currentTime);
-        aiGainNode.connect(audioCtx.destination);
+        aiGainNode.gain.setValueAtTime(getVoiceBoostGain(), audioCtx.currentTime);
+        const aiLimiter = audioCtx.createDynamicsCompressor();
+        aiLimiter.threshold.setValueAtTime(-3, audioCtx.currentTime);
+        aiLimiter.knee.setValueAtTime(6, audioCtx.currentTime);
+        aiLimiter.ratio.setValueAtTime(12, audioCtx.currentTime);
+        aiLimiter.attack.setValueAtTime(0.003, audioCtx.currentTime);
+        aiLimiter.release.setValueAtTime(0.12, audioCtx.currentTime);
+        aiGainNode.connect(aiLimiter);
+        aiLimiter.connect(audioCtx.destination);
 
         let nextPlayTime = 0;
         let startedSpeaking = false;
@@ -1220,7 +2206,7 @@
               if (isDucked && !bargedIn) {
                 isDucked = false;
                 aiGainNode.gain.cancelScheduledValues(t);
-                aiGainNode.gain.setTargetAtTime(1.0, t, 0.16);
+                aiGainNode.gain.setTargetAtTime(getVoiceBoostGain(), t, 0.16);
               }
             }
           });
@@ -1316,7 +2302,25 @@
       realtimePc = pc;
       realtimeAudioEl = document.createElement('audio');
       realtimeAudioEl.autoplay = true;
-      pc.ontrack = (e) => { realtimeAudioEl.srcObject = e.streams[0]; };
+      pc.ontrack = async (e) => {
+        realtimeAudioEl.srcObject = e.streams[0];
+        try {
+          if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+          if (audioCtx.state === 'suspended') await audioCtx.resume();
+          const rtSrc = audioCtx.createMediaStreamSource(e.streams[0]);
+          realtimeGainNode = audioCtx.createGain();
+          realtimeGainNode.gain.setValueAtTime(getVoiceBoostGain(), audioCtx.currentTime);
+          const rtLimiter = audioCtx.createDynamicsCompressor();
+          rtLimiter.threshold.setValueAtTime(-3, audioCtx.currentTime);
+          rtLimiter.ratio.setValueAtTime(12, audioCtx.currentTime);
+          rtSrc.connect(realtimeGainNode);
+          realtimeGainNode.connect(rtLimiter);
+          rtLimiter.connect(audioCtx.destination);
+          realtimeAudioEl.muted = true;
+        } catch (_) {
+          realtimeAudioEl.muted = false;
+        }
+      };
 
       const stream = await ensureCamera();
       stream.getAudioTracks().forEach((track) => pc.addTrack(track, stream));
@@ -1375,23 +2379,55 @@
 
     btnVoice.addEventListener('click', toggleVoice);
 
-    // --- ZERO-TEXT VISUAL VAULT ---
+    // --- ZERO-TEXT VISUAL VAULT (federates local Mac node when in Cloud mode) ---
+    const LOCAL_NODE_BASE = window.__fieldlogLocalBase || '';
+    function isCloudOrigin() {
+      return Boolean(LOCAL_NODE_BASE) && !['localhost', '127.0.0.1'].includes(window.location.hostname);
+    }
+
+    async function fetchFederatedEntries() {
+      const primary = await fetch('/api/entries').then((r) => r.ok ? r.json() : []).catch(() => []);
+      const merged = (Array.isArray(primary) ? primary : []).map((e) => ({ ...e, __base: '' }));
+      const seen = new Set(merged.map((e) => e.entry_id));
+      if (isCloudOrigin()) {
+        try {
+          const ctrl = new AbortController();
+          const t = setTimeout(() => ctrl.abort(), 1500);
+          const lr = await fetch(`${LOCAL_NODE_BASE}/api/entries`, { signal: ctrl.signal });
+          clearTimeout(t);
+          if (lr.ok) {
+            const localEntries = await lr.json();
+            if (Array.isArray(localEntries)) {
+              for (const e of localEntries) {
+                if (!seen.has(e.entry_id)) {
+                  seen.add(e.entry_id);
+                  merged.push({ ...e, __base: LOCAL_NODE_BASE });
+                }
+              }
+            }
+          }
+        } catch (_) {}
+      }
+      merged.sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+      return merged;
+    }
+
     async function openVault() {
       vaultOverlay.classList.add('open');
       vaultGrid.innerHTML = '';
       try {
-        const res = await fetch('/api/entries');
-        const entries = await res.json();
+        const entries = await fetchFederatedEntries();
         const maxDur = Math.max(60000, ...entries.map((e) => e.total_duration_ms || 0));
 
         for (const entry of entries) {
           if (!entry.chunks || entry.chunks.length === 0) continue;
+          const base = entry.__base || '';
           const tile = document.createElement('div');
           tile.className = 'tile';
 
           if (entry.poster_sha256) {
             const img = document.createElement('img');
-            img.src = `/api/blocks/${entry.poster_sha256}`;
+            img.src = `${base}/api/blocks/${entry.poster_sha256}`;
             img.loading = 'lazy';
             tile.appendChild(img);
           }
@@ -1425,9 +2461,10 @@
     }
 
     function playEntry(entry) {
+      const base = entry.__base || '';
       activePlaybackDurationSec = (entry.total_duration_ms || 0) / 1000;
       playerScrubFill.style.width = '0%';
-      playerVideo.src = `/api/entries/${entry.entry_id}/stream?t=${Date.now()}`;
+      playerVideo.src = `${base}/api/entries/${entry.entry_id}/stream?t=${Date.now()}`;
       playerOverlay.classList.add('open');
       playerVideo.load();
       playerVideo.play().then(updatePlayerIcon).catch(updatePlayerIcon);
@@ -1474,6 +2511,10 @@
       playerVideo.load();
       playerOverlay.classList.remove('open');
     });
+
+    window.__fieldlogSidekickState = (open) => {
+      document.body.classList.toggle('sidekick-open', Boolean(open));
+    };
 
     // Native macOS floating-window bridge
     window.__setFloatingState = (isFloating) => {
@@ -1726,6 +2767,11 @@
         if (!signalRelayUrl && info.signal_url) signalRelayUrl = info.signal_url;
         setStatus('');
         if (info.entries_count > 0) btnVault.classList.add('has-logs');
+        else if (isCloudOrigin()) {
+          fetch(`${LOCAL_NODE_BASE}/api/node/info`).then((r) => r.ok ? r.json() : null).then((li) => {
+            if (li && li.entries_count > 0) btnVault.classList.add('has-logs');
+          }).catch(() => {});
+        }
 
         // Start background signal polling for incoming calls to our Node ID
         setInterval(pollSignals, 1500);
@@ -1753,35 +2799,49 @@
         overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(5,7,6,0.92);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);display:grid;place-items:center;padding:24px;font-family:-apple-system,BlinkMacSystemFont,Inter,sans-serif;color:#f2f5ef;';
         overlay.innerHTML = `
           <form id="fl-auth-form" style="width:min(340px,100%);background:#0e120f;border:1px solid rgba(208,255,121,0.28);border-radius:16px;padding:24px;display:flex;flex-direction:column;gap:12px;box-shadow:0 24px 64px rgba(0,0,0,0.7);">
-            <div style="font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:#d0ff79;font-family:ui-monospace,monospace;">FieldLog · Allowlist Access</div>
-            <div style="font-size:20px;font-weight:600;letter-spacing:-0.02em;">Sign in to unlock AI Voice</div>
-            <div style="font-size:12.5px;color:#9aa396;line-height:1.45;">Your OpenAI voice &amp; transcription engine is backed in server-side. Sign in with your allowlisted email.</div>
+            <div style="font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:#d0ff79;font-family:ui-monospace,monospace;">FieldLog · Quick Sign-In</div>
+            <div style="font-size:20px;font-weight:600;letter-spacing:-0.02em;">Enter your email</div>
+            <div style="font-size:12.5px;color:#9aa396;line-height:1.45;">Approved emails sign in instantly — no passcode required.</div>
             <input id="fl-email" type="email" required placeholder="you@email.com" autocomplete="email" style="background:#070908;border:1px solid rgba(255,255,255,0.16);border-radius:8px;padding:11px 12px;color:#fff;font-size:14px;outline:none;">
-            <input id="fl-code" type="password" required placeholder="Invite passcode" autocomplete="current-password" style="background:#070908;border:1px solid rgba(255,255,255,0.16);border-radius:8px;padding:11px 12px;color:#fff;font-size:14px;outline:none;">
+            <input id="fl-code" type="password" placeholder="Invite code (only if not yet allowlisted)" autocomplete="current-password" style="display:none;background:#070908;border:1px solid rgba(255,255,255,0.16);border-radius:8px;padding:11px 12px;color:#fff;font-size:14px;outline:none;">
             <div id="fl-auth-err" style="font-size:12px;color:#ff7b72;min-height:16px;"></div>
             <button type="submit" style="background:#d0ff79;color:#080a06;border:0;border-radius:8px;padding:11px 14px;font-weight:600;font-size:14px;cursor:pointer;">Continue</button>
           </form>
         `;
         document.body.appendChild(overlay);
         const form = overlay.querySelector('#fl-auth-form');
+        const emailEl = overlay.querySelector('#fl-email');
+        const codeEl = overlay.querySelector('#fl-code');
         const errEl = overlay.querySelector('#fl-auth-err');
-        form.addEventListener('submit', async (ev) => {
-          ev.preventDefault();
+
+        async function doLogin(email, passcode) {
           errEl.textContent = '';
-          const email = overlay.querySelector('#fl-email').value.trim();
-          const passcode = overlay.querySelector('#fl-code').value;
           const res = await fetch('/api/auth/login', {
             method: 'POST',
             credentials: 'include',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ email, passcode })
+            body: JSON.stringify({ email, passcode: passcode || '' })
           });
           if (res.ok) {
             overlay.remove();
-          } else {
-            errEl.textContent = (await res.text()) || 'Access denied';
+            return true;
           }
+          codeEl.style.display = 'block';
+          errEl.textContent = passcode ? 'Invalid invite code' : 'Email not on allowlist yet — enter invite code to unlock';
+          return false;
+        }
+
+        form.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          await doLogin(emailEl.value.trim(), codeEl.value);
         });
+
+        // One-click magic link support: /?email=creativistart@gmail.com
+        const prefill = new URLSearchParams(window.location.search).get('email');
+        if (prefill && prefill.includes('@')) {
+          emailEl.value = prefill.trim();
+          await doLogin(emailEl.value, '');
+        }
       } catch (_) {}
     })();
   </script>

@@ -193,12 +193,39 @@
 
     .sliders {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-      gap: 12px;
+      grid-template-columns: auto repeat(auto-fit, minmax(165px, 1fr));
+      gap: 14px;
+      align-items: center;
       margin-top: 12px;
       padding-top: 12px;
       border-top: 1px solid var(--border);
     }
+
+    .knob-card {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 12px;
+      border-radius: 10px;
+      background: rgba(16, 185, 129, 0.08);
+      border: 1px solid rgba(16, 185, 129, 0.3);
+    }
+
+    .dash-knob {
+      width: 54px;
+      height: 54px;
+      cursor: ns-resize;
+      user-select: none;
+      touch-action: none;
+      flex-shrink: 0;
+    }
+
+    .dash-knob svg { width: 54px; height: 54px; overflow: visible; }
+
+    .knob-meta { display: flex; flex-direction: column; gap: 2px; }
+    .knob-meta-label { font-size: 11px; font-weight: 600; color: var(--text); }
+    .knob-meta-val { font-family: var(--mono); font-size: 14px; font-weight: 700; color: var(--emerald); }
+    .knob-meta-hint { font-size: 10px; color: var(--muted); }
 
     .slider-item label {
       display: flex;
@@ -859,6 +886,23 @@
       </div>
       <div id="ai-badges" class="badges"></div>
       <div class="sliders">
+        <div class="knob-card">
+          <div id="dash-voice-knob" class="dash-knob" title="Drag up/down or scroll to adjust Voice Boost (double-click to reset to 170%)">
+            <svg viewBox="0 0 64 64">
+              <circle cx="32" cy="32" r="24" fill="#0b110f" stroke="rgba(255,255,255,0.12)" stroke-width="4" />
+              <circle id="dash-knob-arc" cx="32" cy="32" r="24" fill="none" stroke="#10b981" stroke-width="4" stroke-linecap="round" stroke-dasharray="68 151" transform="rotate(135 32 32)" />
+              <g id="dash-knob-dial" transform="rotate(27 32 32)">
+                <circle cx="32" cy="32" r="16" fill="#16211c" stroke="rgba(255,255,255,0.18)" stroke-width="1.2" />
+                <line x1="32" y1="32" x2="32" y2="18" stroke="#34d399" stroke-width="2.5" stroke-linecap="round" />
+              </g>
+            </svg>
+          </div>
+          <div class="knob-meta">
+            <span class="knob-meta-label">🔊 Voice Boost</span>
+            <span id="val-voice-boost" class="knob-meta-val">170% (+70%)</span>
+            <span class="knob-meta-hint">Drag · Scroll · Dbl-click</span>
+          </div>
+        </div>
         <div class="slider-item">
           <label>Duck Gain Floor <span id="val-floor">0.04</span></label>
           <input id="cfg-floor" type="range" min="0.00" max="0.40" step="0.01" value="0.04" />
@@ -952,6 +996,88 @@
     };
     [elFloor, elThresh, elFrames].forEach((el) => el.addEventListener('input', saveCfg));
     syncSliders();
+
+    // Rotary Voice Boost Knob (+70% default = 1.7x, synced with Camera mixer & modal playback)
+    const MIXER_KEY = 'fieldlog_mixer_cfg';
+    let dashAudioCtx = null;
+    let dashVideoGain = null;
+    function loadMixerCfg() {
+      const def = { micGain: 1.7, voiceBoost: 1.7, sysGain: 1.0, musicGain: 0.35, musicEnabled: true, autoDuckMusic: true };
+      try {
+        const saved = JSON.parse(localStorage.getItem(MIXER_KEY) || '{}');
+        Object.assign(def, saved);
+        if (saved.voiceBoost === undefined) {
+          def.voiceBoost = 1.7;
+          if (saved.micGain === undefined || saved.micGain === 1.0) def.micGain = 1.7;
+        }
+      } catch (_) {}
+      return def;
+    }
+    const mixerState = loadMixerCfg();
+    const dashKnobEl = document.getElementById('dash-voice-knob');
+    const dashKnobArc = document.getElementById('dash-knob-arc');
+    const dashKnobDial = document.getElementById('dash-knob-dial');
+    const dashKnobVal = document.getElementById('val-voice-boost');
+
+    function applyDashVoiceBoost(val, persist = true) {
+      const clamped = Math.max(0.5, Math.min(2.5, Math.round(val * 20) / 20));
+      mixerState.voiceBoost = clamped;
+      mixerState.micGain = clamped;
+      const norm = (clamped - 0.5) / 2.0;
+      const deg = -135 + norm * 270;
+      const arcLen = Math.max(2, norm * 113);
+      dashKnobArc.setAttribute('stroke-dasharray', `${arcLen.toFixed(1)} 151`);
+      dashKnobDial.setAttribute('transform', `rotate(${deg.toFixed(1)} 32 32)`);
+      const delta = Math.round((clamped - 1) * 100);
+      dashKnobVal.textContent = `${Math.round(clamped * 100)}% (${delta >= 0 ? '+' : ''}${delta}%)`;
+      if (dashVideoGain && dashAudioCtx) {
+        dashVideoGain.gain.setTargetAtTime(clamped, dashAudioCtx.currentTime, 0.02);
+      }
+      if (persist) {
+        try { localStorage.setItem(MIXER_KEY, JSON.stringify(mixerState)); } catch (_) {}
+      }
+    }
+    applyDashVoiceBoost(mixerState.voiceBoost, true);
+
+    let dashKnobDragY = null;
+    let dashKnobStartVal = mixerState.voiceBoost;
+    dashKnobEl.addEventListener('pointerdown', (ev) => {
+      ev.preventDefault();
+      dashKnobEl.setPointerCapture(ev.pointerId);
+      dashKnobDragY = ev.clientY;
+      dashKnobStartVal = mixerState.voiceBoost;
+    });
+    dashKnobEl.addEventListener('pointermove', (ev) => {
+      if (dashKnobDragY === null) return;
+      const dy = dashKnobDragY - ev.clientY;
+      applyDashVoiceBoost(dashKnobStartVal + dy * 0.012);
+    });
+    dashKnobEl.addEventListener('pointerup', () => { dashKnobDragY = null; });
+    dashKnobEl.addEventListener('pointercancel', () => { dashKnobDragY = null; });
+    dashKnobEl.addEventListener('wheel', (ev) => {
+      ev.preventDefault();
+      applyDashVoiceBoost(mixerState.voiceBoost + (ev.deltaY < 0 ? 0.05 : -0.05));
+    }, { passive: false });
+    dashKnobEl.addEventListener('dblclick', () => applyDashVoiceBoost(1.7));
+
+    function ensureModalVoiceBoost() {
+      try {
+        if (!dashAudioCtx) {
+          dashAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+          const src = dashAudioCtx.createMediaElementSource(modalVideo);
+          dashVideoGain = dashAudioCtx.createGain();
+          const limiter = dashAudioCtx.createDynamicsCompressor();
+          limiter.threshold.setValueAtTime(-3, dashAudioCtx.currentTime);
+          limiter.ratio.setValueAtTime(12, dashAudioCtx.currentTime);
+          src.connect(dashVideoGain);
+          dashVideoGain.connect(limiter);
+          limiter.connect(dashAudioCtx.destination);
+        }
+        if (dashAudioCtx.state === 'suspended') dashAudioCtx.resume();
+        dashVideoGain.gain.setTargetAtTime(mixerState.voiceBoost, dashAudioCtx.currentTime, 0.02);
+      } catch (_) {}
+    }
+    modalVideo.addEventListener('play', ensureModalVoiceBoost);
 
     let fullNodeId = '';
     document.getElementById('stat-node').addEventListener('click', () => {
