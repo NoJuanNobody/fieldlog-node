@@ -1,12 +1,554 @@
 import Cocoa
 import WebKit
+import AVFoundation
+import CoreMedia
+import CoreImage
+import ScreenCaptureKit
+import Network
+
+/// Zero-bridge local loopback MJPEG server (Discord-style low-latency frame pacing:
+/// drops frames if socket is busy so latency never accumulates, avoids base64 + WKWebView JS bridge).
+final class LocalScreenStreamServer {
+    private let queue = DispatchQueue(label: "local.fieldlog.mjpeg", qos: .userInitiated)
+    private var listener: NWListener?
+    private var clients: [ObjectIdentifier: Client] = [:]
+    private(set) var port: UInt16 = 0
+
+    private final class Client {
+        let conn: NWConnection
+        var headerSent = false
+        var sending = false
+        init(conn: NWConnection) { self.conn = conn }
+    }
+
+    func start() {
+        queue.async { [weak self] in
+            guard let self = self, self.listener == nil else { return }
+            let params = NWParameters.tcp
+            params.allowLocalEndpointReuse = true
+            guard let nwListener = try? NWListener(using: params, on: .any) else { return }
+            nwListener.stateUpdateHandler = { [weak self] state in
+                if case .ready = state, let p = nwListener.port?.rawValue {
+                    self?.port = p
+                }
+            }
+            nwListener.newConnectionHandler = { [weak self] conn in
+                self?.handleConnection(conn)
+            }
+            self.listener = nwListener
+            nwListener.start(queue: self.queue)
+        }
+    }
+
+    private func handleConnection(_ conn: NWConnection) {
+        let client = Client(conn: conn)
+        let key = ObjectIdentifier(conn)
+        conn.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .failed, .cancelled:
+                self?.clients.removeValue(forKey: key)
+            default:
+                break
+            }
+        }
+        conn.start(queue: queue)
+        // Consume HTTP request headers, then respond with multipart/x-mixed-replace stream
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] _, _, _, err in
+            guard let self = self, err == nil else {
+                conn.cancel()
+                return
+            }
+            let header = "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: multipart/x-mixed-replace; boundary=fieldlogframe\r\n" +
+                "Cache-Control: no-store, no-cache, must-revalidate\r\n" +
+                "Pragma: no-cache\r\n" +
+                "Access-Control-Allow-Origin: *\r\n" +
+                "Connection: close\r\n\r\n"
+            client.sending = true
+            conn.send(content: header.data(using: .utf8), completion: .contentProcessed { [weak self] sendErr in
+                guard let self = self else { return }
+                if sendErr != nil {
+                    conn.cancel()
+                    self.clients.removeValue(forKey: key)
+                } else {
+                    client.headerSent = true
+                    client.sending = false
+                    self.clients[key] = client
+                }
+            })
+        }
+    }
+
+    func pushFrame(_ jpegData: Data) {
+        queue.async { [weak self] in
+            guard let self = self, !self.clients.isEmpty else { return }
+            var packet = Data(capacity: jpegData.count + 96)
+            let partHeader = "--fieldlogframe\r\nContent-Type: image/jpeg\r\nContent-Length: \(jpegData.count)\r\n\r\n"
+            packet.append(partHeader.data(using: .utf8)!)
+            packet.append(jpegData)
+            packet.append("\r\n".data(using: .utf8)!)
+
+            for (key, client) in self.clients {
+                // Discord-style backpressure: drop frame for slow client instead of queuing latency
+                if !client.headerSent || client.sending { continue }
+                client.sending = true
+                client.conn.send(content: packet, completion: .contentProcessed { [weak self] err in
+                    if err != nil {
+                        client.conn.cancel()
+                        self?.clients.removeValue(forKey: key)
+                    } else {
+                        client.sending = false
+                    }
+                })
+            }
+        }
+    }
+
+    func stop() {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            for (_, c) in self.clients { c.conn.cancel() }
+            self.clients.removeAll()
+            self.listener?.cancel()
+            self.listener = nil
+            self.port = 0
+        }
+    }
+}
+
+@available(macOS 13.0, *)
+final class SystemAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
+    static let musicAppBundleIDs: Set<String> = [
+        "com.spotify.client",
+        "com.apple.Music",
+        "com.tidal.desktop",
+        "com.amazon.music",
+        "com.soundcloud.desktop",
+        "tv.plex.plexamp",
+        "com.deezer.deezer-desktop",
+        "com.qobuz.Qobuz"
+    ]
+
+    private var stream: SCStream?
+    private var musicStream: SCStream?
+    private let audioQueue = DispatchQueue(label: "local.fieldlog.sysaudio", qos: .userInteractive)
+    private let musicQueue = DispatchQueue(label: "local.fieldlog.musicaudio", qos: .userInteractive)
+    private let videoQueue = DispatchQueue(label: "local.fieldlog.screenvid", qos: .userInteractive)
+    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    let screenServer = LocalScreenStreamServer()
+    private var pcmAccumulator: [Int16] = []
+    private var musicPcmAccumulator: [Int16] = []
+    private let packetSamples = 1024 // 64ms @ 16kHz mono
+    private var isRunning = false
+    private var captureVideoEnabled = false
+    private var lastFramePushTime: CFAbsoluteTime = 0
+    var onAudioPacket: ((String) -> Void)?
+    var onMusicAudioPacket: ((String) -> Void)?
+    var onVideoFrame: ((String) -> Void)?
+    var onStatusChange: ((Bool, String) -> Void)?
+
+    private func logApp(_ msg: String) {
+        let logURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/fieldlog-app.log")
+        let line = "[\(ISO8601DateFormatter().string(from: Date()))] \(msg)\n"
+        if let data = line.data(using: .utf8) {
+            if FileManager.default.fileExists(atPath: logURL.path),
+               let fh = try? FileHandle(forWritingTo: logURL) {
+                fh.seekToEndOfFile()
+                fh.write(data)
+                try? fh.close()
+            } else {
+                try? data.write(to: logURL)
+            }
+        }
+    }
+
+    func start(separateMusicApps: Bool, captureVideo: Bool = false) {
+        stop()
+        captureVideoEnabled = captureVideo
+        let hasPerm = CGPreflightScreenCaptureAccess()
+        logApp("SystemAudioCapture.start(separateMusic=\(separateMusicApps), captureVideo=\(captureVideo), cgPreflight=\(hasPerm))")
+        // Always attempt SCShareableContent directly — macOS 15+/26 ScreenCaptureKit may be granted even if CGPreflight is cached false
+        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { [weak self] content, error in
+            guard let self = self else { return }
+            if let error = error {
+                self.logApp("SCShareableContent error: \(error.localizedDescription)")
+                DispatchQueue.main.async {
+                    self.onStatusChange?(false, "perm_needed: \(error.localizedDescription)")
+                }
+                return
+            }
+            guard let content = content, let display = content.displays.first else {
+                self.logApp("SCShareableContent: no display found")
+                DispatchQueue.main.async {
+                    self.onStatusChange?(false, "no_display")
+                }
+                return
+            }
+
+            let myBundleID = Bundle.main.bundleIdentifier ?? "local.fieldlog.node"
+            let runningMusicApps = content.applications.filter {
+                Self.musicAppBundleIDs.contains($0.bundleIdentifier)
+            }
+            let excludedApps = content.applications.filter { app in
+                if app.bundleIdentifier == myBundleID { return true }
+                if separateMusicApps && Self.musicAppBundleIDs.contains(app.bundleIdentifier) {
+                    return true
+                }
+                return false
+            }
+
+            // Start dedicated Music Apps bus whenever music apps are separated & running
+            if separateMusicApps && !runningMusicApps.isEmpty {
+                let musicFilter = SCContentFilter(
+                    display: display,
+                    including: runningMusicApps,
+                    exceptingWindows: []
+                )
+                let mCfg = SCStreamConfiguration()
+                mCfg.capturesAudio = true
+                mCfg.excludesCurrentProcessAudio = true
+                mCfg.sampleRate = 48000
+                mCfg.channelCount = 2
+                mCfg.width = 2
+                mCfg.height = 2
+                mCfg.minimumFrameInterval = CMTime(value: 1, timescale: 1)
+                let mStream = SCStream(filter: musicFilter, configuration: mCfg, delegate: self)
+                if (try? mStream.addStreamOutput(self, type: .audio, sampleHandlerQueue: self.musicQueue)) != nil {
+                    self.musicStream = mStream
+                    mStream.startCapture { [weak self] mErr in
+                        if let mErr = mErr {
+                            self?.logApp("Music SCStream start failed: \(mErr.localizedDescription)")
+                        } else {
+                            let names = runningMusicApps.map { $0.applicationName }.joined(separator: ", ")
+                            self?.logApp("Music SCStream active for: \(names)")
+                        }
+                    }
+                }
+            }
+
+            let filter = SCContentFilter(
+                display: display,
+                excludingApplications: excludedApps,
+                exceptingWindows: []
+            )
+
+            let cfg = SCStreamConfiguration()
+            cfg.capturesAudio = true
+            cfg.excludesCurrentProcessAudio = true
+            cfg.sampleRate = 48000
+            cfg.channelCount = 2
+            if captureVideo {
+                self.screenServer.start()
+                cfg.width = 1920
+                cfg.height = 1080
+                cfg.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+                cfg.queueDepth = 4
+                cfg.scalesToFit = true
+                cfg.pixelFormat = kCVPixelFormatType_32BGRA
+                cfg.showsCursor = true
+            } else {
+                // Minimal dummy video dimensions when audio-only
+                cfg.width = 2
+                cfg.height = 2
+                cfg.minimumFrameInterval = CMTime(value: 1, timescale: 1)
+            }
+
+            let scStream = SCStream(filter: filter, configuration: cfg, delegate: self)
+            do {
+                try scStream.addStreamOutput(self, type: .audio, sampleHandlerQueue: self.audioQueue)
+                if captureVideo {
+                    try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.videoQueue)
+                }
+                self.stream = scStream
+                scStream.startCapture { [weak self] startErr in
+                    guard let self = self else { return }
+                    if let startErr = startErr {
+                        self.logApp("SCStream startCapture failed: \(startErr.localizedDescription)")
+                        DispatchQueue.main.async {
+                            self.onStatusChange?(false, "start_failed: \(startErr.localizedDescription)")
+                        }
+                    } else {
+                        self.isRunning = true
+                        self.logApp("SCStream started cleanly (captureVideo=\(captureVideo))")
+                        DispatchQueue.main.async {
+                            let mode = captureVideo ? "screen+audio" : (separateMusicApps ? "active_music_separated" : "active")
+                            self.onStatusChange?(true, mode)
+                        }
+                    }
+                }
+            } catch {
+                self.logApp("SCStream addStreamOutput failed: \(error.localizedDescription)")
+                DispatchQueue.main.async {
+                    self.onStatusChange?(false, "output_failed: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    func stop() {
+        isRunning = false
+        captureVideoEnabled = false
+        pcmAccumulator.removeAll(keepingCapacity: true)
+        musicPcmAccumulator.removeAll(keepingCapacity: true)
+        if let s = stream {
+            stream = nil
+            s.stopCapture { _ in }
+        }
+        if let ms = musicStream {
+            musicStream = nil
+            ms.stopCapture { _ in }
+        }
+        DispatchQueue.main.async { [weak self] in
+            self?.onStatusChange?(false, "stopped")
+        }
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        isRunning = false
+        DispatchQueue.main.async { [weak self] in
+            self?.onStatusChange?(false, "stopped_err: \(error.localizedDescription)")
+        }
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard isRunning, CMSampleBufferDataIsReady(sampleBuffer) else { return }
+
+        if type == .screen {
+            guard captureVideoEnabled else { return }
+            let now = CFAbsoluteTimeGetCurrent()
+            // Discord-grade 60fps pacing over native loopback binary stream (zero JS bridge choke)
+            let minInterval: CFTimeInterval = screenServer.port > 0 ? (1.0 / 60.0) : 0.05
+            if now - lastFramePushTime < minInterval { return }
+            guard let imgBuf = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+            lastFramePushTime = now
+            let ciImage = CIImage(cvPixelBuffer: imgBuf)
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            if let jpegData = ciContext.jpegRepresentation(of: ciImage, colorSpace: colorSpace, options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.78]) {
+                if screenServer.port > 0 {
+                    screenServer.pushFrame(jpegData)
+                } else {
+                    let b64 = jpegData.base64EncodedString()
+                    DispatchQueue.main.async { [weak self] in
+                        self?.onVideoFrame?(b64)
+                    }
+                }
+            }
+            return
+        }
+
+        guard type == .audio else { return }
+        guard let fmtDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
+              let asbdPtr = CMAudioFormatDescriptionGetStreamBasicDescription(fmtDesc) else { return }
+
+        let asbd = asbdPtr.pointee
+        let numFrames = CMSampleBufferGetNumSamples(sampleBuffer)
+        if numFrames <= 0 { return }
+
+        var blockBuffer: CMBlockBuffer?
+        let bufferListSize = MemoryLayout<AudioBufferList>.size + MemoryLayout<AudioBuffer>.size * 4
+        let rawPtr = UnsafeMutableRawPointer.allocate(byteCount: bufferListSize, alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { rawPtr.deallocate() }
+        let ablPtr = rawPtr.bindMemory(to: AudioBufferList.self, capacity: 1)
+
+        let status = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sampleBuffer,
+            bufferListSizeNeededOut: nil,
+            bufferListOut: ablPtr,
+            bufferListSize: bufferListSize,
+            blockBufferAllocator: nil,
+            blockBufferMemoryAllocator: nil,
+            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
+            blockBufferOut: &blockBuffer
+        )
+        guard status == noErr else { return }
+
+        let abl = UnsafeMutableAudioBufferListPointer(ablPtr)
+        let isFloat = (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0
+        let isSignedInt = (asbd.mFormatFlags & kAudioFormatFlagIsSignedInteger) != 0
+        let isNonInterleaved = (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
+        guard !abl.isEmpty, (isFloat || isSignedInt) else { return }
+
+        // Mix stereo/multi-channel PCM (Float32 or Int16 — Bluetooth/CoreAudio safe) to mono Float32
+        var mono = [Float](repeating: 0, count: numFrames)
+        if isFloat {
+            if isNonInterleaved {
+                let chCount = Float(abl.count)
+                for buf in abl {
+                    guard let mData = buf.mData else { continue }
+                    let count = min(numFrames, Int(buf.mDataByteSize) / MemoryLayout<Float>.size)
+                    let ptr = mData.assumingMemoryBound(to: Float.self)
+                    for i in 0..<count { mono[i] += ptr[i] / chCount }
+                }
+            } else if let mData = abl[0].mData {
+                let chCount = max(1, Int(asbd.mChannelsPerFrame))
+                let totalFloats = Int(abl[0].mDataByteSize) / MemoryLayout<Float>.size
+                let framesAvail = min(numFrames, totalFloats / chCount)
+                let ptr = mData.assumingMemoryBound(to: Float.self)
+                let invCh = 1.0 / Float(chCount)
+                for i in 0..<framesAvail {
+                    var sum: Float = 0
+                    let base = i * chCount
+                    for c in 0..<chCount { sum += ptr[base + c] }
+                    mono[i] = sum * invCh
+                }
+            }
+        } else if isSignedInt && asbd.mBitsPerChannel == 16 {
+            if isNonInterleaved {
+                let chCount = Float(abl.count)
+                for buf in abl {
+                    guard let mData = buf.mData else { continue }
+                    let count = min(numFrames, Int(buf.mDataByteSize) / MemoryLayout<Int16>.size)
+                    let ptr = mData.assumingMemoryBound(to: Int16.self)
+                    for i in 0..<count { mono[i] += (Float(ptr[i]) / 32768.0) / chCount }
+                }
+            } else if let mData = abl[0].mData {
+                let chCount = max(1, Int(asbd.mChannelsPerFrame))
+                let totalSamples = Int(abl[0].mDataByteSize) / MemoryLayout<Int16>.size
+                let framesAvail = min(numFrames, totalSamples / chCount)
+                let ptr = mData.assumingMemoryBound(to: Int16.self)
+                let invCh = 1.0 / (Float(chCount) * 32768.0)
+                for i in 0..<framesAvail {
+                    var sum: Float = 0
+                    let base = i * chCount
+                    for c in 0..<chCount { sum += Float(ptr[base + c]) }
+                    mono[i] = sum * invCh
+                }
+            }
+        }
+
+        // Downsample to 16kHz mono Int16 (boxcar anti-alias decimation for 44.1kHz/48kHz -> 16kHz)
+        let isMusicBus = (stream === self.musicStream)
+        let inRate = asbd.mSampleRate > 0 ? asbd.mSampleRate : 48000.0
+        let step = max(1.0, inRate / 16000.0)
+        var pos = 0.0
+        let stepInt = max(1, Int(step.rounded()))
+        while Int(pos) < mono.count {
+            let start = Int(pos)
+            let end = min(mono.count, start + stepInt)
+            var acc: Float = 0
+            for j in start..<end { acc += mono[j] }
+            let avg = acc / Float(max(1, end - start))
+            let clamped = max(-1.0, min(1.0, avg))
+            let sample = Int16(clamped * 32767.0)
+            if isMusicBus {
+                musicPcmAccumulator.append(sample)
+            } else {
+                pcmAccumulator.append(sample)
+            }
+            pos += step
+        }
+
+        if isMusicBus {
+            while musicPcmAccumulator.count >= packetSamples {
+                let slice = Array(musicPcmAccumulator.prefix(packetSamples))
+                musicPcmAccumulator.removeFirst(packetSamples)
+                let data = slice.withUnsafeBufferPointer { Data(buffer: $0) }
+                let b64 = data.base64EncodedString()
+                DispatchQueue.main.async { [weak self] in
+                    self?.onMusicAudioPacket?(b64)
+                }
+            }
+        } else {
+            while pcmAccumulator.count >= packetSamples {
+                let slice = Array(pcmAccumulator.prefix(packetSamples))
+                pcmAccumulator.removeFirst(packetSamples)
+                let data = slice.withUnsafeBufferPointer { Data(buffer: $0) }
+                let b64 = data.base64EncodedString()
+                DispatchQueue.main.async { [weak self] in
+                    self?.onAudioPacket?(b64)
+                }
+            }
+        }
+    }
+}
+
+final class LocalNodeSchemeHandler: NSObject, WKURLSchemeHandler {
+    private let session = URLSession(configuration: .ephemeral)
+    private var activeTasks: [ObjectIdentifier: URLSessionDataTask] = [:]
+    private let lock = NSLock()
+
+    func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
+        guard let reqUrl = urlSchemeTask.request.url else {
+            urlSchemeTask.didFailWithError(URLError(.badURL))
+            return
+        }
+        var comps = URLComponents(url: reqUrl, resolvingAgainstBaseURL: false)
+        comps?.scheme = "http"
+        comps?.host = "127.0.0.1"
+        comps?.port = 8787
+        guard let targetUrl = comps?.url else {
+            urlSchemeTask.didFailWithError(URLError(.badURL))
+            return
+        }
+
+        var localReq = URLRequest(url: targetUrl)
+        localReq.httpMethod = urlSchemeTask.request.httpMethod ?? "GET"
+        if let headers = urlSchemeTask.request.allHTTPHeaderFields {
+            for (k, v) in headers {
+                if k.lowercased() == "host" { continue }
+                localReq.setValue(v, forHTTPHeaderField: k)
+            }
+        }
+        localReq.httpBody = urlSchemeTask.request.httpBody
+
+        let key = ObjectIdentifier(urlSchemeTask)
+        let task = session.dataTask(with: localReq) { [weak self] data, response, error in
+            guard let self = self else { return }
+            self.lock.lock()
+            let stillActive = self.activeTasks.removeValue(forKey: key) != nil
+            self.lock.unlock()
+            guard stillActive else { return }
+
+            if let error = error {
+                DispatchQueue.main.async { urlSchemeTask.didFailWithError(error) }
+                return
+            }
+            let http = response as? HTTPURLResponse
+            let status = http?.statusCode ?? 200
+            var hdrs: [String: String] = [:]
+            if let all = http?.allHeaderFields {
+                for (k, v) in all {
+                    hdrs[String(describing: k)] = String(describing: v)
+                }
+            }
+            hdrs["Access-Control-Allow-Origin"] = "*"
+            hdrs["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+            hdrs["Access-Control-Allow-Headers"] = "*"
+            let outResp = HTTPURLResponse(
+                url: reqUrl,
+                statusCode: status,
+                httpVersion: "HTTP/1.1",
+                headerFields: hdrs
+            ) ?? URLResponse(url: reqUrl, mimeType: http?.mimeType, expectedContentLength: data?.count ?? 0, textEncodingName: nil)
+
+            DispatchQueue.main.async {
+                urlSchemeTask.didReceive(outResp)
+                if let d = data { urlSchemeTask.didReceive(d) }
+                urlSchemeTask.didFinish()
+            }
+        }
+        lock.lock()
+        activeTasks[key] = task
+        lock.unlock()
+        task.resume()
+    }
+
+    func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
+        let key = ObjectIdentifier(urlSchemeTask)
+        lock.lock()
+        let task = activeTasks.removeValue(forKey: key)
+        lock.unlock()
+        task?.cancel()
+    }
+}
 
 final class FloatingPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 }
 
-final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler {
+final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler, NSSplitViewDelegate {
     private var statusItem: NSStatusItem!
     private var window: FloatingPanel!
     private var splitView: NSSplitView!
@@ -17,6 +559,12 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
     private var sidekickToggleBtn: NSButton!
     private var sidekickTabControl: NSSegmentedControl!
     private var modeBtn: NSButton!
+    private var audioBtn: NSButton!
+    private var screenBtn: NSButton!
+    private var systemAudioActive = false
+    private var screenVideoActive = false
+    private var systemAudioStatus = "idle"
+    private var sysAudioCaptureObj: AnyObject?
 
     private let compactWidth: CGFloat = 390
     private let splitWidth: CGFloat = 980
@@ -29,6 +577,18 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
     private let kFloatEnabled = "FieldLogFloatEnabled"
     private let kSidekickOpen = "FieldLogSidekickOpen"
     private let kUseCloud = "FieldLogUseCloud"
+    private let kCaptureHeadphones = "FieldLogCaptureHeadphones"
+    private let kSeparateMusic = "FieldLogSeparateMusic"
+
+    private var captureHeadphones: Bool {
+        get { UserDefaults.standard.object(forKey: kCaptureHeadphones) == nil ? true : UserDefaults.standard.bool(forKey: kCaptureHeadphones) }
+        set { UserDefaults.standard.set(newValue, forKey: kCaptureHeadphones) }
+    }
+
+    private var separateMusicApps: Bool {
+        get { UserDefaults.standard.object(forKey: kSeparateMusic) == nil ? true : UserDefaults.standard.bool(forKey: kSeparateMusic) }
+        set { UserDefaults.standard.set(newValue, forKey: kSeparateMusic) }
+    }
 
     private var isFloating: Bool {
         get { UserDefaults.standard.object(forKey: kFloatEnabled) == nil ? true : UserDefaults.standard.bool(forKey: kFloatEnabled) }
@@ -80,8 +640,122 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         setupWindow()
         applyFloatingState(isFloating)
         applySidekickState(isSidekickOpen, animate: false)
+        setupSystemAudioCapture()
         loadCurrentServer()
         showPanelNearStatusItem()
+    }
+
+    private func setupSystemAudioCapture() {
+        guard #available(macOS 13.0, *) else { return }
+        let cap = SystemAudioCapture()
+        cap.onAudioPacket = { [weak self] b64 in
+            guard let self = self else { return }
+            self.cameraWebView?.evaluateJavaScript(
+                "window.__fieldlogPushSystemAudio && window.__fieldlogPushSystemAudio('\(b64)')",
+                completionHandler: nil
+            )
+        }
+        cap.onMusicAudioPacket = { [weak self] b64 in
+            guard let self = self else { return }
+            self.cameraWebView?.evaluateJavaScript(
+                "window.__fieldlogPushMusicAudio && window.__fieldlogPushMusicAudio('\(b64)')",
+                completionHandler: nil
+            )
+        }
+        cap.onVideoFrame = { [weak self] b64 in
+            guard let self = self else { return }
+            self.cameraWebView?.evaluateJavaScript(
+                "window.__fieldlogPushScreenFrame && window.__fieldlogPushScreenFrame('\(b64)')",
+                completionHandler: nil
+            )
+        }
+        cap.onStatusChange = { [weak self] active, status in
+            guard let self = self else { return }
+            self.systemAudioActive = active
+            self.systemAudioStatus = status
+            if !active && (status.hasPrefix("perm_needed") || status.hasPrefix("start_failed")) {
+                self.screenVideoActive = false
+            }
+            self.updateAudioButtonTitle()
+            self.pushAudioStateToWebView()
+        }
+        self.sysAudioCaptureObj = cap
+        if captureHeadphones {
+            cap.start(separateMusicApps: separateMusicApps, captureVideo: screenVideoActive)
+        }
+    }
+
+    private func updateAudioButtonTitle() {
+        if let btn = audioBtn {
+            if !captureHeadphones {
+                btn.title = "Mics"
+            } else if systemAudioActive {
+                btn.title = separateMusicApps ? "Mix+🎧" : "Mix+All"
+            } else if systemAudioStatus.hasPrefix("perm_needed") {
+                btn.title = "🎧 Perm"
+            } else {
+                btn.title = "Mix…"
+            }
+        }
+        if let sbtn = screenBtn {
+            if systemAudioStatus.hasPrefix("perm_needed") {
+                sbtn.title = "🖥 Perm"
+            } else {
+                sbtn.title = screenVideoActive ? "🖥 Live" : "🖥 Off"
+            }
+        }
+    }
+
+    private func pushAudioStateToWebView() {
+        var streamUrlJs = "null"
+        if #available(macOS 13.0, *), let cap = sysAudioCaptureObj as? SystemAudioCapture, screenVideoActive, cap.screenServer.port > 0 {
+            streamUrlJs = "\"http://127.0.0.1:\(cap.screenServer.port)/screen.mjpg\""
+        }
+        let js = "window.__fieldlogSystemAudioState && window.__fieldlogSystemAudioState({native:true, enabled:\(captureHeadphones ? "true" : "false"), active:\(systemAudioActive ? "true" : "false"), screenActive:\(screenVideoActive ? "true" : "false"), screenStreamUrl:\(streamUrlJs), separateMusic:\(separateMusicApps ? "true" : "false"), status:\(systemAudioStatus.debugDescription)});"
+        cameraWebView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    @objc private func toggleScreenCapture() {
+        screenVideoActive.toggle()
+        if screenVideoActive {
+            captureHeadphones = true
+        }
+        if #available(macOS 13.0, *), let cap = sysAudioCaptureObj as? SystemAudioCapture {
+            if captureHeadphones || screenVideoActive {
+                cap.start(separateMusicApps: separateMusicApps, captureVideo: screenVideoActive)
+            } else {
+                cap.stop()
+            }
+        }
+        updateAudioButtonTitle()
+        pushAudioStateToWebView()
+    }
+
+    @objc private func toggleHeadphoneCapture() {
+        if systemAudioStatus.hasPrefix("perm_needed") {
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                NSWorkspace.shared.open(url)
+            }
+        }
+        captureHeadphones.toggle()
+        if #available(macOS 13.0, *), let cap = sysAudioCaptureObj as? SystemAudioCapture {
+            if captureHeadphones || screenVideoActive {
+                cap.start(separateMusicApps: separateMusicApps, captureVideo: screenVideoActive)
+            } else {
+                cap.stop()
+            }
+        }
+        updateAudioButtonTitle()
+        pushAudioStateToWebView()
+    }
+
+    @objc private func toggleSeparateMusicApps() {
+        separateMusicApps.toggle()
+        if #available(macOS 13.0, *), (captureHeadphones || screenVideoActive), let cap = sysAudioCaptureObj as? SystemAudioCapture {
+            cap.start(separateMusicApps: separateMusicApps, captureVideo: screenVideoActive)
+        }
+        updateAudioButtonTitle()
+        pushAudioStateToWebView()
     }
 
     // MARK: - Menu Bar Toolbar Item
@@ -109,6 +783,8 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
             menu.addItem(withTitle: isSidekickOpen ? "Hide Sidekick" : "Open Sidekick", action: #selector(toggleSidekickAction), keyEquivalent: "\\")
             menu.addItem(NSMenuItem.separator())
             menu.addItem(withTitle: useCloud ? "Switch to Local Node (localhost:8787)" : "Switch to Cloud (Allowlist)", action: #selector(toggleServerMode), keyEquivalent: "")
+            menu.addItem(withTitle: captureHeadphones ? "✓ Capture Headphone Audio" : "Capture Headphone Audio", action: #selector(toggleHeadphoneCapture), keyEquivalent: "")
+            menu.addItem(withTitle: separateMusicApps ? "✓ Separate Music Apps (Spotify/Music)" : "Separate Music Apps (Spotify/Music)", action: #selector(toggleSeparateMusicApps), keyEquivalent: "")
             menu.addItem(withTitle: isFloating ? "Disable Always on Top" : "Float Above All Apps", action: #selector(toggleFloatAction), keyEquivalent: "")
             menu.addItem(NSMenuItem.separator())
             menu.addItem(withTitle: "Quit FieldLog", action: #selector(quitApp), keyEquivalent: "q")
@@ -183,14 +859,32 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         modeBtn.bezelStyle = .rounded
         modeBtn.controlSize = .small
         modeBtn.font = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .medium)
-        modeBtn.frame = NSRect(x: 78, y: 7, width: 64, height: 24)
+        modeBtn.frame = NSRect(x: 78, y: 7, width: 58, height: 24)
         toolbar.addSubview(modeBtn)
+
+        // Mic + Headphone audio capture toggle
+        audioBtn = NSButton(title: captureHeadphones ? "Mix+🎧" : "Mics", target: self, action: #selector(toggleHeadphoneCapture))
+        audioBtn.bezelStyle = .rounded
+        audioBtn.controlSize = .small
+        audioBtn.font = NSFont.monospacedSystemFont(ofSize: 10.0, weight: .medium)
+        audioBtn.toolTip = "Toggle Headphone/System Audio capture (Click if Perm needed to open macOS Settings)"
+        audioBtn.frame = NSRect(x: 140, y: 7, width: 70, height: 24)
+        toolbar.addSubview(audioBtn)
+
+        // Native Screen Recording toggle (1280x720 YouTube-ready capture + Camera PiP)
+        screenBtn = NSButton(title: "🖥 Off", target: self, action: #selector(toggleScreenCapture))
+        screenBtn.bezelStyle = .rounded
+        screenBtn.controlSize = .small
+        screenBtn.font = NSFont.monospacedSystemFont(ofSize: 10.0, weight: .medium)
+        screenBtn.toolTip = "Toggle Screen Recording (records your desktop + camera PiP for YouTube clips)"
+        screenBtn.frame = NSRect(x: 214, y: 7, width: 64, height: 24)
+        toolbar.addSubview(screenBtn)
 
         // Sidekick tab switcher (Dashboard | Transcriptions)
         sidekickTabControl = NSSegmentedControl(labels: ["Dashboard", "Transcripts"], trackingMode: .selectOne, target: self, action: #selector(sidekickTabChanged(_:)))
         sidekickTabControl.selectedSegment = 0
         sidekickTabControl.controlSize = .small
-        sidekickTabControl.frame = NSRect(x: 150, y: 7, width: 170, height: 24)
+        sidekickTabControl.frame = NSRect(x: 286, y: 7, width: 164, height: 24)
         sidekickTabControl.isHidden = !isSidekickOpen
         toolbar.addSubview(sidekickTabControl)
 
@@ -207,16 +901,28 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
 
         // Shared WKWebViewConfiguration so allowlist auth cookie works across BOTH panes
         let sharedStore = WKWebsiteDataStore.default()
+        let localBridgeScript = WKUserScript(
+            source: "window.__fieldlogLocalBase = 'fieldlog-local://local';",
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        )
 
         let camConfig = WKWebViewConfiguration()
         camConfig.websiteDataStore = sharedStore
         camConfig.mediaTypesRequiringUserActionForPlayback = []
+        camConfig.setURLSchemeHandler(LocalNodeSchemeHandler(), forURLScheme: "fieldlog-local")
+        camConfig.userContentController.addUserScript(localBridgeScript)
         camConfig.userContentController.add(self, name: "sidekickToggle")
         camConfig.userContentController.add(self, name: "windowDrag")
+        camConfig.userContentController.add(self, name: "systemAudioToggle")
+        camConfig.userContentController.add(self, name: "separateMusicToggle")
+        camConfig.userContentController.add(self, name: "screenCaptureToggle")
 
         let sideConfig = WKWebViewConfiguration()
         sideConfig.websiteDataStore = sharedStore
         sideConfig.mediaTypesRequiringUserActionForPlayback = []
+        sideConfig.setURLSchemeHandler(LocalNodeSchemeHandler(), forURLScheme: "fieldlog-local")
+        sideConfig.userContentController.addUserScript(localBridgeScript)
 
         // Split view below toolbar
         let splitRect = NSRect(x: 0, y: 0, width: root.bounds.width, height: root.bounds.height - toolbarHeight)
@@ -224,35 +930,73 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         splitView.autoresizingMask = [.width, .height]
         splitView.isVertical = true
         splitView.dividerStyle = .thin
+        splitView.delegate = self
 
         cameraWebView = WKWebView(frame: NSRect(x: 0, y: 0, width: compactWidth, height: splitRect.height), configuration: camConfig)
+        cameraWebView.autoresizingMask = [.width, .height]
         cameraWebView.uiDelegate = self
         cameraWebView.navigationDelegate = self
         cameraWebView.setValue(false, forKey: "drawsBackground")
 
         sidekickContainer = NSView(frame: NSRect(x: 0, y: 0, width: splitWidth - compactWidth, height: splitRect.height))
+        sidekickContainer.autoresizingMask = [.width, .height]
         sidekickWebView = WKWebView(frame: sidekickContainer.bounds, configuration: sideConfig)
-        sidekickWebView.autoresizingMask = [.width, .height]
+        sidekickWebView.translatesAutoresizingMaskIntoConstraints = false
         sidekickWebView.uiDelegate = self
         sidekickWebView.navigationDelegate = self
         sidekickWebView.setValue(false, forKey: "drawsBackground")
         sidekickContainer.addSubview(sidekickWebView)
+        NSLayoutConstraint.activate([
+            sidekickWebView.leadingAnchor.constraint(equalTo: sidekickContainer.leadingAnchor),
+            sidekickWebView.trailingAnchor.constraint(equalTo: sidekickContainer.trailingAnchor),
+            sidekickWebView.topAnchor.constraint(equalTo: sidekickContainer.topAnchor),
+            sidekickWebView.bottomAnchor.constraint(equalTo: sidekickContainer.bottomAnchor),
+        ])
 
         splitView.addArrangedSubview(cameraWebView)
         splitView.addArrangedSubview(sidekickContainer)
         root.addSubview(splitView)
     }
 
+    // MARK: - NSSplitViewDelegate
+    func splitView(_ splitView: NSSplitView, resizeSubviewsWithOldSize oldSize: NSSize) {
+        let totalW = splitView.bounds.width
+        let totalH = splitView.bounds.height
+        let div = splitView.dividerThickness
+        if sidekickContainer.isHidden {
+            cameraWebView.frame = NSRect(x: 0, y: 0, width: totalW, height: totalH)
+            return
+        }
+        let camW = min(max(320, compactWidth), max(320, totalW - 360 - div))
+        let sideW = max(0, totalW - camW - div)
+        cameraWebView.frame = NSRect(x: 0, y: 0, width: camW, height: totalH)
+        sidekickContainer.frame = NSRect(x: camW + div, y: 0, width: sideW, height: totalH)
+    }
+
+    func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        return 320
+    }
+
+    func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        return max(340, splitView.bounds.width - 360)
+    }
+
     // MARK: - Actions
     @objc private func toggleSidekickAction() {
         isSidekickOpen.toggle()
-        applySidekickState(isSidekickOpen, animate: true)
+        applySidekickState(isSidekickOpen, animate: false)
+    }
+
+    private func pushSidekickStateToWebView() {
+        let js = "window.__fieldlogSidekickState && window.__fieldlogSidekickState(\(isSidekickOpen ? "true" : "false"));"
+        cameraWebView?.evaluateJavaScript(js, completionHandler: nil)
     }
 
     private func applySidekickState(_ open: Bool, animate: Bool) {
         sidekickContainer.isHidden = !open
         sidekickTabControl.isHidden = !open
         sidekickToggleBtn.title = open ? "Hide Sidekick" : "Sidekick"
+        pushSidekickStateToWebView()
 
         var frame = window.frame
         let targetW = open ? max(splitWidth, frame.width) : compactWidth
@@ -262,10 +1006,17 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         if let screen = NSScreen.main?.visibleFrame, frame.maxX > screen.maxX - 12 {
             frame.origin.x = max(screen.minX + 12, frame.origin.x - delta)
         }
-        window.setFrame(frame, display: true, animate: animate)
+        window.setFrame(frame, display: true, animate: false)
+        if let root = window.contentView {
+            splitView.frame = NSRect(x: 0, y: 0, width: root.bounds.width, height: root.bounds.height - toolbarHeight)
+        }
+        splitView.adjustSubviews()
         if open {
             splitView.setPosition(compactWidth, ofDividerAt: 0)
+            splitView(splitView, resizeSubviewsWithOldSize: splitView.bounds.size)
             loadSidekickPane()
+        } else {
+            splitView(splitView, resizeSubviewsWithOldSize: splitView.bounds.size)
         }
     }
 
@@ -287,8 +1038,9 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
     }
 
     private func loadCurrentServer() {
+        // Always keep local node running so Cloud mode can federate all local archived videos seamlessly
+        ensureNodeRunning()
         if !useCloud {
-            ensureNodeRunning()
             waitForLocalServerAndLoad()
         } else {
             if let url = URL(string: cloudBaseURL + "/") {
@@ -380,6 +1132,90 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
             toggleSidekickAction()
         } else if message.name == "floatToggle" {
             toggleFloatAction()
+        } else if message.name == "systemAudioToggle" {
+            toggleHeadphoneCapture()
+        } else if message.name == "separateMusicToggle" {
+            toggleSeparateMusicApps()
+        } else if message.name == "screenCaptureToggle" {
+            toggleScreenCapture()
+        }
+    }
+
+    // MARK: - WKNavigationDelegate (auto-sign-in + download interception so Sidekick never gets stuck on raw export text)
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+    ) {
+        if let http = navigationResponse.response as? HTTPURLResponse {
+            let disp = (http.allHeaderFields["Content-Disposition"] as? String)
+                ?? (http.allHeaderFields["content-disposition"] as? String)
+                ?? ""
+            let urlPath = http.url?.path ?? ""
+            if disp.lowercased().contains("attachment") || urlPath.contains("/export") {
+                if let url = http.url {
+                    downloadAttachmentToDownloads(url: url, contentDisposition: disp)
+                }
+                decisionHandler(.cancel)
+                return
+            }
+        }
+        decisionHandler(.allow)
+    }
+
+    private func downloadAttachmentToDownloads(url: URL, contentDisposition: String) {
+        var filename = url.lastPathComponent
+        if let range = contentDisposition.range(of: "filename=") {
+            filename = String(contentDisposition[range.upperBound...])
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\"' ;"))
+        }
+        if filename.isEmpty || filename == "export" {
+            filename = "fieldlog-export.md"
+        }
+        URLSession.shared.dataTask(with: url) { data, _, _ in
+            guard let data = data else { return }
+            let dlDir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
+            let dest = dlDir.appendingPathComponent(filename)
+            try? data.write(to: dest)
+            DispatchQueue.main.async {
+                NSWorkspace.shared.activateFileViewerSelecting([dest])
+            }
+        }.resume()
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if webView === cameraWebView {
+            pushAudioStateToWebView()
+            pushSidekickStateToWebView()
+        }
+        guard useCloud, webView === cameraWebView else { return }
+        let invitePath = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config/fieldlog/invite.txt")
+        guard let raw = try? String(contentsOf: invitePath, encoding: .utf8) else { return }
+        let code = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !code.isEmpty else { return }
+        if let jsonData = try? JSONSerialization.data(withJSONObject: ["email": "alondono11@gmail.com", "passcode": code]),
+           let jsonStr = String(data: jsonData, encoding: .utf8) {
+            let js = """
+            (async () => {
+              const r = await fetch('/api/auth/me', { credentials: 'include' });
+              const me = await r.json();
+              if (me.auth_required && !me.authenticated) {
+                const lr = await fetch('/api/auth/login', {
+                  method: 'POST',
+                  credentials: 'include',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: \(jsonStr.debugDescription)
+                });
+                if (lr.ok) {
+                  const gate = document.getElementById('allowlist-gate');
+                  if (gate) gate.remove();
+                }
+              }
+            })();
+            """
+            webView.evaluateJavaScript(js, completionHandler: nil)
         }
     }
 

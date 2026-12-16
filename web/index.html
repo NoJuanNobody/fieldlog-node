@@ -881,7 +881,7 @@
   <div id="stage">
     <video id="remote-video" autoplay playsinline></video>
     <video id="preview" autoplay playsinline muted></video>
-    <canvas id="screen-canvas" width="1280" height="720"></canvas>
+    <canvas id="screen-canvas" width="1920" height="1080"></canvas>
   </div>
   <div id="call-bar">
     <button id="btn-call-accept" class="icon-btn call-accept" style="display:none;" aria-label="Accept incoming call">
@@ -1396,9 +1396,30 @@
       next.src = 'data:image/jpeg;base64,' + b64;
     };
 
+    let nativeStreamImg = null;
+    let activeNativeStreamUrl = '';
+
+    function syncNativeScreenStream(url) {
+      if (url && screenModeActive) {
+        if (activeNativeStreamUrl === url && nativeStreamImg) return;
+        activeNativeStreamUrl = url;
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.src = `${url}?t=${Date.now()}`;
+        nativeStreamImg = img;
+      } else {
+        if (nativeStreamImg) {
+          nativeStreamImg.src = '';
+          nativeStreamImg = null;
+        }
+        activeNativeStreamUrl = '';
+      }
+    }
+
     function updateScreenVisualState() {
       if (btnScreen) btnScreen.classList.toggle('active', screenModeActive);
       if (screenCanvas) screenCanvas.classList.toggle('active', screenModeActive);
+      syncNativeScreenStream(sysAudioState.screenStreamUrl || '');
       if (screenModeActive) {
         startScreenCompositor();
       } else {
@@ -1406,9 +1427,21 @@
       }
     }
 
+    function drawContain(ctx, src, sw, sh, cw, ch) {
+      if (!sw || !sh) return;
+      const scale = Math.min(cw / sw, ch / sh);
+      const dw = Math.round(sw * scale);
+      const dh = Math.round(sh * scale);
+      const dx = Math.round((cw - dw) / 2);
+      const dy = Math.round((ch - dh) / 2);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(src, dx, dy, dw, dh);
+    }
+
     function startScreenCompositor() {
       if (screenCompositorRaf || !screenCanvas) return;
-      const ctx = screenCanvas.getContext('2d');
+      const ctx = screenCanvas.getContext('2d', { alpha: false, desynchronized: true });
       const drawLoop = () => {
         if (!screenModeActive) {
           screenCompositorRaf = null;
@@ -1419,31 +1452,33 @@
         ctx.fillStyle = '#050706';
         ctx.fillRect(0, 0, cw, ch);
 
-        // Draw screen source (either browser getDisplayMedia video or native macOS ScreenCaptureKit double-buffered frame)
-        if (displayVideoEl && displayVideoEl.readyState >= 2) {
-          ctx.drawImage(displayVideoEl, 0, 0, cw, ch);
+        // Draw screen source (browser 1080p60 getDisplayMedia OR native 60fps loopback MJPEG stream OR fallback frame)
+        if (displayVideoEl && displayVideoEl.readyState >= 2 && displayVideoEl.videoWidth > 0) {
+          drawContain(ctx, displayVideoEl, displayVideoEl.videoWidth, displayVideoEl.videoHeight, cw, ch);
+        } else if (nativeStreamImg && nativeStreamImg.naturalWidth > 0) {
+          drawContain(ctx, nativeStreamImg, nativeStreamImg.naturalWidth, nativeStreamImg.naturalHeight, cw, ch);
         } else if (screenHasNativeFrame && readyScreenImg && readyScreenImg.naturalWidth > 0) {
-          ctx.drawImage(readyScreenImg, 0, 0, cw, ch);
+          drawContain(ctx, readyScreenImg, readyScreenImg.naturalWidth, readyScreenImg.naturalHeight, cw, ch);
         }
 
         // Composite rounded Camera PiP in bottom-right corner for YouTube-ready clips
         if (preview && preview.readyState >= 2 && preview.videoWidth > 0) {
-          const pipW = Math.round(cw * 0.20);
+          const pipW = Math.round(cw * 0.19);
           const pipH = Math.round(pipW * (preview.videoHeight / preview.videoWidth));
-          const x = cw - pipW - 22;
-          const y = ch - pipH - 22;
+          const x = cw - pipW - 28;
+          const y = ch - pipH - 28;
           ctx.save();
           ctx.beginPath();
-          ctx.roundRect(x, y, pipW, pipH, 16);
+          ctx.roundRect(x, y, pipW, pipH, 20);
           ctx.clip();
           ctx.translate(x + pipW, y);
           ctx.scale(-1, 1);
           ctx.drawImage(preview, 0, 0, pipW, pipH);
           ctx.restore();
           ctx.strokeStyle = 'rgba(255,255,255,0.45)';
-          ctx.lineWidth = 2;
+          ctx.lineWidth = 2.5;
           ctx.beginPath();
-          ctx.roundRect(x, y, pipW, pipH, 16);
+          ctx.roundRect(x, y, pipW, pipH, 20);
           ctx.stroke();
         }
         screenCompositorRaf = requestAnimationFrame(drawLoop);
@@ -1457,6 +1492,7 @@
         screenCompositorRaf = null;
       }
       screenHasNativeFrame = false;
+      syncNativeScreenStream('');
     }
 
     async function toggleScreenRecordMode() {
@@ -1465,7 +1501,7 @@
         window.webkit.messageHandlers.screenCaptureToggle.postMessage({});
         return;
       }
-      // Browser screen capture (Chrome/Edge/Safari)
+      // Browser screen capture (Discord protocol: 1080p60 + contentHint='detail' + exclude self mirror)
       if (displayVideoStream) {
         displayVideoStream.getTracks().forEach((t) => t.stop());
         displayVideoStream = null;
@@ -1476,9 +1512,20 @@
       }
       try {
         const disp = await navigator.mediaDevices.getDisplayMedia({
-          video: { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
-          audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+          video: {
+            width: { ideal: 1920, max: 2560 },
+            height: { ideal: 1080, max: 1440 },
+            frameRate: { ideal: 60, max: 60 },
+            cursor: 'always'
+          },
+          audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+          selfBrowserSurface: 'exclude',
+          surfaceSwitching: 'include'
         });
+        const vTrack = disp.getVideoTracks()[0];
+        if (vTrack && 'contentHint' in vTrack) {
+          vTrack.contentHint = 'detail';
+        }
         displayVideoStream = disp;
         displayVideoEl = document.createElement('video');
         displayVideoEl.srcObject = new MediaStream(disp.getVideoTracks());
@@ -1487,7 +1534,7 @@
         if (disp.getAudioTracks().length > 0) {
           sysAudioStream = new MediaStream(disp.getAudioTracks());
         }
-        disp.getVideoTracks()[0].onended = () => {
+        vTrack.onended = () => {
           displayVideoStream = null;
           displayVideoEl = null;
           screenModeActive = false;
@@ -1823,9 +1870,12 @@
         let videoTracks = camStream.getVideoTracks();
         if (screenModeActive && screenCanvas && screenCanvas.captureStream) {
           startScreenCompositor();
-          const canvasStream = screenCanvas.captureStream(24);
+          const canvasStream = screenCanvas.captureStream(60);
           if (canvasStream.getVideoTracks().length > 0) {
             videoTracks = canvasStream.getVideoTracks();
+            for (const vt of videoTracks) {
+              if ('contentHint' in vt) vt.contentHint = 'detail';
+            }
           }
         }
 
@@ -1836,7 +1886,7 @@
         return {
           stream: new MediaStream(combinedTracks),
           audioMode: useHeadphones ? 'mic+headphones' : (connectedMics > 1 ? 'multi-mic' : 'mic'),
-          videoBitrate: screenModeActive ? 3500000 : 1800000
+          videoBitrate: screenModeActive ? 8000000 : 1800000
         };
       } catch (_) {
         teardownRecordingMixer();
