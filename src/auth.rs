@@ -2,6 +2,10 @@ use axum::http::{header, HeaderMap, StatusCode};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::env;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const COOKIE_NAME: &str = "fieldlog_session";
@@ -9,19 +13,30 @@ const SESSION_TTL_SECS: u64 = 60 * 60 * 24 * 30; // 30 days
 
 #[derive(Clone)]
 pub struct AuthGate {
-    allowlist: HashSet<String>,
+    allowlist: Arc<RwLock<HashSet<String>>>,
+    allowlist_file: PathBuf,
     invite_code: Option<String>,
     secret: Vec<u8>,
 }
 
 impl AuthGate {
-    pub fn from_env(fallback_seed: &[u8]) -> Self {
-        let allowlist: HashSet<String> = env::var("FIELDLOG_ALLOWLIST")
+    pub fn from_env(data_dir: &Path, fallback_seed: &[u8]) -> Self {
+        let mut allowlist: HashSet<String> = env::var("FIELDLOG_ALLOWLIST")
             .unwrap_or_default()
             .split(',')
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty())
             .collect();
+
+        let allowlist_file = data_dir.join("allowlist.txt");
+        if let Ok(contents) = fs::read_to_string(&allowlist_file) {
+            for line in contents.lines() {
+                let norm = line.trim().to_ascii_lowercase();
+                if !norm.is_empty() {
+                    allowlist.insert(norm);
+                }
+            }
+        }
 
         let invite_code = env::var("FIELDLOG_INVITE_CODE")
             .ok()
@@ -40,14 +55,49 @@ impl AuthGate {
             });
 
         Self {
-            allowlist,
+            allowlist: Arc::new(RwLock::new(allowlist)),
+            allowlist_file,
             invite_code,
             secret,
         }
     }
 
     pub fn is_enabled(&self) -> bool {
-        !self.allowlist.is_empty()
+        !self.allowlist.read().unwrap().is_empty()
+    }
+
+    pub fn is_email_allowed(&self, email: &str) -> bool {
+        let norm = email.trim().to_ascii_lowercase();
+        self.allowlist.read().unwrap().contains(&norm)
+    }
+
+    pub fn verify_invite_code(&self, code: &str) -> bool {
+        match &self.invite_code {
+            Some(expected) if !code.trim().is_empty() => {
+                constant_time_eq(code.trim().as_bytes(), expected.as_bytes())
+            }
+            _ => false,
+        }
+    }
+
+    pub fn add_to_allowlist(&self, email: &str) {
+        let norm = email.trim().to_ascii_lowercase();
+        if norm.is_empty() {
+            return;
+        }
+        let mut guard = self.allowlist.write().unwrap();
+        if guard.insert(norm.clone()) {
+            if let Some(parent) = self.allowlist_file.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if let Ok(mut f) = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.allowlist_file)
+            {
+                let _ = writeln!(f, "{}", norm);
+            }
+        }
     }
 
     pub fn verify_credentials(&self, email: &str, passcode: &str) -> bool {
@@ -55,7 +105,7 @@ impl AuthGate {
             return true;
         }
         let norm = email.trim().to_ascii_lowercase();
-        if !self.allowlist.contains(&norm) {
+        if !self.allowlist.read().unwrap().contains(&norm) {
             return false;
         }
         if let Some(expected) = &self.invite_code {
@@ -100,7 +150,7 @@ impl AuthGate {
                 let email = parts[0].trim().to_ascii_lowercase();
                 let exp: u64 = parts[1].parse().ok()?;
                 let sig = parts[2];
-                if exp < now_secs() || !self.allowlist.contains(&email) {
+                if exp < now_secs() || !self.allowlist.read().unwrap().contains(&email) {
                     continue;
                 }
                 let expected = self.sign(&format!("{}|{}", email, exp));

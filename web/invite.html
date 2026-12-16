@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FieldLog — Invite-Only Access</title>
+  <style>
+    html, body { background: #040504 !important; color: #f3f5ef; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif;
+      background:
+        radial-gradient(60% 45% at 50% 10%, rgba(208, 255, 121, 0.1) 0%, transparent 70%),
+        #040504;
+      -webkit-font-smoothing: antialiased;
+    }
+    .card {
+      width: min(440px, 100%);
+      background: #0b0e0c;
+      border: 1px solid rgba(208, 255, 121, 0.24);
+      border-radius: 16px;
+      padding: 28px;
+      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.72);
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      margin-bottom: 18px;
+    }
+    .eyebrow {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 10.5px;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: #d0ff79;
+      margin-bottom: 8px;
+    }
+    h1 {
+      font-size: 26px;
+      font-weight: 600;
+      letter-spacing: -0.03em;
+      line-height: 1.15;
+      margin-bottom: 8px;
+    }
+    .sub {
+      font-size: 13.5px;
+      color: #9ba396;
+      line-height: 1.5;
+      margin-bottom: 20px;
+    }
+    form { display: flex; flex-direction: column; gap: 12px; }
+    label {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 11.5px;
+      color: #b7bfb2;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+    input, select {
+      background: #060807;
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      border-radius: 8px;
+      padding: 11px 12px;
+      color: #fff;
+      font-size: 14px;
+      font-family: inherit;
+      outline: none;
+      transition: border-color 0.2s ease;
+    }
+    input:focus, select:focus { border-color: #d0ff79; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .btn {
+      margin-top: 6px;
+      background: linear-gradient(180deg, #e7ffb8 0%, #d0ff79 52%, #b5ea56 100%);
+      color: #080a06;
+      border: 0;
+      border-radius: 9px;
+      padding: 12px 16px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: center;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+    .btn:disabled { opacity: 0.55; cursor: wait; }
+    .btn-ghost {
+      background: rgba(255, 255, 255, 0.05);
+      color: #e9efe4;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+    }
+    .msg {
+      margin-top: 12px;
+      font-size: 13px;
+      line-height: 1.5;
+      min-height: 18px;
+    }
+    .msg.err { color: #ff7b72; }
+    .msg.ok { color: #d0ff79; }
+    .result-box {
+      display: none;
+      margin-top: 16px;
+      padding: 16px;
+      border-radius: 12px;
+      border: 1px solid rgba(208, 255, 121, 0.35);
+      background: rgba(208, 255, 121, 0.06);
+      flex-direction: column;
+      gap: 10px;
+    }
+    .result-box.show { display: flex; }
+    .foot {
+      margin-top: 18px;
+      padding-top: 14px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      display: flex;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: #7d8579;
+    }
+    .foot a { color: #b7c2b0; text-decoration: none; }
+    .foot a:hover { color: #d0ff79; }
+    @media (max-width: 480px) { .row { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="brand">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <circle cx="12" cy="12" r="9.5" stroke="#d0ff79" stroke-width="1.8"/>
+        <circle cx="12" cy="12" r="3.4" fill="#d0ff79"/>
+      </svg>
+      FieldLog<span style="color:#d0ff79;font-family:ui-monospace,monospace;font-size:11px;">.node</span>
+    </div>
+
+    <div class="eyebrow">Invite-Only Access · v0.1.2</div>
+    <h1>Get FieldLog on your Mac</h1>
+    <p class="sub">Enter your details below. Approved invites start downloading FieldLog directly to your computer with AI voice pre-configured.</p>
+
+    <form id="invite-form">
+      <div class="row">
+        <label>
+          Full Name
+          <input id="f-name" type="text" required placeholder="Harper">
+        </label>
+        <label>
+          Mac Chip
+          <select id="f-arch">
+            <option value="aarch64">Apple Silicon (M1–M4)</option>
+            <option value="x86_64">Intel Mac</option>
+          </select>
+        </label>
+      </div>
+
+      <label>
+        Email
+        <input id="f-email" type="email" required placeholder="you@email.com" autocomplete="email">
+      </label>
+
+      <label>
+        What will you use FieldLog for?
+        <input id="f-use" type="text" placeholder="Field notes, voice journaling, coding thoughts...">
+      </label>
+
+      <label>
+        Invite Code <span style="opacity:.6;text-transform:none;">(optional if requesting access)</span>
+        <input id="f-code" type="password" placeholder="Paste invite code to download immediately">
+      </label>
+
+      <button class="btn" id="submit-btn" type="submit">Continue &amp; Download</button>
+    </form>
+
+    <div class="msg" id="msg"></div>
+
+    <div class="result-box" id="result-box">
+      <div style="font-size:13.5px;font-weight:600;color:#d0ff79;" id="res-title">Download started!</div>
+      <div style="font-size:12.5px;color:#c8d0c2;" id="res-desc">Open the downloaded .dmg, drag FieldLog into Applications, and launch it from your Menu Bar.</div>
+      <a class="btn" id="res-dmg" href="#" download>Download .DMG Again</a>
+      <a class="btn btn-ghost" href="/">Open FieldLog Web App</a>
+    </div>
+
+    <div class="foot">
+      <a href="https://nojuannobody.github.io/fieldlog-node/" target="_blank" rel="noopener">About FieldLog</a>
+      <a href="/">Sign In</a>
+    </div>
+  </main>
+
+  <script>
+    (() => {
+      const params = new URLSearchParams(window.location.search);
+      const codeParam = params.get('code') || params.get('invite') || '';
+      const emailParam = params.get('email') || '';
+      const archParam = params.get('arch') || '';
+
+      if (codeParam) document.getElementById('f-code').value = codeParam;
+      if (emailParam) document.getElementById('f-email').value = emailParam;
+      if (archParam === 'x86_64' || archParam === 'intel') {
+        document.getElementById('f-arch').value = 'x86_64';
+      }
+
+      const form = document.getElementById('invite-form');
+      const btn = document.getElementById('submit-btn');
+      const msg = document.getElementById('msg');
+      const box = document.getElementById('result-box');
+      const resDmg = document.getElementById('res-dmg');
+
+      form.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        msg.textContent = '';
+        msg.className = 'msg';
+        box.classList.remove('show');
+        btn.disabled = true;
+
+        try {
+          const payload = {
+            name: document.getElementById('f-name').value.trim(),
+            email: document.getElementById('f-email').value.trim(),
+            use_case: document.getElementById('f-use').value.trim(),
+            arch: document.getElementById('f-arch').value,
+            code: document.getElementById('f-code').value.trim()
+          };
+          const res = await fetch('/api/invites/claim', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            msg.className = 'msg err';
+            msg.textContent = data.error || 'Could not process invite.';
+            return;
+          }
+
+          if (data.approved && data.download_url) {
+            msg.className = 'msg ok';
+            msg.textContent = 'Access approved — starting your direct FieldLog download...';
+            resDmg.href = data.download_url;
+            box.classList.add('show');
+
+            // Auto-trigger direct .dmg download immediately
+            const a = document.createElement('a');
+            a.href = data.download_url;
+            a.download = '';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+          } else {
+            msg.className = 'msg ok';
+            msg.textContent = 'Request received! You are on the FieldLog invite list — once approved, we will send your direct download link.';
+          }
+        } catch (err) {
+          msg.className = 'msg err';
+          msg.textContent = 'Network error. Please try again.';
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

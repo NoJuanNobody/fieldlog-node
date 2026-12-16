@@ -33,6 +33,7 @@ use voice::{VoiceCapabilities, VoiceEngine};
 const INDEX_HTML: &str = include_str!("../web/index.html");
 const DASHBOARD_HTML: &str = include_str!("../web/dashboard.html");
 const TRANSCRIPTIONS_HTML: &str = include_str!("../web/transcriptions.html");
+const INVITE_HTML: &str = include_str!("../web/invite.html");
 
 struct AppState {
     store: Arc<CasStore>,
@@ -142,7 +143,7 @@ async fn main() -> anyhow::Result<()> {
         .parse()?;
 
     let identity = NodeIdentity::load_or_create(&data_dir.join("identity.key"))?;
-    let auth = AuthGate::from_env(identity.node_id().as_bytes());
+    let auth = AuthGate::from_env(&data_dir, identity.node_id().as_bytes());
     let default_signal_url = env::var("FIELDLOG_SIGNAL_URL")
         .ok()
         .filter(|s| !s.trim().is_empty());
@@ -180,11 +181,14 @@ async fn main() -> anyhow::Result<()> {
         .route("/", get(serve_ui))
         .route("/dashboard", get(serve_dashboard))
         .route("/transcriptions", get(serve_transcriptions))
+        .route("/invite", get(serve_invite))
         .route("/epk", get(serve_epk))
         .route("/api/brand/{*path}", get(serve_brand_asset))
         .route("/api/auth/me", get(auth_me))
         .route("/api/auth/login", post(auth_login))
         .route("/api/auth/logout", post(auth_logout))
+        .route("/api/invites/claim", post(invite_claim))
+        .route("/api/invites", get(list_invites))
         .route("/api/node/info", get(node_info))
         .route("/api/entries", get(list_entries).post(create_entry))
         .route("/api/entries/transcribe-all", post(transcribe_all_entries))
@@ -997,6 +1001,119 @@ async fn auth_logout(State(state): State<Arc<AppState>>) -> Result<Response, (St
         .body(Body::from(r#"{"ok":true}"#))
         .map_err(internal_err)?;
     Ok(resp)
+}
+
+async fn serve_invite() -> Html<&'static str> {
+    Html(INVITE_HTML)
+}
+
+#[derive(Deserialize)]
+struct InviteClaimReq {
+    name: String,
+    email: String,
+    #[serde(default)]
+    use_case: String,
+    #[serde(default)]
+    arch: String,
+    #[serde(default)]
+    code: String,
+}
+
+async fn invite_claim(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<InviteClaimReq>,
+) -> Result<Response, (StatusCode, String)> {
+    let email = req.email.trim().to_ascii_lowercase();
+    let name = req.name.trim().to_string();
+    if email.is_empty() || !email.contains('@') || name.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "valid name and email required".to_string()));
+    }
+
+    let arch_target = if req.arch.eq_ignore_ascii_case("x86_64") || req.arch.eq_ignore_ascii_case("intel") {
+        "x86_64-apple-darwin"
+    } else {
+        "aarch64-apple-darwin"
+    };
+
+    let code_ok = state.auth.verify_invite_code(&req.code);
+    let already_allowed = state.auth.is_email_allowed(&email);
+    let approved = !state.auth.is_enabled() || code_ok || already_allowed;
+
+    if approved && code_ok {
+        state.auth.add_to_allowlist(&email);
+    }
+
+    let record = serde_json::json!({
+        "ts": chrono::Utc::now().to_rfc3339(),
+        "name": name,
+        "email": email,
+        "use_case": req.use_case.trim(),
+        "arch": arch_target,
+        "status": if approved { "approved" } else { "pending" }
+    });
+    let invites_path = state.store.data_dir().join("invites.jsonl");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&invites_path)
+    {
+        use std::io::Write;
+        let _ = writeln!(f, "{}", record);
+    }
+
+    let version = env::var("FIELDLOG_RELEASE_VERSION").unwrap_or_else(|_| "v0.1.2".to_string());
+    let download_url = format!(
+        "https://github.com/NoJuanNobody/fieldlog-node/releases/download/{}/FieldLog-{}-{}.dmg",
+        version, version, arch_target
+    );
+
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json");
+
+    if approved {
+        let is_https = headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.eq_ignore_ascii_case("https"))
+            .unwrap_or(false);
+        builder = builder.header(header::SET_COOKIE, state.auth.issue_session_cookie(&email, is_https));
+    }
+
+    let payload = if approved {
+        serde_json::json!({
+            "approved": true,
+            "email": email,
+            "download_url": download_url
+        })
+    } else {
+        serde_json::json!({
+            "approved": false,
+            "status": "pending"
+        })
+    };
+
+    builder
+        .body(Body::from(payload.to_string()))
+        .map_err(internal_err)
+}
+
+async fn list_invites(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<serde_json::Value>>, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let invites_path = state.store.data_dir().join("invites.jsonl");
+    let mut rows = Vec::new();
+    if let Ok(contents) = std::fs::read_to_string(&invites_path) {
+        for line in contents.lines() {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+                rows.push(v);
+            }
+        }
+    }
+    Ok(Json(rows))
 }
 
 async fn voice_reset(State(state): State<Arc<AppState>>) -> StatusCode {
