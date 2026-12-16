@@ -17,7 +17,6 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
     private var sidekickToggleBtn: NSButton!
     private var sidekickTabControl: NSSegmentedControl!
     private var modeBtn: NSButton!
-    private var floatBtn: NSButton!
 
     private let compactWidth: CGFloat = 390
     private let splitWidth: CGFloat = 980
@@ -200,18 +199,9 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         sidekickToggleBtn.bezelStyle = .rounded
         sidekickToggleBtn.controlSize = .small
         sidekickToggleBtn.font = NSFont.systemFont(ofSize: 11, weight: .medium)
-        sidekickToggleBtn.frame = NSRect(x: toolbar.bounds.width - 146, y: 7, width: 96, height: 24)
+        sidekickToggleBtn.frame = NSRect(x: toolbar.bounds.width - 108, y: 7, width: 96, height: 24)
         sidekickToggleBtn.autoresizingMask = [.minXMargin]
         toolbar.addSubview(sidekickToggleBtn)
-
-        // Float pin button
-        floatBtn = NSButton(title: isFloating ? "Pin" : "Unpin", target: self, action: #selector(toggleFloatAction))
-        floatBtn.bezelStyle = .rounded
-        floatBtn.controlSize = .small
-        floatBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
-        floatBtn.frame = NSRect(x: toolbar.bounds.width - 46, y: 7, width: 38, height: 24)
-        floatBtn.autoresizingMask = [.minXMargin]
-        toolbar.addSubview(floatBtn)
 
         root.addSubview(toolbar)
 
@@ -221,7 +211,6 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         let camConfig = WKWebViewConfiguration()
         camConfig.websiteDataStore = sharedStore
         camConfig.mediaTypesRequiringUserActionForPlayback = []
-        camConfig.userContentController.add(self, name: "floatToggle")
         camConfig.userContentController.add(self, name: "sidekickToggle")
         camConfig.userContentController.add(self, name: "windowDrag")
 
@@ -317,7 +306,6 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
     }
 
     private func applyFloatingState(_ floating: Bool) {
-        floatBtn?.title = floating ? "Pin" : "Unpin"
         if floating {
             window.isFloatingPanel = true
             window.level = .floating
