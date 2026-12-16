@@ -222,69 +222,440 @@
     .entries-list {
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 12px;
     }
 
     .entry-card {
-      border-radius: 12px;
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      overflow: hidden;
+      position: relative;
+      border-radius: 14px;
+      background: #101513;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+    }
+
+    .entry-card:hover {
+      background: #131a17;
+      border-color: rgba(255, 255, 255, 0.15);
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
     }
 
     .entry-row {
       display: grid;
-      grid-template-columns: 76px 1fr auto;
-      gap: 12px;
+      grid-template-columns: 176px minmax(0, 1fr) auto;
+      gap: 16px;
       align-items: center;
-      padding: 10px;
+      padding: 12px 14px;
     }
 
-    .entry-tx {
-      padding: 10px 12px;
-      border-top: 1px solid var(--border);
-      background: rgba(8, 11, 10, 0.55);
-      color: var(--text);
-      font-size: 12px;
-      line-height: 1.55;
-      white-space: pre-wrap;
+    .entry-thumb-wrap {
+      position: relative;
+      width: 176px;
+      height: 100px;
+      border-radius: 10px;
+      overflow: hidden;
+      background: #070a09;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      cursor: pointer;
+      flex-shrink: 0;
     }
 
     .entry-thumb {
-      width: 76px;
-      height: 54px;
-      border-radius: 8px;
+      width: 100%;
+      height: 100%;
       object-fit: cover;
-      background: #0a0d0c;
-      border: 1px solid var(--border);
-      cursor: pointer;
+      display: block;
+      transition: transform 0.25s ease, filter 0.2s ease;
     }
+
+    .entry-thumb-wrap:hover .entry-thumb {
+      transform: scale(1.03);
+      filter: brightness(0.86);
+    }
+
+    .entry-thumb-scrim {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(180deg, rgba(0,0,0,0.35) 0%, rgba(0,0,0,0.04) 45%, rgba(0,0,0,0.68) 100%);
+      pointer-events: none;
+    }
+
+    .thumb-play-circle {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%) scale(0.92);
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: rgba(8, 11, 10, 0.62);
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      padding-left: 2px;
+      opacity: 0.82;
+      transition: opacity 0.18s ease, transform 0.18s ease, background 0.18s ease;
+      pointer-events: none;
+    }
+
+    .entry-thumb-wrap:hover .thumb-play-circle {
+      opacity: 1;
+      transform: translate(-50%, -50%) scale(1.04);
+      background: rgba(16, 185, 129, 0.92);
+      border-color: rgba(16, 185, 129, 1);
+      color: #052e16;
+    }
+
+    .thumb-pill {
+      position: absolute;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: rgba(8, 11, 10, 0.72);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      font-size: 10px;
+      font-weight: 500;
+      color: #e6efe9;
+      line-height: 1.35;
+      pointer-events: none;
+    }
+
+    .thumb-pill.top-left { top: 6px; left: 6px; }
+    .thumb-pill.bot-left { bottom: 7px; left: 6px; color: #bae6fd; }
+    .thumb-pill.bot-right {
+      bottom: 7px;
+      right: 6px;
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+    }
+
+    .thumb-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--emerald);
+      box-shadow: 0 0 6px var(--emerald);
+    }
+
+    .thumb-dot.local {
+      background: var(--muted);
+      box-shadow: none;
+    }
+
+    .thumb-scrub {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 2.5px;
+      background: rgba(255, 255, 255, 0.14);
+      pointer-events: none;
+    }
+
+    .thumb-scrub-fill {
+      width: 34%;
+      height: 100%;
+      background: var(--emerald);
+      transition: width 0.25s ease;
+    }
+
+    .entry-thumb-wrap:hover .thumb-scrub-fill { width: 100%; }
 
     .entry-meta {
       min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
     }
 
-    .entry-id {
-      font-family: var(--mono);
-      font-size: 12px;
-      color: var(--text);
+    .entry-title-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+
+    .entry-title {
+      font-size: 14.5px;
+      font-weight: 600;
+      color: #f4faf6;
+      letter-spacing: -0.015em;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 100%;
+    }
+
+    .tx-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 500;
+      white-space: nowrap;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--muted);
+    }
+
+    .tx-pill.ready {
+      border-color: rgba(16, 185, 129, 0.35);
+      background: rgba(16, 185, 129, 0.12);
+      color: #34d399;
+    }
+
+    .tx-pill.pending {
+      border-color: rgba(245, 158, 11, 0.4);
+      background: rgba(245, 158, 11, 0.12);
+      color: #fbbf24;
+    }
+
+    .tx-pill.failed {
+      border-color: rgba(251, 113, 133, 0.4);
+      background: rgba(251, 113, 133, 0.12);
+      color: #fb7185;
+    }
+
+    .entry-preview {
+      font-size: 12.5px;
+      color: #9cb0a5;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
 
-    .entry-sub {
+    .entry-telemetry {
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
       font-size: 11px;
-      color: var(--muted);
-      margin-top: 3px;
+      color: #6b7f74;
       display: flex;
       flex-wrap: wrap;
-      gap: 8px;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .entry-telemetry .sep { color: rgba(255, 255, 255, 0.18); }
+
+    .entry-chips {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 2px;
+    }
+
+    .chip-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 7px;
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      background: rgba(255, 255, 255, 0.03);
+      color: #b4c6bc;
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+
+    .chip-btn:hover, .chip-btn.active {
+      background: rgba(16, 185, 129, 0.12);
+      border-color: rgba(16, 185, 129, 0.35);
+      color: #34d399;
     }
 
     .entry-actions {
       display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-shrink: 0;
+    }
+
+    .btn-play-solid {
+      display: inline-flex;
+      align-items: center;
       gap: 6px;
+      padding: 7px 14px;
+      border-radius: 9px;
+      border: 1px solid #10b981;
+      background: #10b981;
+      color: #052e16;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 0.15s ease, transform 0.12s ease, box-shadow 0.15s ease;
+    }
+
+    .btn-play-solid:hover {
+      background: #34d399;
+      box-shadow: 0 0 16px rgba(16, 185, 129, 0.35);
+      transform: translateY(-1px);
+    }
+
+    .split-wrap, .menu-wrap {
+      position: relative;
+      display: inline-flex;
+    }
+
+    .split-main {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 7px 11px;
+      border-radius: 9px 0 0 9px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-right: none;
+      background: #171f1c;
+      color: #e6efe9;
+      font-size: 12px;
+      font-weight: 500;
+      text-decoration: none;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+
+    .split-caret {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 7px 8px;
+      border-radius: 0 9px 9px 0;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: #171f1c;
+      color: #9cb0a5;
+      font-size: 10px;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .split-main:hover, .split-caret:hover {
+      background: #1e2824;
+      color: #fff;
+    }
+
+    .icon-more-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 32px;
+      height: 31px;
+      border-radius: 9px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: #171f1c;
+      color: #b4c6bc;
+      font-size: 15px;
+      letter-spacing: 1px;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+
+    .icon-more-btn:hover {
+      background: #1e2824;
+      border-color: rgba(255, 255, 255, 0.24);
+      color: #fff;
+    }
+
+    .action-popover {
+      display: none;
+      position: absolute;
+      top: calc(100% + 6px);
+      right: 0;
+      min-width: 205px;
+      z-index: 40;
+      padding: 5px;
+      border-radius: 10px;
+      background: #131a17;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .action-popover.open { display: flex; }
+
+    .pop-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+      padding: 7px 10px;
+      border-radius: 7px;
+      border: none;
+      background: transparent;
+      color: #e6efe9;
+      font-size: 12px;
+      text-align: left;
+      text-decoration: none;
+      cursor: pointer;
+      transition: background 0.12s ease;
+    }
+
+    .pop-item:hover { background: rgba(255, 255, 255, 0.07); }
+    .pop-item.amber { color: #fbbf24; }
+    .pop-item.red { color: #fca5a5; }
+    .pop-item .pop-sub {
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--muted);
+    }
+
+    .entry-tx-drawer {
+      display: none;
+      padding: 12px 16px 14px;
+      border-top: 1px solid rgba(255, 255, 255, 0.07);
+      background: rgba(6, 9, 8, 0.62);
+      border-radius: 0 0 14px 14px;
+    }
+
+    .entry-tx-drawer.open { display: block; }
+
+    .entry-tx-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+      font-size: 11px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+
+    .entry-tx {
+      color: #d7e5dd;
+      font-size: 12.5px;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      max-height: 220px;
+      overflow-y: auto;
+    }
+
+    @media (max-width: 760px) {
+      .entry-row {
+        grid-template-columns: 1fr;
+        gap: 12px;
+      }
+      .entry-thumb-wrap {
+        width: 100%;
+        height: 168px;
+      }
+      .entry-actions {
+        justify-content: flex-start;
+        flex-wrap: wrap;
+      }
     }
 
     .transcript-list {
@@ -596,21 +967,67 @@
       modal.classList.remove('open');
     });
 
-    function openVideo(entryId) {
-      modalVideo.src = `/api/entries/${entryId}/stream?t=${Date.now()}`;
+    function openVideo(entryId, base = '') {
+      modalVideo.src = `${base}/api/entries/${entryId}/stream?t=${Date.now()}`;
       modal.classList.add('open');
       modalVideo.load();
       modalVideo.play().catch(() => {});
     }
 
+    const LOCAL_NODE_BASE = window.__fieldlogLocalBase || '';
+    function isCloudOrigin() {
+      return Boolean(LOCAL_NODE_BASE) && !['localhost', '127.0.0.1'].includes(window.location.hostname);
+    }
+
+    async function fetchLocalFederated(path) {
+      if (!isCloudOrigin()) return null;
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 1500);
+        const r = await fetch(`${LOCAL_NODE_BASE}${path}`, { signal: ctrl.signal });
+        clearTimeout(t);
+        if (!r.ok) return null;
+        return await r.json();
+      } catch (_) {
+        return null;
+      }
+    }
+
     async function loadAll() {
-      const [info, entries, transcripts, syncLog, agentRuns] = await Promise.all([
+      const [info, primaryEntries, primaryTranscripts, syncLog, agentRuns, localEntries, localTranscripts] = await Promise.all([
         fetch('/api/node/info').then((r) => r.json()),
         fetch('/api/entries').then((r) => r.json()),
         fetch('/api/transcripts').then((r) => r.json()).catch(() => []),
         fetch('/api/sync/log').then((r) => r.json()).catch(() => []),
-        fetch('/api/agent/runs').then((r) => r.json()).catch(() => [])
+        fetch('/api/agent/runs').then((r) => r.json()).catch(() => []),
+        fetchLocalFederated('/api/entries'),
+        fetchLocalFederated('/api/transcripts')
       ]);
+
+      const entries = (Array.isArray(primaryEntries) ? primaryEntries : []).map((e) => ({ ...e, __base: '' }));
+      const seenEntries = new Set(entries.map((e) => e.entry_id));
+      if (Array.isArray(localEntries)) {
+        for (const e of localEntries) {
+          if (!seenEntries.has(e.entry_id)) {
+            seenEntries.add(e.entry_id);
+            entries.push({ ...e, __base: LOCAL_NODE_BASE });
+          }
+        }
+      }
+      entries.sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+
+      const transcripts = (Array.isArray(primaryTranscripts) ? primaryTranscripts : []).slice();
+      const seenTurns = new Set(transcripts.map((t) => `${t.timestamp}|${t.user}`));
+      if (Array.isArray(localTranscripts)) {
+        for (const t of localTranscripts) {
+          const k = `${t.timestamp}|${t.user}`;
+          if (!seenTurns.has(k)) {
+            seenTurns.add(k);
+            transcripts.push(t);
+          }
+        }
+      }
+      transcripts.sort((a, b) => new Date(a.timestamp || 0) - new Date(b.timestamp || 0));
 
       document.getElementById('agent-pill').textContent = info.agent_harness_enabled
         ? `9 tools · web + ${info.workspace_root || '~/dev'}`
@@ -652,8 +1069,9 @@
       }
 
       fullNodeId = info.node_id || '';
-      document.getElementById('stat-count').textContent = info.entries_count ?? entries.length;
-      document.getElementById('stat-bytes').textContent = fmtBytes(info.total_bytes || 0);
+      const totalBytesAll = entries.reduce((acc, e) => acc + (e.total_bytes || 0), 0);
+      document.getElementById('stat-count').textContent = entries.length;
+      document.getElementById('stat-bytes').textContent = fmtBytes(totalBytesAll || info.total_bytes || 0);
       document.getElementById('stat-node').textContent = fullNodeId.slice(0, 12) + '…';
       document.getElementById('stat-voice').textContent = info.voice?.openai_configured
         ? `OpenAI ${info.voice.openai_model}`
@@ -672,12 +1090,44 @@
         badges.appendChild(b);
       };
       addBadge(info.neural_vad_ducking ? 'Silero VAD v5: ON' : 'Energy VAD', info.neural_vad_ducking ? 'on' : '');
+      addBadge(info.voice?.music_separation_enabled ? 'Music Separation: ON' : 'Music Separation: Off', info.voice?.music_separation_enabled ? 'on' : '');
       addBadge(info.voice?.openai_configured ? 'OpenAI Voice: Active' : 'OpenAI: Off', info.voice?.openai_configured ? 'cyan' : '');
       addBadge(`Ollama: ${info.voice?.ollama_model || 'none'}`, 'on');
       if (info.voice?.whisper_model) addBadge('Local Whisper: Ready', 'on');
       addBadge('Kokoro-82M: Ready', 'on');
 
-      // Entries
+      // Entries — Ultimate 3-Zone Studio Recording Cards
+      const closeAllPopovers = () => {
+        document.querySelectorAll('.action-popover.open').forEach((el) => el.classList.remove('open'));
+      };
+      if (!window.__popoverDismissBound) {
+        window.__popoverDismissBound = true;
+        document.addEventListener('click', (ev) => {
+          if (!ev.target.closest('.split-wrap') && !ev.target.closest('.menu-wrap')) {
+            closeAllPopovers();
+          }
+        });
+      }
+
+      const deriveSmartTitle = (entry) => {
+        if (entry.title && entry.title.trim()) return entry.title.trim();
+        const tx = (entry.transcript || '').trim();
+        if (tx) {
+          const firstSentence = tx.split(/(?<=[.!?])\s+|\n/)[0].trim();
+          if (firstSentence.length > 6) {
+            return firstSentence.length > 56 ? firstSentence.slice(0, 55).trimEnd() + '…' : firstSentence;
+          }
+        }
+        const m = String(entry.entry_id || '').match(/(\d{4})(\d{2})(\d{2})[_-]?(\d{2})(\d{2})/);
+        if (m) {
+          const dt = new Date(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:00`);
+          if (!Number.isNaN(dt.getTime())) {
+            return `Field Log · ${dt.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`;
+          }
+        }
+        return entry.entry_id || 'Untitled Recording';
+      };
+
       document.getElementById('entries-pill').textContent = `${entries.length} entries`;
       const elEntries = document.getElementById('entries-list');
       elEntries.innerHTML = '';
@@ -689,88 +1139,274 @@
           const card = document.createElement('div');
           card.className = 'entry-card';
 
+          const base = e.__base || '';
           const row = document.createElement('div');
           row.className = 'entry-row';
+
+          // ZONE 1: Interactive 16:9 Thumbnail
+          const thumbWrap = document.createElement('div');
+          thumbWrap.className = 'entry-thumb-wrap';
+          thumbWrap.addEventListener('click', () => openVideo(e.entry_id, base));
+
           const img = document.createElement('img');
           img.className = 'entry-thumb';
-          if (e.poster_sha256) img.src = `/api/blocks/${e.poster_sha256}`;
-          img.addEventListener('click', () => openVideo(e.entry_id));
+          if (e.poster_sha256) img.src = `${base}/api/blocks/${e.poster_sha256}`;
+          thumbWrap.appendChild(img);
 
-          const txStatus = e.transcript_status || (e.transcript ? 'ready' : 'none');
+          const scrim = document.createElement('div');
+          scrim.className = 'entry-thumb-scrim';
+          thumbWrap.appendChild(scrim);
+
+          const playOverlay = document.createElement('div');
+          playOverlay.className = 'thumb-play-circle';
+          playOverlay.textContent = '▶';
+          thumbWrap.appendChild(playOverlay);
+
+          const locLabel = base ? 'Local Mac' : (isCloudOrigin() ? 'Cloud' : 'Local');
+          const locPill = document.createElement('span');
+          locPill.className = 'thumb-pill top-left';
+          const locDot = document.createElement('span');
+          locDot.className = 'thumb-dot' + (locLabel === 'Cloud' ? '' : ' local');
+          locPill.appendChild(locDot);
+          locPill.appendChild(document.createTextNode(locLabel));
+          thumbWrap.appendChild(locPill);
+
+          if (e.audio_mode === 'mic+headphones') {
+            const audPill = document.createElement('span');
+            audPill.className = 'thumb-pill bot-left';
+            audPill.textContent = 'Mic + Sys';
+            thumbWrap.appendChild(audPill);
+          }
+
+          const durPill = document.createElement('span');
+          durPill.className = 'thumb-pill bot-right';
+          durPill.textContent = fmtDur(e.total_duration_ms);
+          thumbWrap.appendChild(durPill);
+
+          const scrub = document.createElement('div');
+          scrub.className = 'thumb-scrub';
+          const scrubFill = document.createElement('div');
+          scrubFill.className = 'thumb-scrub-fill';
+          scrub.appendChild(scrubFill);
+          thumbWrap.appendChild(scrub);
+
+          // ZONE 2: Semantic Content & Telemetry
+          const txText = (e.transcript || '').trim();
+          const txStatus = e.transcript_status || (txText ? 'ready' : 'none');
           if (txStatus === 'pending') hasPendingTx = true;
-          const txBadge = txStatus === 'ready'
-            ? '<span style="color:var(--emerald)">transcribed</span>'
-            : txStatus === 'pending'
-              ? '<span style="color:var(--amber)">transcribing…</span>'
-              : txStatus === 'failed'
-                ? '<span style="color:#fb7185">tx failed</span>'
-                : '<span>untranscribed</span>';
+          const wordCount = txText ? txText.split(/\s+/).filter(Boolean).length : 0;
 
           const meta = document.createElement('div');
           meta.className = 'entry-meta';
-          meta.innerHTML = `
-            <div class="entry-id">${e.entry_id}</div>
-            <div class="entry-sub">
-              <span>${fmtDur(e.total_duration_ms)}</span>
-              <span>${fmtBytes(e.total_bytes)}</span>
-              <span>${(e.chunks || []).length} chunks</span>
-              ${txBadge}
-            </div>
-          `;
 
+          const titleRow = document.createElement('div');
+          titleRow.className = 'entry-title-row';
+
+          const titleEl = document.createElement('div');
+          titleEl.className = 'entry-title';
+          titleEl.textContent = deriveSmartTitle(e);
+          titleEl.title = e.entry_id;
+
+          const txPill = document.createElement('span');
+          txPill.className = 'tx-pill ' + txStatus;
+          txPill.textContent = txStatus === 'ready'
+            ? (e.transcript_model ? `✓ Transcribed · ${e.transcript_model}` : '✓ Transcribed')
+            : txStatus === 'pending'
+              ? '◌ Transcribing…'
+              : txStatus === 'failed'
+                ? '✕ Tx Failed'
+                : 'Untranscribed';
+
+          titleRow.appendChild(titleEl);
+          titleRow.appendChild(txPill);
+          meta.appendChild(titleRow);
+
+          const previewEl = document.createElement('div');
+          previewEl.className = 'entry-preview';
+          previewEl.textContent = txText
+            ? txText.replace(/\s+/g, ' ')
+            : 'No transcript yet — use the ⋯ menu to transcribe with Whisper or GPT-4o.';
+          meta.appendChild(previewEl);
+
+          const telem = document.createElement('div');
+          telem.className = 'entry-telemetry';
+          const telemParts = [
+            e.entry_id,
+            fmtBytes(e.total_bytes),
+            `${(e.chunks || []).length} chunks`,
+          ];
+          if (wordCount > 0) telemParts.push(`${wordCount.toLocaleString()} words`);
+          telemParts.forEach((part, idx) => {
+            if (idx > 0) {
+              const sep = document.createElement('span');
+              sep.className = 'sep';
+              sep.textContent = '·';
+              telem.appendChild(sep);
+            }
+            const span = document.createElement('span');
+            span.textContent = part;
+            telem.appendChild(span);
+          });
+          meta.appendChild(telem);
+
+          // Inline Drawer + Quick-Peek Chips
+          let txDrawer = null;
+          if (txText) {
+            const chips = document.createElement('div');
+            chips.className = 'entry-chips';
+
+            const txToggle = document.createElement('button');
+            txToggle.className = 'chip-btn';
+            txToggle.textContent = '≡ Transcript';
+            txToggle.addEventListener('click', () => {
+              const isOpen = txDrawer.classList.toggle('open');
+              txToggle.classList.toggle('active', isOpen);
+            });
+            chips.appendChild(txToggle);
+
+            const copyChip = document.createElement('button');
+            copyChip.className = 'chip-btn';
+            copyChip.textContent = '⧉ Copy Text';
+            copyChip.addEventListener('click', async () => {
+              try {
+                await navigator.clipboard.writeText(txText);
+                copyChip.textContent = '✓ Copied';
+                setTimeout(() => { copyChip.textContent = '⧉ Copy Text'; }, 1500);
+              } catch {}
+            });
+            chips.appendChild(copyChip);
+            meta.appendChild(chips);
+
+            txDrawer = document.createElement('div');
+            txDrawer.className = 'entry-tx-drawer';
+            const txHead = document.createElement('div');
+            txHead.className = 'entry-tx-head';
+            txHead.innerHTML = `<span>Full Transcript (${wordCount.toLocaleString()} words)</span>`;
+            const txBody = document.createElement('div');
+            txBody.className = 'entry-tx';
+            txBody.textContent = txText;
+            txDrawer.appendChild(txHead);
+            txDrawer.appendChild(txBody);
+          }
+
+          // ZONE 3: 3-Control Hierarchical Action Dock
           const actions = document.createElement('div');
           actions.className = 'entry-actions';
 
-          if (txStatus !== 'pending') {
-            const txBtn = document.createElement('button');
-            txBtn.className = 'btn';
-            txBtn.textContent = txStatus === 'ready' ? 'Re-Tx' : 'Transcribe';
-            txBtn.addEventListener('click', async () => {
-              txBtn.disabled = true;
-              txBtn.textContent = '…';
-              await fetch(`/api/entries/${e.entry_id}/transcribe`, { method: 'POST' });
-              loadAll();
-            });
-            actions.appendChild(txBtn);
+          // 1. Primary Solid Play CTA
+          const playBtn = document.createElement('button');
+          playBtn.className = 'btn-play-solid';
+          playBtn.textContent = '▶ Play';
+          playBtn.addEventListener('click', () => openVideo(e.entry_id, base));
+          actions.appendChild(playBtn);
 
-            const proTxBtn = document.createElement('button');
-            proTxBtn.className = 'btn';
-            proTxBtn.style.borderColor = 'rgba(245, 158, 11, 0.5)';
-            proTxBtn.style.color = 'var(--amber)';
-            proTxBtn.textContent = 'Retranscribe with GPT-4o';
-            proTxBtn.addEventListener('click', async () => {
-              proTxBtn.disabled = true;
-              proTxBtn.textContent = 'GPT-4o…';
-              await fetch(`/api/entries/${e.entry_id}/transcribe?model=gpt-4o-transcribe`, { method: 'POST' });
+          // 2. Split Export Button (YouTube MP4 primary + WebM/Transcript dropdown)
+          const splitWrap = document.createElement('div');
+          splitWrap.className = 'split-wrap';
+
+          const ytLink = document.createElement('a');
+          ytLink.className = 'split-main';
+          ytLink.textContent = '↓ YouTube MP4';
+          ytLink.href = `${base}/api/entries/${e.entry_id}/export.mp4`;
+          ytLink.download = `${e.entry_id}-youtube.mp4`;
+
+          const splitCaret = document.createElement('button');
+          splitCaret.className = 'split-caret';
+          splitCaret.setAttribute('aria-label', 'More export formats');
+          splitCaret.textContent = '▾';
+
+          const exportPop = document.createElement('div');
+          exportPop.className = 'action-popover';
+
+          const popMp4 = document.createElement('a');
+          popMp4.className = 'pop-item red';
+          popMp4.innerHTML = '<span>YouTube MP4</span><span class="pop-sub">H.264</span>';
+          popMp4.href = `${base}/api/entries/${e.entry_id}/export.mp4`;
+          popMp4.download = `${e.entry_id}-youtube.mp4`;
+          exportPop.appendChild(popMp4);
+
+          const popWebm = document.createElement('a');
+          popWebm.className = 'pop-item';
+          popWebm.innerHTML = '<span>Original WebM</span><span class="pop-sub">RAW</span>';
+          popWebm.href = `${base}/api/entries/${e.entry_id}/stream`;
+          popWebm.download = `${e.entry_id}.webm`;
+          exportPop.appendChild(popWebm);
+
+          splitCaret.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            const wasOpen = exportPop.classList.contains('open');
+            closeAllPopovers();
+            if (!wasOpen) exportPop.classList.add('open');
+          });
+
+          splitWrap.appendChild(ytLink);
+          splitWrap.appendChild(splitCaret);
+          splitWrap.appendChild(exportPop);
+          actions.appendChild(splitWrap);
+
+          // 3. Overflow / AI Menu (⋯)
+          const menuWrap = document.createElement('div');
+          menuWrap.className = 'menu-wrap';
+
+          const moreBtn = document.createElement('button');
+          moreBtn.className = 'icon-more-btn';
+          moreBtn.setAttribute('aria-label', 'AI & recording actions');
+          moreBtn.textContent = '⋯';
+
+          const aiPop = document.createElement('div');
+          aiPop.className = 'action-popover';
+
+          if (txStatus !== 'pending') {
+            const proTxItem = document.createElement('button');
+            proTxItem.className = 'pop-item amber';
+            proTxItem.innerHTML = '<span>✦ Retranscribe with GPT-4o</span><span class="pop-sub">PRO</span>';
+            proTxItem.addEventListener('click', async () => {
+              closeAllPopovers();
+              txPill.className = 'tx-pill pending';
+              txPill.textContent = '◌ GPT-4o…';
+              await fetch(`${base}/api/entries/${e.entry_id}/transcribe?model=gpt-4o-transcribe`, { method: 'POST' });
               loadAll();
             });
-            actions.appendChild(proTxBtn);
+            aiPop.appendChild(proTxItem);
+
+            const txItem = document.createElement('button');
+            txItem.className = 'pop-item';
+            txItem.innerHTML = `<span>${txStatus === 'ready' ? 'Re-Tx (Local Whisper)' : 'Transcribe (Local Whisper)'}</span><span class="pop-sub">LOCAL</span>`;
+            txItem.addEventListener('click', async () => {
+              closeAllPopovers();
+              txPill.className = 'tx-pill pending';
+              txPill.textContent = '◌ Transcribing…';
+              await fetch(`${base}/api/entries/${e.entry_id}/transcribe`, { method: 'POST' });
+              loadAll();
+            });
+            aiPop.appendChild(txItem);
           }
 
-          const playBtn = document.createElement('button');
-          playBtn.className = 'btn primary';
-          playBtn.textContent = 'Play';
-          playBtn.addEventListener('click', () => openVideo(e.entry_id));
+          const copyIdItem = document.createElement('button');
+          copyIdItem.className = 'pop-item';
+          copyIdItem.innerHTML = '<span>Copy Entry ID</span><span class="pop-sub">ID</span>';
+          copyIdItem.addEventListener('click', async () => {
+            closeAllPopovers();
+            try { await navigator.clipboard.writeText(e.entry_id); } catch {}
+          });
+          aiPop.appendChild(copyIdItem);
 
-          const dl = document.createElement('a');
-          dl.className = 'btn';
-          dl.textContent = 'Save';
-          dl.href = `/api/entries/${e.entry_id}/stream`;
-          dl.download = `${e.entry_id}.webm`;
+          moreBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            const wasOpen = aiPop.classList.contains('open');
+            closeAllPopovers();
+            if (!wasOpen) aiPop.classList.add('open');
+          });
 
-          actions.appendChild(playBtn);
-          actions.appendChild(dl);
-          row.appendChild(img);
+          menuWrap.appendChild(moreBtn);
+          menuWrap.appendChild(aiPop);
+          actions.appendChild(menuWrap);
+
+          row.appendChild(thumbWrap);
           row.appendChild(meta);
           row.appendChild(actions);
           card.appendChild(row);
-
-          if (e.transcript && e.transcript.trim()) {
-            const txDiv = document.createElement('div');
-            txDiv.className = 'entry-tx';
-            txDiv.textContent = e.transcript;
-            card.appendChild(txDiv);
-          }
+          if (txDrawer) card.appendChild(txDrawer);
 
           elEntries.appendChild(card);
         }
