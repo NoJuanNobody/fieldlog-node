@@ -1,0 +1,1225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FieldLog — Transcriptions Dashboard</title>
+  <style>
+    :root {
+      --bg: #070908;
+      --surface: #111614;
+      --surface-2: #161d1a;
+      --surface-3: #1c2521;
+      --border: rgba(230, 239, 233, 0.09);
+      --border-strong: rgba(230, 239, 233, 0.16);
+      --text: #e6efe9;
+      --muted: #7a8d82;
+      --emerald: #10b981;
+      --emerald-dim: rgba(16, 185, 129, 0.14);
+      --cyan: #38bdf8;
+      --cyan-dim: rgba(56, 189, 248, 0.12);
+      --amber: #f59e0b;
+      --amber-dim: rgba(245, 158, 11, 0.14);
+      --flare: #ef4444;
+      --flare-dim: rgba(239, 68, 68, 0.14);
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: "Space Grotesk", -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13px;
+      line-height: 1.5;
+      min-height: 100vh;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 13px 18px 12px;
+      background: rgba(7, 9, 8, 0.88);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      font-size: 14px;
+    }
+
+    .brand-tag {
+      font-family: var(--mono);
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--emerald-dim);
+      border: 1px solid rgba(16, 185, 129, 0.4);
+      color: var(--emerald);
+    }
+
+    .pulse-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--emerald);
+      box-shadow: 0 0 10px var(--emerald);
+      flex-shrink: 0;
+    }
+
+    .pulse-dot.busy {
+      background: var(--amber);
+      box-shadow: 0 0 10px var(--amber);
+      animation: pulse 1.2s ease-in-out infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.85); }
+    }
+
+    .top-actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 7px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 6px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      text-decoration: none;
+      transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+      white-space: nowrap;
+    }
+
+    .btn:hover:not(:disabled) {
+      border-color: rgba(16, 185, 129, 0.5);
+      background: var(--surface-3);
+    }
+
+    .btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .btn.primary {
+      background: var(--emerald-dim);
+      border-color: rgba(16, 185, 129, 0.45);
+      color: var(--emerald);
+    }
+
+    .btn.amber {
+      background: var(--amber-dim);
+      border-color: rgba(245, 158, 11, 0.45);
+      color: var(--amber);
+    }
+
+    .btn.sm {
+      padding: 4px 8px;
+      font-size: 11px;
+      border-radius: 7px;
+    }
+
+    .wrap {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 18px 18px 48px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 10px;
+    }
+
+    .stat {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .stat-label {
+      color: var(--muted);
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      font-family: var(--mono);
+    }
+
+    .stat-val {
+      font-size: 21px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+
+    .stat-sub {
+      color: var(--muted);
+      font-size: 11px;
+      font-family: var(--mono);
+    }
+
+    .progress-bar {
+      width: 100%;
+      height: 5px;
+      background: var(--surface-3);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 4px;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--emerald), #34d399);
+      transition: width 0.3s ease;
+    }
+
+    .toolbar {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .toolbar-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .search-box {
+      position: relative;
+      flex: 1 1 240px;
+      display: flex;
+      align-items: center;
+    }
+
+    .search-input {
+      width: 100%;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 8px 34px 8px 12px;
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13px;
+      outline: none;
+      transition: border-color 0.16s ease;
+    }
+
+    .search-input:focus {
+      border-color: rgba(16, 185, 129, 0.65);
+    }
+
+    .search-clear {
+      position: absolute;
+      right: 8px;
+      background: none;
+      border: none;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 14px;
+      display: none;
+      padding: 2px 5px;
+    }
+
+    .search-clear.visible { display: inline-block; }
+
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .tab {
+      padding: 5px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s ease;
+    }
+
+    .tab:hover { color: var(--text); border-color: var(--border-strong); }
+
+    .tab.active {
+      background: var(--emerald-dim);
+      border-color: rgba(16, 185, 129, 0.5);
+      color: var(--emerald);
+    }
+
+    .tab-count {
+      font-family: var(--mono);
+      font-size: 10px;
+      opacity: 0.85;
+    }
+
+    .select-sort {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 12px;
+      padding: 6px 10px;
+      outline: none;
+      cursor: pointer;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+
+    .section-title {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      font-family: var(--mono);
+    }
+
+    .badge {
+      font-family: var(--mono);
+      font-size: 10px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--muted);
+    }
+
+    .badge.ready {
+      border-color: rgba(16, 185, 129, 0.4);
+      background: var(--emerald-dim);
+      color: var(--emerald);
+    }
+
+    .badge.pending {
+      border-color: rgba(245, 158, 11, 0.45);
+      background: var(--amber-dim);
+      color: var(--amber);
+    }
+
+    .badge.failed {
+      border-color: rgba(239, 68, 68, 0.45);
+      background: var(--flare-dim);
+      color: #f87171;
+    }
+
+    .badge.cyan {
+      border-color: rgba(56, 189, 248, 0.4);
+      background: var(--cyan-dim);
+      color: var(--cyan);
+    }
+
+    .cards-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .tx-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      transition: border-color 0.16s ease;
+    }
+
+    .tx-card:hover {
+      border-color: var(--border-strong);
+    }
+
+    .tx-card-head {
+      display: grid;
+      grid-template-columns: 84px 1fr auto;
+      gap: 12px;
+      align-items: center;
+      padding: 12px 14px;
+    }
+
+    @media (max-width: 600px) {
+      .tx-card-head {
+        grid-template-columns: 64px 1fr;
+      }
+      .tx-card-actions {
+        grid-column: 1 / -1;
+        justify-content: flex-start;
+      }
+    }
+
+    .tx-thumb {
+      width: 84px;
+      height: 58px;
+      border-radius: 8px;
+      object-fit: cover;
+      background: #050706;
+      border: 1px solid var(--border);
+      cursor: pointer;
+    }
+
+    @media (max-width: 600px) {
+      .tx-thumb { width: 64px; height: 46px; }
+    }
+
+    .tx-meta { min-width: 0; }
+
+    .tx-id {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .tx-sub {
+      margin-top: 4px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .tx-card-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      justify-content: flex-end;
+    }
+
+    .tx-body {
+      padding: 13px 16px 15px;
+      border-top: 1px solid var(--border);
+      background: rgba(7, 9, 8, 0.55);
+      color: var(--text);
+      font-size: 13px;
+      line-height: 1.65;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .tx-body.placeholder {
+      color: var(--muted);
+      font-style: italic;
+      font-size: 12px;
+    }
+
+    mark {
+      background: rgba(16, 185, 129, 0.28);
+      color: #ecfdf5;
+      border-radius: 3px;
+      padding: 0 2px;
+    }
+
+    .session-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+
+    .session-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      background: var(--surface-2);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .session-title {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .session-turns {
+      display: flex;
+      flex-direction: column;
+      divide-y: 1px solid var(--border);
+    }
+
+    .voice-turn {
+      padding: 11px 14px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .voice-turn:first-child { border-top: none; }
+
+    .turn-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--muted);
+    }
+
+    .turn-line {
+      font-size: 13px;
+      line-height: 1.55;
+      word-break: break-word;
+    }
+
+    .turn-role {
+      font-family: var(--mono);
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      padding: 1px 6px;
+      border-radius: 5px;
+      margin-right: 6px;
+      vertical-align: middle;
+    }
+
+    .role-you {
+      background: var(--emerald-dim);
+      color: var(--emerald);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+    }
+
+    .role-ai {
+      background: var(--cyan-dim);
+      color: var(--cyan);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+
+    .empty {
+      background: var(--surface);
+      border: 1px dashed var(--border-strong);
+      border-radius: 14px;
+      padding: 28px 18px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    /* Side-by-side Video + Transcript Modal */
+    #modal {
+      position: fixed;
+      inset: 0;
+      background: rgba(4, 6, 5, 0.9);
+      backdrop-filter: blur(18px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 60;
+      padding: 18px;
+    }
+
+    #modal.open { display: flex; }
+
+    .modal-shell {
+      width: 100%;
+      max-width: 1060px;
+      max-height: 88vh;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .modal-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-2);
+    }
+
+    .modal-title {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .modal-grid {
+      display: grid;
+      grid-template-columns: 1.35fr 1fr;
+      min-height: 0;
+      flex: 1;
+    }
+
+    @media (max-width: 780px) {
+      .modal-grid { grid-template-columns: 1fr; }
+    }
+
+    .modal-video-wrap {
+      background: #000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 10px;
+    }
+
+    .modal-video-wrap video {
+      width: 100%;
+      max-height: 70vh;
+      border-radius: 8px;
+      background: #000;
+    }
+
+    .modal-tx-pane {
+      padding: 14px 16px;
+      overflow-y: auto;
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .modal-tx-text {
+      font-size: 13px;
+      line-height: 1.65;
+      white-space: pre-wrap;
+      color: var(--text);
+    }
+
+    .toast {
+      position: fixed;
+      bottom: 18px;
+      right: 18px;
+      background: var(--surface-2);
+      border: 1px solid rgba(16, 185, 129, 0.5);
+      color: var(--emerald);
+      padding: 8px 13px;
+      border-radius: 10px;
+      font-family: var(--mono);
+      font-size: 11px;
+      z-index: 80;
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span id="status-dot" class="pulse-dot"></span>
+      <span>FieldLog</span>
+      <span class="brand-tag">Transcriptions</span>
+    </div>
+    <div class="top-actions">
+      <button id="btn-tx-pending" class="btn amber">Transcribe Pending</button>
+      <a href="/api/transcriptions/export?format=md" class="btn">Export .md</a>
+      <a href="/api/transcriptions/export?format=json" class="btn">JSON</a>
+      <button id="btn-refresh" class="btn">Refresh</button>
+      <a href="/dashboard" class="btn">Node</a>
+      <a href="/" class="btn primary">Camera / Voice</a>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="stats-grid">
+      <div class="stat">
+        <div class="stat-label">Video Logs Transcribed</div>
+        <div id="stat-tx-ratio" class="stat-val">—</div>
+        <div class="progress-bar"><div id="stat-tx-bar" class="progress-fill"></div></div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">Words Captured</div>
+        <div id="stat-words" class="stat-val">—</div>
+        <div id="stat-words-sub" class="stat-sub">Video + Voice</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">Recorded Duration</div>
+        <div id="stat-duration" class="stat-val">—</div>
+        <div id="stat-pending" class="stat-sub">0 pending</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">Voice Companion Turns</div>
+        <div id="stat-turns" class="stat-val">—</div>
+        <div id="stat-sessions" class="stat-sub">0 sessions</div>
+      </div>
+    </section>
+
+    <section class="toolbar">
+      <div class="toolbar-row">
+        <div class="search-box">
+          <input id="search-input" class="search-input" type="text" placeholder="Search all video transcripts & voice turns..." autocomplete="off" />
+          <button id="search-clear" class="search-clear" title="Clear search">&times;</button>
+        </div>
+        <select id="sort-select" class="select-sort" aria-label="Sort order">
+          <option value="newest">Newest first</option>
+          <option value="oldest">Oldest first</option>
+          <option value="longest">Longest first</option>
+        </select>
+        <button id="btn-copy-visible" class="btn">Copy Visible</button>
+      </div>
+      <div class="toolbar-row" style="justify-content:space-between;">
+        <div class="tabs" id="filter-tabs">
+          <button class="tab active" data-filter="all">All <span class="tab-count" id="cnt-all">0</span></button>
+          <button class="tab" data-filter="video">Video Logs <span class="tab-count" id="cnt-video">0</span></button>
+          <button class="tab" data-filter="voice">Voice Turns <span class="tab-count" id="cnt-voice">0</span></button>
+          <button class="tab" data-filter="untranscribed">Needs Transcription <span class="tab-count" id="cnt-untx">0</span></button>
+        </div>
+        <span id="match-summary" class="badge">Loading…</span>
+      </div>
+    </section>
+
+    <section id="video-section">
+      <div class="section-head">
+        <span class="section-title">Video Field Log Transcriptions</span>
+        <span id="video-pill" class="badge">0 logs</span>
+      </div>
+      <div id="video-list" class="cards-stack"></div>
+    </section>
+
+    <section id="voice-section">
+      <div class="section-head">
+        <span class="section-title">Voice Companion Transcripts</span>
+        <span id="voice-pill" class="badge">0 turns</span>
+      </div>
+      <div id="voice-list" class="cards-stack"></div>
+    </section>
+  </main>
+
+  <div id="modal">
+    <div class="modal-shell">
+      <div class="modal-bar">
+        <span id="modal-title" class="modal-title">—</span>
+        <div style="display:flex;gap:6px;">
+          <button id="modal-copy" class="btn sm">Copy Transcript</button>
+          <button id="modal-close" class="btn sm">Close</button>
+        </div>
+      </div>
+      <div class="modal-grid">
+        <div class="modal-video-wrap">
+          <video id="modal-video" controls playsinline></video>
+        </div>
+        <div class="modal-tx-pane">
+          <div class="section-title">Transcript</div>
+          <div id="modal-tx" class="modal-tx-text"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let allEntries = [];
+    let allTurns = [];
+    let currentFilter = 'all';
+    let currentSort = 'newest';
+    let searchQuery = '';
+    let pollTimer = null;
+
+    const fmtDur = (ms) => {
+      const s = Math.round((ms || 0) / 1000);
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const r = s % 60;
+      if (h > 0) return `${h}h ${m}m`;
+      return m > 0 ? `${m}m ${r}s` : `${r}s`;
+    };
+
+    const countWords = (text) => {
+      if (!text || !text.trim()) return 0;
+      return text.trim().split(/\s+/).length;
+    };
+
+    const escapeHtml = (str) =>
+      String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+
+    const highlight = (text, q) => {
+      const safe = escapeHtml(text);
+      if (!q) return safe;
+      const escapedQ = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return safe.replace(new RegExp(`(${escapedQ})`, 'gi'), '<mark>$1</mark>');
+    };
+
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.classList.add('show');
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
+    }
+
+    async function copyText(text, label) {
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(label || 'Copied to clipboard');
+      } catch (_) {
+        showToast('Clipboard blocked');
+      }
+    }
+
+    function downloadText(filename, text) {
+      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+
+    function getEntryStatus(e) {
+      if (e.transcript_status) return e.transcript_status;
+      if (e.transcript && e.transcript.trim()) return 'ready';
+      return 'none';
+    }
+
+    function groupVoiceSessions(turns) {
+      const sorted = turns.slice().sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
+      const sessions = [];
+      let cur = null;
+      const GAP_MS = 15 * 60 * 1000;
+      for (const t of sorted) {
+        const ts = new Date(t.timestamp).getTime() || 0;
+        if (!cur || ts - cur.lastTs > GAP_MS) {
+          cur = { startTs: ts, lastTs: ts, turns: [t] };
+          sessions.push(cur);
+        } else {
+          cur.lastTs = ts;
+          cur.turns.push(t);
+        }
+      }
+      return currentSort === 'oldest' ? sessions : sessions.reverse();
+    }
+
+    function openVideoModal(entry) {
+      document.getElementById('modal-title').textContent = `${entry.entry_id} · ${fmtDur(entry.total_duration_ms)}`;
+      const tx = (entry.transcript || '').trim();
+      const modalTx = document.getElementById('modal-tx');
+      modalTx.textContent = tx || 'No transcript yet for this recording.';
+      document.getElementById('modal-copy').onclick = () => copyText(tx, 'Transcript copied');
+      const v = document.getElementById('modal-video');
+      v.src = `/api/entries/${entry.entry_id}/stream?t=${Date.now()}`;
+      document.getElementById('modal').classList.add('open');
+      v.load();
+      v.play().catch(() => {});
+    }
+
+    function closeModal() {
+      const v = document.getElementById('modal-video');
+      v.pause();
+      v.removeAttribute('src');
+      v.load();
+      document.getElementById('modal').classList.remove('open');
+    }
+
+    document.getElementById('modal-close').addEventListener('click', closeModal);
+    document.getElementById('modal').addEventListener('click', (e) => {
+      if (e.target.id === 'modal') closeModal();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeModal();
+    });
+
+    function render() {
+      const q = searchQuery.trim().toLowerCase();
+
+      // Stats
+      const readyEntries = allEntries.filter((e) => getEntryStatus(e) === 'ready' && (e.transcript || '').trim());
+      const pendingEntries = allEntries.filter((e) => getEntryStatus(e) === 'pending');
+      const untxEntries = allEntries.filter((e) => {
+        const st = getEntryStatus(e);
+        return (st === 'none' || st === 'failed') && (e.chunks || []).length > 0;
+      });
+
+      const totalVideoWords = readyEntries.reduce((acc, e) => acc + countWords(e.transcript), 0);
+      const totalVoiceWords = allTurns.reduce((acc, t) => acc + countWords(t.user) + countWords(t.assistant), 0);
+      const totalDurMs = allEntries.reduce((acc, e) => acc + (e.total_duration_ms || 0), 0);
+      const sessionsAll = groupVoiceSessions(allTurns);
+
+      document.getElementById('stat-tx-ratio').textContent = `${readyEntries.length} / ${allEntries.length}`;
+      const pct = allEntries.length ? Math.round((readyEntries.length / allEntries.length) * 100) : 0;
+      document.getElementById('stat-tx-bar').style.width = `${pct}%`;
+      document.getElementById('stat-words').textContent = (totalVideoWords + totalVoiceWords).toLocaleString();
+      document.getElementById('stat-words-sub').textContent = `${totalVideoWords.toLocaleString()} video · ${totalVoiceWords.toLocaleString()} voice`;
+      document.getElementById('stat-duration').textContent = fmtDur(totalDurMs);
+      document.getElementById('stat-pending').textContent = pendingEntries.length
+        ? `${pendingEntries.length} transcribing now…`
+        : `${untxEntries.length} awaiting transcription`;
+      document.getElementById('stat-turns').textContent = allTurns.length.toLocaleString();
+      document.getElementById('stat-sessions').textContent = `${sessionsAll.length} session${sessionsAll.length === 1 ? '' : 's'}`;
+
+      const dot = document.getElementById('status-dot');
+      dot.classList.toggle('busy', pendingEntries.length > 0);
+
+      const btnPending = document.getElementById('btn-tx-pending');
+      btnPending.textContent = pendingEntries.length
+        ? `Transcribing (${pendingEntries.length})…`
+        : untxEntries.length
+          ? `Transcribe Pending (${untxEntries.length})`
+          : 'All Transcribed';
+      btnPending.disabled = untxEntries.length === 0 && pendingEntries.length === 0;
+
+      // Tab counts
+      document.getElementById('cnt-all').textContent = allEntries.length + allTurns.length;
+      document.getElementById('cnt-video').textContent = allEntries.length;
+      document.getElementById('cnt-voice').textContent = allTurns.length;
+      document.getElementById('cnt-untx').textContent = untxEntries.length + pendingEntries.length;
+
+      // Filter video entries
+      let filteredEntries = allEntries.filter((e) => {
+        if (currentFilter === 'voice') return false;
+        const st = getEntryStatus(e);
+        if (currentFilter === 'untranscribed' && st === 'ready' && (e.transcript || '').trim()) return false;
+        if (!q) return true;
+        return (
+          (e.entry_id || '').toLowerCase().includes(q) ||
+          (e.transcript || '').toLowerCase().includes(q)
+        );
+      });
+
+      filteredEntries.sort((a, b) => {
+        if (currentSort === 'longest') return (b.total_duration_ms || 0) - (a.total_duration_ms || 0);
+        const ta = new Date(a.created_at || 0).getTime();
+        const tb = new Date(b.created_at || 0).getTime();
+        return currentSort === 'oldest' ? ta - tb : tb - ta;
+      });
+
+      // Filter voice turns
+      let filteredTurns = allTurns.filter((t) => {
+        if (currentFilter === 'video' || currentFilter === 'untranscribed') return false;
+        if (!q) return true;
+        return (
+          (t.user || '').toLowerCase().includes(q) ||
+          (t.assistant || '').toLowerCase().includes(q)
+        );
+      });
+
+      const showVideo = currentFilter !== 'voice';
+      const showVoice = currentFilter === 'all' || currentFilter === 'voice';
+      document.getElementById('video-section').style.display = showVideo ? 'block' : 'none';
+      document.getElementById('voice-section').style.display = showVoice ? 'block' : 'none';
+
+      document.getElementById('video-pill').textContent = `${filteredEntries.length} log${filteredEntries.length === 1 ? '' : 's'}`;
+      document.getElementById('voice-pill').textContent = `${filteredTurns.length} turn${filteredTurns.length === 1 ? '' : 's'}`;
+      document.getElementById('match-summary').textContent = q
+        ? `${filteredEntries.length} logs · ${filteredTurns.length} turns matched`
+        : `Showing ${filteredEntries.length} video logs & ${filteredTurns.length} voice turns`;
+
+      // Render video cards
+      const vList = document.getElementById('video-list');
+      vList.innerHTML = '';
+      if (!filteredEntries.length) {
+        vList.innerHTML = `<div class="empty">${q ? 'No video field log transcripts match your search.' : 'No video field logs in this view.'}</div>`;
+      } else {
+        for (const e of filteredEntries) {
+          const st = getEntryStatus(e);
+          const tx = (e.transcript || '').trim();
+          const words = countWords(tx);
+          const card = document.createElement('article');
+          card.className = 'tx-card';
+
+          const statusBadge = st === 'ready'
+            ? '<span class="badge ready">Ready</span>'
+            : st === 'pending'
+              ? '<span class="badge pending">Transcribing…</span>'
+              : st === 'failed'
+                ? '<span class="badge failed">Failed</span>'
+                : '<span class="badge">Untranscribed</span>';
+
+          const head = document.createElement('div');
+          head.className = 'tx-card-head';
+
+          const img = document.createElement('img');
+          img.className = 'tx-thumb';
+          if (e.poster_sha256) img.src = `/api/blocks/${e.poster_sha256}`;
+          img.alt = e.entry_id;
+          img.addEventListener('click', () => openVideoModal(e));
+
+          const meta = document.createElement('div');
+          meta.className = 'tx-meta';
+          meta.innerHTML = `
+            <div class="tx-id">${highlight(e.entry_id, searchQuery.trim())}</div>
+            <div class="tx-sub">
+              ${statusBadge}
+              <span>${e.created_at ? new Date(e.created_at).toLocaleString() : '—'}</span>
+              <span>${fmtDur(e.total_duration_ms)}</span>
+              ${words ? `<span>${words} words</span>` : ''}
+            </div>
+          `;
+
+          const actions = document.createElement('div');
+          actions.className = 'tx-card-actions';
+
+          const playBtn = document.createElement('button');
+          playBtn.className = 'btn sm primary';
+          playBtn.textContent = 'Play';
+          playBtn.addEventListener('click', () => openVideoModal(e));
+          actions.appendChild(playBtn);
+
+          if (tx) {
+            const copyBtn = document.createElement('button');
+            copyBtn.className = 'btn sm';
+            copyBtn.textContent = 'Copy';
+            copyBtn.addEventListener('click', () => copyText(tx, `Copied ${e.entry_id}`));
+            actions.appendChild(copyBtn);
+
+            const dlBtn = document.createElement('button');
+            dlBtn.className = 'btn sm';
+            dlBtn.textContent = '.txt';
+            dlBtn.addEventListener('click', () => downloadText(`${e.entry_id}.txt`, tx));
+            actions.appendChild(dlBtn);
+          }
+
+          if (st !== 'pending' && (e.chunks || []).length > 0) {
+            const txBtn = document.createElement('button');
+            txBtn.className = 'btn sm' + (st === 'ready' ? '' : ' amber');
+            txBtn.textContent = st === 'ready' ? 'Re-Tx' : 'Transcribe';
+            txBtn.addEventListener('click', async () => {
+              txBtn.disabled = true;
+              txBtn.textContent = 'Queueing…';
+              await fetch(`/api/entries/${e.entry_id}/transcribe`, { method: 'POST' });
+              showToast(`Queued ${e.entry_id}`);
+              loadAll();
+            });
+            actions.appendChild(txBtn);
+          }
+
+          head.appendChild(img);
+          head.appendChild(meta);
+          head.appendChild(actions);
+          card.appendChild(head);
+
+          const body = document.createElement('div');
+          body.className = tx ? 'tx-body' : 'tx-body placeholder';
+          if (tx) {
+            body.innerHTML = highlight(tx, searchQuery.trim());
+          } else if (st === 'pending') {
+            body.textContent = 'Whisper transcription in progress…';
+          } else if (st === 'failed') {
+            body.textContent = 'Transcription failed — click Transcribe to retry.';
+          } else {
+            body.textContent = 'Not transcribed yet — click Transcribe above or "Transcribe Pending" in the top bar.';
+          }
+          card.appendChild(body);
+          vList.appendChild(card);
+        }
+      }
+
+      // Render voice sessions
+      const voiceList = document.getElementById('voice-list');
+      voiceList.innerHTML = '';
+      const sessions = groupVoiceSessions(filteredTurns);
+      if (!sessions.length) {
+        voiceList.innerHTML = `<div class="empty">${q ? 'No voice turns match your search.' : 'No voice companion transcripts recorded yet.'}</div>`;
+      } else {
+        for (const sess of sessions) {
+          const card = document.createElement('article');
+          card.className = 'session-card';
+
+          const head = document.createElement('div');
+          head.className = 'session-head';
+          const startLabel = sess.startTs ? new Date(sess.startTs).toLocaleString() : 'Session';
+          head.innerHTML = `
+            <span class="session-title">${startLabel} · ${sess.turns.length} turn${sess.turns.length === 1 ? '' : 's'}</span>
+          `;
+          const copySessBtn = document.createElement('button');
+          copySessBtn.className = 'btn sm';
+          copySessBtn.textContent = 'Copy Session';
+          copySessBtn.addEventListener('click', () => {
+            const text = sess.turns
+              .map((t) => `[${new Date(t.timestamp).toLocaleTimeString()}]\nYou: ${t.user || ''}\nAI: ${t.assistant || ''}`)
+              .join('\n\n');
+            copyText(text, 'Session copied');
+          });
+          head.appendChild(copySessBtn);
+          card.appendChild(head);
+
+          const list = document.createElement('div');
+          list.className = 'session-turns';
+          const orderedTurns = currentSort === 'oldest' ? sess.turns : sess.turns.slice().reverse();
+          for (const t of orderedTurns) {
+            const row = document.createElement('div');
+            row.className = 'voice-turn';
+            const tm = t.timestamp ? new Date(t.timestamp).toLocaleTimeString() : '';
+            row.innerHTML = `
+              <div class="turn-meta">
+                <span>${tm}</span>
+              </div>
+              <div class="turn-line"><span class="turn-role role-you">You</span>${highlight(t.user || '', searchQuery.trim())}</div>
+              <div class="turn-line"><span class="turn-role role-ai">AI</span>${highlight(t.assistant || '', searchQuery.trim())}</div>
+            `;
+            list.appendChild(row);
+          }
+          card.appendChild(list);
+          voiceList.appendChild(card);
+        }
+      }
+
+      // Auto-poll while any entry is pending
+      clearTimeout(pollTimer);
+      if (pendingEntries.length > 0) {
+        pollTimer = setTimeout(loadAll, 2500);
+      }
+    }
+
+    async function loadAll() {
+      const [entries, turns] = await Promise.all([
+        fetch('/api/entries').then((r) => r.json()).catch(() => []),
+        fetch('/api/transcripts').then((r) => r.json()).catch(() => []),
+      ]);
+      allEntries = Array.isArray(entries) ? entries : [];
+      allTurns = Array.isArray(turns) ? turns : [];
+      render();
+    }
+
+    // Event bindings
+    const searchInput = document.getElementById('search-input');
+    const searchClear = document.getElementById('search-clear');
+    searchInput.addEventListener('input', () => {
+      searchQuery = searchInput.value;
+      searchClear.classList.toggle('visible', searchQuery.length > 0);
+      render();
+    });
+    searchClear.addEventListener('click', () => {
+      searchQuery = '';
+      searchInput.value = '';
+      searchClear.classList.remove('visible');
+      render();
+      searchInput.focus();
+    });
+
+    document.getElementById('sort-select').addEventListener('change', (e) => {
+      currentSort = e.target.value;
+      render();
+    });
+
+    document.querySelectorAll('#filter-tabs .tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#filter-tabs .tab').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        currentFilter = btn.dataset.filter;
+        render();
+      });
+    });
+
+    document.getElementById('btn-refresh').addEventListener('click', () => {
+      loadAll();
+      showToast('Refreshed');
+    });
+
+    document.getElementById('btn-tx-pending').addEventListener('click', async () => {
+      const btn = document.getElementById('btn-tx-pending');
+      btn.disabled = true;
+      btn.textContent = 'Queueing…';
+      try {
+        const res = await fetch('/api/entries/transcribe-all', { method: 'POST' }).then((r) => r.json());
+        showToast(`Queued ${res.queued_count || 0} video log(s)`);
+      } catch (_) {
+        showToast('Failed to queue transcription');
+      }
+      loadAll();
+    });
+
+    document.getElementById('btn-copy-visible').addEventListener('click', () => {
+      const q = searchQuery.trim().toLowerCase();
+      const parts = [];
+      if (currentFilter !== 'voice') {
+        for (const e of allEntries) {
+          const tx = (e.transcript || '').trim();
+          if (!tx) continue;
+          if (q && !tx.toLowerCase().includes(q) && !(e.entry_id || '').toLowerCase().includes(q)) continue;
+          parts.push(`### ${e.entry_id} (${e.created_at || ''})\n${tx}`);
+        }
+      }
+      if (currentFilter === 'all' || currentFilter === 'voice') {
+        for (const t of allTurns) {
+          if (q && !(t.user || '').toLowerCase().includes(q) && !(t.assistant || '').toLowerCase().includes(q)) continue;
+          parts.push(`[${t.timestamp || ''}]\nYou: ${t.user || ''}\nAI: ${t.assistant || ''}`);
+        }
+      }
+      if (!parts.length) {
+        showToast('Nothing visible to copy');
+        return;
+      }
+      copyText(parts.join('\n\n'), `Copied ${parts.length} items`);
+    });
+
+    // Native floating window drag support inside FieldLog.app
+    if (window.webkit?.messageHandlers?.windowDrag) {
+      document.querySelector('.topbar').addEventListener('mousedown', (e) => {
+        if (e.button !== 0 || e.target.closest('button, a, input, select')) return;
+        window.webkit.messageHandlers.windowDrag.postMessage({});
+      });
+    }
+
+    loadAll();
+  </script>
+</body>
+</html>

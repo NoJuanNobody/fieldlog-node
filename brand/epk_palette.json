@@ -1,0 +1,54 @@
+{
+  "brand": "FIELDLOG",
+  "recommended_direction": "C_apollo_telemetry",
+  "palettes": {
+    "A_maritime_obsidian": {
+      "name": "Maritime Obsidian & Signal Phosphor (Recommended)",
+      "rationale": "Honors ship's chronometers, night-watch radar scopes, and Dieter Rams matte instruments.",
+      "swatches": {
+        "void_hull": "#070908",
+        "slate_bulkhead": "#111614",
+        "signal_phosphor": "#10B981",
+        "record_flare": "#EF4444",
+        "chalk_log": "#E6EFE9",
+        "compass_ash": "#7A8D82"
+      },
+      "typography": {
+        "display": "Space Grotesk / Aeonik (Tight -0.03em tracking)",
+        "mono": "JetBrains Mono / IBM Plex Mono (Coordinates, Node IDs, SHA-256)"
+      }
+    },
+    "B_expedition_brass": {
+      "name": "Expedition Parchment & Sextant Brass",
+      "rationale": "Evokes Darwin's Beagle field notebooks, leather-bound survey ledgers, and engraved brass instruments.",
+      "swatches": {
+        "field_linen": "#F3EFE6",
+        "ink_iron": "#141311",
+        "sextant_brass": "#B88A44",
+        "wax_seal_red": "#B91C1C",
+        "olive_canvas": "#3B4A3F",
+        "graphite_margin": "#6B675E"
+      },
+      "typography": {
+        "display": "Instrument Serif / Newsreader",
+        "mono": "Berkeley Mono / Courier Prime"
+      }
+    },
+    "C_apollo_telemetry": {
+      "name": "Apollo Telemetry & Titanium Oxide",
+      "rationale": "Inspired by the Apollo Lunar Surface Journal, NASA DSKY readouts, and raw anodized spacecraft aluminum.",
+      "swatches": {
+        "space_matte": "#0B0D10",
+        "titanium_anodized": "#1E242B",
+        "telemetry_amber": "#F59E0B",
+        "comms_cyan": "#38BDF8",
+        "lunar_white": "#F4F6F8",
+        "panel_steel": "#7C8794"
+      },
+      "typography": {
+        "display": "Eurostile Extended / Neue Haas Grotesk",
+        "mono": "IBM Plex Mono"
+      }
+    }
+  }
+}

@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO="${FIELDLOG_REPO:-NoJuanNobody/fieldlog-node}"
+VERSION="${FIELDLOG_VERSION:-v0.1.0}"
+INSTALL_BIN_DIR="$HOME/.local/bin"
+CONFIG_DIR="$HOME/.config/fieldlog"
+ENV_FILE="$CONFIG_DIR/env"
+WHISPER_DIR="$HOME/.cache/whisper"
+WHISPER_MODEL_FILE="$WHISPER_DIR/ggml-base.en.bin"
+APP_DST="/Applications/FieldLog.app"
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:$PATH"
+
+info()  { printf "\033[1;32m==>\033[0m %s\n" "$*"; }
+warn()  { printf "\033[1;33m[!]\033[0m %s\n" "$*"; }
+err()   { printf "\033[1;31m[x]\033[0m %s\n" "$*" >&2; }
+
+OS="$(uname -s)"
+ARCH="$(uname -m)"
+
+if [[ "$OS" != "Darwin" ]]; then
+  err "This installer currently supports macOS (Intel & Apple Silicon). Detected: $OS"
+  exit 1
+fi
+
+case "$ARCH" in
+  x86_64) TARGET="x86_64-apple-darwin" ;;
+  arm64)  TARGET="aarch64-apple-darwin" ;;
+  *)
+    err "Unsupported architecture: $ARCH"
+    exit 1
+    ;;
+esac
+
+info "Installing FieldLog ($VERSION) for macOS ($ARCH)..."
+
+mkdir -p "$INSTALL_BIN_DIR" "$CONFIG_DIR" "$WHISPER_DIR" "$HOME/Library/Application Support/FieldLog/data"
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+TARBALL="fieldlog-${VERSION}-${TARGET}.tar.gz"
+DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${VERSION}/${TARBALL}"
+
+info "Downloading prebuilt FieldLog bundle (${TARGET})..."
+if curl -fsSL "$DOWNLOAD_URL" -o "$TMP_DIR/$TARBALL"; then
+  tar -xzf "$TMP_DIR/$TARBALL" -C "$TMP_DIR"
+  install -m 755 "$TMP_DIR/fieldlog-node" "$INSTALL_BIN_DIR/fieldlog-node"
+
+  if [[ -d "$TMP_DIR/FieldLog.app" ]]; then
+    if [[ -w "/Applications" ]]; then
+      rm -rf "$APP_DST"
+      cp -R "$TMP_DIR/FieldLog.app" "$APP_DST"
+    else
+      APP_DST="$HOME/Applications/FieldLog.app"
+      mkdir -p "$HOME/Applications"
+      rm -rf "$APP_DST"
+      cp -R "$TMP_DIR/FieldLog.app" "$APP_DST"
+    fi
+    xattr -dr com.apple.quarantine "$APP_DST" 2>/dev/null || true
+    xattr -dr com.apple.quarantine "$INSTALL_BIN_DIR/fieldlog-node" 2>/dev/null || true
+    codesign --force --deep --sign - "$APP_DST" >/dev/null 2>&1 || true
+    info "Installed desktop app to $APP_DST"
+  fi
+else
+  err "Failed to download $DOWNLOAD_URL"
+  exit 1
+fi
+
+# --- Local transcription dependencies (ffmpeg + whisper-cpp + ggml-base.en.bin) ---
+info "Checking local transcription dependencies (ffmpeg & whisper-cli)..."
+
+if ! command -v brew >/dev/null 2>&1; then
+  warn "Homebrew not found. Some local transcription tools (ffmpeg, whisper-cli) may need Homebrew."
+  warn "Install Homebrew from https://brew.sh if you want automatic local STT setup."
+else
+  if ! command -v ffmpeg >/dev/null 2>&1; then
+    info "Installing ffmpeg via Homebrew..."
+    brew install ffmpeg || warn "ffmpeg install failed — you can install it manually later with: brew install ffmpeg"
+  else
+    info "ffmpeg already installed: $(command -v ffmpeg)"
+  fi
+
+  if ! command -v whisper-cli >/dev/null 2>&1; then
+    info "Installing whisper-cpp via Homebrew..."
+    brew install whisper-cpp || warn "whisper-cpp install failed — you can install it manually later with: brew install whisper-cpp"
+  else
+    info "whisper-cli already installed: $(command -v whisper-cli)"
+  fi
+fi
+
+if [[ ! -f "$WHISPER_MODEL_FILE" ]]; then
+  info "Downloading local Whisper English model (ggml-base.en.bin, ~142 MB)..."
+  curl -fL --progress-bar \
+    "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin" \
+    -o "$WHISPER_MODEL_FILE" || warn "Could not download Whisper model; you can retry later."
+else
+  info "Whisper model already present at $WHISPER_MODEL_FILE"
+fi
+
+# --- Hybrid AI configuration (optional cloud key + local Ollama fallback) ---
+if [[ ! -f "$ENV_FILE" ]]; then
+  touch "$ENV_FILE"
+  chmod 600 "$ENV_FILE"
+fi
+
+if [[ -r /dev/tty ]]; then
+  echo ""
+  info "Optional Cloud AI Setup (Hybrid Mode)"
+  echo "  Local transcription (Whisper) is configured."
+  echo "  For the AI voice companion, you can enter an OpenAI or OpenRouter API key"
+  echo "  (stored locally in ~/.config/fieldlog/env with 0600 permissions),"
+  echo "  or press Enter to skip and use local Ollama (qwen2.5:3b)."
+  echo ""
+  printf "  Paste OpenAI or OpenRouter API key (hidden, Enter to skip): " >/dev/tty
+  API_KEY=""
+  IFS= read -rs API_KEY </dev/tty || true
+  echo "" >/dev/tty
+
+  if [[ -n "$API_KEY" ]]; then
+    if [[ "$API_KEY" == sk-or-* ]]; then
+      {
+        echo "OPENROUTER_API_KEY=${API_KEY}"
+        echo "PREFER_CLOUD_LLM=1"
+      } > "$ENV_FILE"
+      chmod 600 "$ENV_FILE"
+      info "Saved OpenRouter API key to $ENV_FILE (cloud LLM enabled)."
+    else
+      {
+        echo "OPENAI_API_KEY=${API_KEY}"
+        echo "PREFER_CLOUD_LLM=1"
+      } > "$ENV_FILE"
+      chmod 600 "$ENV_FILE"
+      info "Saved OpenAI API key to $ENV_FILE (cloud LLM + TTS enabled)."
+    fi
+  else
+    info "Skipped cloud key — FieldLog will use local Ollama (qwen2.5:3b) if running."
+    if ! command -v ollama >/dev/null 2>&1; then
+      warn "Ollama is not installed yet. Install it from https://ollama.com and run: ollama pull qwen2.5:3b"
+    fi
+  fi
+fi
+
+# --- Stop any older instance & launch FieldLog ---
+pkill -x fieldlog-node 2>/dev/null || true
+
+echo ""
+info "FieldLog is installed!"
+echo "  App:     $APP_DST"
+echo "  Binary:  $INSTALL_BIN_DIR/fieldlog-node"
+echo "  Config:  $ENV_FILE"
+echo "  Web UI:  http://localhost:8787"
+echo ""
+info "Launching FieldLog..."
+open "$APP_DST" 2>/dev/null || "$INSTALL_BIN_DIR/fieldlog-node" &

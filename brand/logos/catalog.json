@@ -1,0 +1,76 @@
+{
+  "brand": "FIELDLOG",
+  "count": 10,
+  "logos": [
+    {
+      "id": "L01",
+      "name": "The Chip Log Wedge",
+      "historical_root": "16th-century wooden maritime chip-log thrown astern to measure speed in knots",
+      "visual": "Minimal geometric 60-degree sector wedge with a single circular record dot at the apex and 3 knotted line ticks.",
+      "best_for": "Hardware badge, titanium card engraving, app icon"
+    },
+    {
+      "id": "L02",
+      "name": "The Knot & Bearing",
+      "historical_root": "Knotted log-line intervals + compass bearing crosshair",
+      "visual": "Precision circular reticle split into quadrants with an off-center glowing record point (zero text).",
+      "best_for": "Camera viewfinder watermark, billboard monolith"
+    },
+    {
+      "id": "L03",
+      "name": "Merkle Filmstrip",
+      "historical_root": "Append-only ship's logbook fused with 35mm contact sheet & SHA-256 hash chain",
+      "visual": "Three stacked horizontal rounded film-bars (echoing the narrow Rolodex vault!) linked by a vertical hash spine.",
+      "best_for": "App icon, web header, developer/IoT sticker"
+    },
+    {
+      "id": "L04",
+      "name": "Sovereign Monolith FL",
+      "historical_root": "Braun / Dieter Rams industrial stencil typography",
+      "visual": "Architectural ligature where the horizontal bars of F extend seamlessly into L, framing a crimson recording aperture.",
+      "best_for": "Billboards, hardware chassis silkscreen"
+    },
+    {
+      "id": "L05",
+      "name": "The Voice Horizon",
+      "historical_root": "Shortwave field radio oscilloscope & horizon line",
+      "visual": "Single clean horizontal horizon line that ripples into a 3-peak neural waveform at center.",
+      "best_for": "Voice-to-voice halo animation, animated splash screen"
+    },
+    {
+      "id": "L06",
+      "name": "Surveyor's Benchmark",
+      "historical_root": "USGS brass geodetic survey markers hammered into mountain peaks",
+      "visual": "Circular stamped brass/titanium disc with radial notch ticks and a bold central triangle-plus-dot.",
+      "best_for": "Physical metal Node Cards, embossed wax/foil press kits"
+    },
+    {
+      "id": "L07",
+      "name": "The Blind Signal Ring",
+      "historical_root": "Decentralized radio beacon transmitting over any signal without a tower",
+      "visual": "Two concentric broken arcs (representing P2P Ed25519 handshake) orbiting a solid core.",
+      "best_for": "iPhone app icon, WebRTC calling status mark"
+    },
+    {
+      "id": "L08",
+      "name": "Aperture Ledger",
+      "historical_root": "Naturalist's field notebook spine meeting a 6-blade cinema lens",
+      "visual": "Hexagonal lens aperture enclosing an open vertical book crease — sight and record unified.",
+      "best_for": "Editorial EPK, documentary & journalism partnerships"
+    },
+    {
+      "id": "L09",
+      "name": "Zero-Text Dot Matrix",
+      "historical_root": "Binary punched tape & Teletype maritime weather logs",
+      "visual": "3x3 minimalist dot grid where 5 dots form an abstract 'F' and the center-right dot glows Signal Phosphor green.",
+      "best_for": "IoT LED matrix faceplate, tiny 16px favicon"
+    },
+    {
+      "id": "L10",
+      "name": "The Sovereign Seal (Ed25519)",
+      "historical_root": "Captain's wax seal + cryptographic public-key fingerprint",
+      "visual": "Bold octagonal geometric seal with a split inner ring — looks unmistakably official etched onto black metal.",
+      "best_for": "VIP metal Node Cards, flagship billboard centerpiece"
+    }
+  ]
+}

@@ -1,0 +1,1615 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
+  <meta name="theme-color" content="#070908" />
+  <title></title>
+  <style>
+    :root {
+      --bg: #070908;
+      --glass: rgba(14, 18, 16, 0.52);
+      --glass-border: rgba(255, 255, 255, 0.14);
+      --crimson: #ef4444;
+      --emerald: #10b981;
+      --violet: #a78bfa;
+      --amber: #f59e0b;
+      --cyan: #38bdf8;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+    }
+
+    /* Full-bleed live camera viewfinder */
+    #stage {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      background: radial-gradient(circle at 50% 42%, #131917 0%, #070908 75%);
+    }
+
+    #preview {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform: scaleX(-1);
+      opacity: 0;
+      transition: opacity 0.6s ease;
+    }
+
+    #preview.ready {
+      opacity: 1;
+    }
+
+    /* Subtle cinema vignette */
+    .vignette {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      background: radial-gradient(circle at center, transparent 52%, rgba(0, 0, 0, 0.58) 100%);
+    }
+
+    /* Ambient recording border glow */
+    #rec-aura {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      box-shadow: inset 0 0 0 0 rgba(239, 68, 68, 0);
+      transition: box-shadow 0.4s ease;
+    }
+
+    #rec-aura.active {
+      box-shadow: inset 0 0 42px 4px rgba(239, 68, 68, 0.35);
+      animation: recBreath 2.4s ease-in-out infinite;
+    }
+
+    @keyframes recBreath {
+      0%, 100% { box-shadow: inset 0 0 32px 2px rgba(239, 68, 68, 0.25); }
+      50% { box-shadow: inset 0 0 58px 6px rgba(239, 68, 68, 0.45); }
+    }
+
+    /* Top-left floating pin toggle (visible in native macOS shell) */
+    #btn-float {
+      position: fixed;
+      top: max(16px, env(safe-area-inset-top));
+      left: 18px;
+      width: 40px;
+      height: 40px;
+      display: none;
+      z-index: 25;
+      background: var(--glass);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+    }
+
+    #btn-float.available {
+      display: flex;
+    }
+
+    #btn-float svg {
+      width: 18px;
+      height: 18px;
+    }
+
+    #btn-float.pinned {
+      border-color: rgba(16, 185, 129, 0.7);
+      background: rgba(16, 185, 129, 0.22);
+      box-shadow: 0 0 18px rgba(16, 185, 129, 0.45);
+    }
+
+    #btn-float.pinned svg {
+      stroke: var(--emerald);
+    }
+
+    /* Top-right dashboard icon button */
+    #btn-dashboard {
+      position: fixed;
+      top: max(16px, env(safe-area-inset-top));
+      right: 44px;
+      width: 40px;
+      height: 40px;
+      z-index: 25;
+      background: var(--glass);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+    }
+
+    #btn-dashboard svg {
+      width: 18px;
+      height: 18px;
+    }
+
+    /* Top-right minimal node status indicator */
+    #status-dot {
+      position: fixed;
+      top: max(20px, env(safe-area-inset-top));
+      right: 22px;
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: var(--emerald);
+      box-shadow: 0 0 14px var(--emerald);
+      transition: background 0.3s ease, box-shadow 0.3s ease, transform 0.3s ease;
+      z-index: 20;
+    }
+
+    #status-dot.syncing {
+      background: var(--amber);
+      box-shadow: 0 0 18px var(--amber);
+      transform: scale(1.25);
+    }
+
+    #status-dot.recording {
+      background: var(--crimson);
+      box-shadow: 0 0 18px var(--crimson);
+    }
+
+    #status-dot.thinking {
+      background: var(--violet);
+      box-shadow: 0 0 20px var(--violet);
+      animation: pulseDot 1s ease-in-out infinite;
+    }
+
+    #status-dot.speaking {
+      background: var(--cyan);
+      box-shadow: 0 0 22px var(--cyan);
+      animation: pulseDot 0.6s ease-in-out infinite;
+    }
+
+    #status-dot.error {
+      background: #fb7185;
+      box-shadow: 0 0 16px #fb7185;
+    }
+
+    @keyframes pulseDot {
+      0%, 100% { transform: scale(1); opacity: 0.85; }
+      50% { transform: scale(1.4); opacity: 1; }
+    }
+
+    /* Center floating AI voice visualizer ring (appears only during voice interaction) */
+    #voice-halo {
+      position: fixed;
+      left: 50%;
+      top: 46%;
+      width: 160px;
+      height: 160px;
+      margin-left: -80px;
+      margin-top: -80px;
+      border-radius: 50%;
+      pointer-events: none;
+      opacity: 0;
+      transform: scale(0.75);
+      transition: opacity 0.35s ease, transform 0.2s ease, background 0.4s ease;
+      z-index: 15;
+    }
+
+    #voice-halo.listening {
+      opacity: 1;
+      background: radial-gradient(circle, rgba(16, 185, 129, 0.34) 0%, rgba(16, 185, 129, 0.0) 70%);
+      box-shadow: 0 0 60px rgba(16, 185, 129, 0.35), inset 0 0 28px rgba(16, 185, 129, 0.45);
+    }
+
+    #voice-halo.thinking {
+      opacity: 1;
+      background: radial-gradient(circle, rgba(167, 139, 250, 0.38) 0%, rgba(167, 139, 250, 0.0) 70%);
+      box-shadow: 0 0 70px rgba(167, 139, 250, 0.42), inset 0 0 30px rgba(167, 139, 250, 0.5);
+      animation: spinBreath 1.4s ease-in-out infinite;
+    }
+
+    #voice-halo.speaking {
+      opacity: 1;
+      background: radial-gradient(circle, rgba(56, 189, 248, 0.38) 0%, rgba(56, 189, 248, 0.0) 70%);
+      box-shadow: 0 0 75px rgba(56, 189, 248, 0.45), inset 0 0 32px rgba(56, 189, 248, 0.55);
+    }
+
+    @keyframes spinBreath {
+      0%, 100% { transform: scale(0.92); }
+      50% { transform: scale(1.12); }
+    }
+
+    /* Bottom hover hotspot + macOS Genie auto-hide dock */
+    #dock-hotspot {
+      position: fixed;
+      bottom: 0;
+      left: 50%;
+      transform: translateX(-50%);
+      width: min(380px, 94vw);
+      height: calc(144px + env(safe-area-inset-bottom));
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      padding-bottom: max(26px, env(safe-area-inset-bottom));
+      z-index: 25;
+      pointer-events: auto;
+    }
+
+    /* Subtle bottom-edge indicator pill when dock is genie-tucked */
+    #dock-pill {
+      position: absolute;
+      bottom: max(10px, env(safe-area-inset-bottom));
+      left: 50%;
+      transform: translateX(-50%) scaleX(1);
+      width: 48px;
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.34);
+      box-shadow: 0 0 12px rgba(255, 255, 255, 0.18);
+      transition: opacity 0.28s ease, transform 0.36s cubic-bezier(0.22, 1.28, 0.36, 1);
+      pointer-events: none;
+    }
+
+    #dock-hotspot.revealed #dock-pill {
+      opacity: 0;
+      transform: translateX(-50%) scaleX(1.8);
+    }
+
+    /* Bottom 3-button dock with Genie emerge/retract */
+    #dock {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 28px;
+      padding: 12px 24px;
+      border-radius: 999px;
+      background: var(--glass);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      border: 1px solid var(--glass-border);
+      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.5);
+      transform-origin: center bottom;
+      transform: translateY(78px) scaleX(0.26) scaleY(0.14);
+      opacity: 0;
+      filter: blur(6px);
+      pointer-events: none;
+      will-change: transform, opacity, filter;
+      transition:
+        transform 0.42s cubic-bezier(0.4, 0, 0.2, 1),
+        opacity 0.26s ease,
+        filter 0.3s ease;
+    }
+
+    #dock-hotspot.revealed #dock {
+      transform: translateY(0) scaleX(1) scaleY(1);
+      opacity: 1;
+      filter: blur(0);
+      pointer-events: auto;
+      transition:
+        transform 0.48s cubic-bezier(0.22, 1.28, 0.36, 1),
+        opacity 0.24s ease,
+        filter 0.28s ease;
+    }
+
+    #dock .icon-btn {
+      transform: translateY(14px) scale(0.76);
+      opacity: 0;
+      transition:
+        transform 0.38s cubic-bezier(0.22, 1.28, 0.36, 1),
+        opacity 0.24s ease,
+        background 0.25s ease,
+        border-color 0.25s ease,
+        box-shadow 0.25s ease;
+    }
+
+    #dock-hotspot.revealed #dock .icon-btn {
+      transform: translateY(0) scale(1);
+      opacity: 1;
+    }
+
+    #dock-hotspot.revealed #dock #btn-vault { transition-delay: 0.04s, 0.04s, 0s, 0s, 0s; }
+    #dock-hotspot.revealed #dock #btn-record { transition-delay: 0.01s, 0.01s, 0s, 0s, 0s; }
+    #dock-hotspot.revealed #dock #btn-voice { transition-delay: 0.07s, 0.07s, 0s, 0s, 0s; }
+
+    #dock-hotspot.revealed #dock .icon-btn:hover {
+      transform: translateY(-4px) scale(1.08);
+    }
+
+    #dock-hotspot.revealed #dock .icon-btn:active {
+      transform: scale(0.92);
+    }
+
+    .icon-btn {
+      position: relative;
+      width: 58px;
+      height: 58px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.07);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: transform 0.18s ease, background 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
+      outline: none;
+    }
+
+    .icon-btn:active {
+      transform: scale(0.92);
+    }
+
+    .icon-btn svg {
+      width: 24px;
+      height: 24px;
+      stroke: rgba(255, 255, 255, 0.9);
+      fill: none;
+      stroke-width: 1.9;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    /* Center Record Field Log shutter button */
+    #btn-record {
+      width: 78px;
+      height: 78px;
+      border: 3px solid rgba(255, 255, 255, 0.85);
+      background: rgba(255, 255, 255, 0.06);
+    }
+
+    #btn-record .core {
+      width: 54px;
+      height: 54px;
+      border-radius: 50%;
+      background: var(--crimson);
+      box-shadow: 0 0 24px rgba(239, 68, 68, 0.55);
+      transition: border-radius 0.24s ease, transform 0.24s ease;
+    }
+
+    #btn-record.recording .core {
+      border-radius: 12px;
+      transform: scale(0.56);
+    }
+
+    /* Voice AI Orb button */
+    #btn-voice {
+      background: radial-gradient(circle at 35% 35%, rgba(56, 189, 248, 0.28), rgba(167, 139, 250, 0.18));
+      border-color: rgba(167, 139, 250, 0.45);
+    }
+
+    #btn-voice.listening {
+      background: radial-gradient(circle at 35% 35%, rgba(16, 185, 129, 0.65), rgba(16, 185, 129, 0.25));
+      border-color: var(--emerald);
+      box-shadow: 0 0 26px rgba(16, 185, 129, 0.55);
+    }
+
+    #btn-voice.thinking {
+      background: radial-gradient(circle at 35% 35%, rgba(167, 139, 250, 0.65), rgba(167, 139, 250, 0.25));
+      border-color: var(--violet);
+      box-shadow: 0 0 26px rgba(167, 139, 250, 0.55);
+    }
+
+    #btn-voice.speaking {
+      background: radial-gradient(circle at 35% 35%, rgba(56, 189, 248, 0.7), rgba(56, 189, 248, 0.25));
+      border-color: var(--cyan);
+      box-shadow: 0 0 28px rgba(56, 189, 248, 0.6);
+    }
+
+    /* Pure visual gallery drawer (zero text) */
+    #vault-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(7, 9, 8, 0.92);
+      backdrop-filter: blur(28px);
+      -webkit-backdrop-filter: blur(28px);
+      z-index: 40;
+      display: none;
+      flex-direction: column;
+      padding: max(24px, env(safe-area-inset-top)) 24px 28px;
+    }
+
+    #vault-overlay.open {
+      display: flex;
+    }
+
+    .overlay-top {
+      display: flex;
+      justify-content: flex-end;
+      margin-bottom: 18px;
+    }
+
+    #vault-grid {
+      flex: 1;
+      overflow-y: auto;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      gap: 16px;
+      align-content: start;
+      padding-bottom: 24px;
+    }
+
+    .tile {
+      position: relative;
+      aspect-ratio: 4 / 5;
+      border-radius: 18px;
+      overflow: hidden;
+      background: linear-gradient(145deg, #161e1b, #0c100e);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      cursor: pointer;
+      transition: transform 0.2s ease, border-color 0.2s ease;
+    }
+
+    .tile:active {
+      transform: scale(0.96);
+    }
+
+    .tile:hover {
+      border-color: rgba(16, 185, 129, 0.55);
+    }
+
+    .tile img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    /* Visual-only duration bar along bottom edge of tile */
+    .tile-bar {
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      bottom: 10px;
+      height: 4px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.18);
+      overflow: hidden;
+    }
+
+    .tile-bar-fill {
+      height: 100%;
+      background: var(--emerald);
+      border-radius: 99px;
+    }
+
+    .tile-play {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(circle, rgba(0, 0, 0, 0.35) 0%, transparent 65%);
+      pointer-events: none;
+    }
+
+    .tile-play svg {
+      width: 38px;
+      height: 38px;
+      fill: rgba(255, 255, 255, 0.9);
+      filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.5));
+    }
+
+    #btn-vault .vault-dot {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--emerald);
+      box-shadow: 0 0 8px var(--emerald);
+      opacity: 0;
+      transition: opacity 0.25s ease;
+    }
+
+    #btn-vault.has-logs .vault-dot {
+      opacity: 1;
+    }
+
+    /* Fullscreen video playback overlay */
+    #player-overlay {
+      position: fixed;
+      inset: 0;
+      background: #000;
+      z-index: 50;
+      display: none;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+    }
+
+    #player-overlay.open {
+      display: flex;
+    }
+
+    #player-video {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+
+    #player-close {
+      position: fixed;
+      top: max(20px, env(safe-area-inset-top));
+      right: 20px;
+      z-index: 55;
+    }
+
+    #player-controls {
+      position: fixed;
+      bottom: max(28px, env(safe-area-inset-bottom));
+      left: 50%;
+      transform: translateX(-50%);
+      width: min(520px, calc(100vw - 40px));
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      padding: 12px 18px;
+      border-radius: 999px;
+      background: var(--glass);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      border: 1px solid var(--glass-border);
+      z-index: 55;
+    }
+
+    #player-scrub {
+      flex: 1;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.2);
+      cursor: pointer;
+      position: relative;
+      overflow: hidden;
+    }
+
+    #player-scrub-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--emerald);
+      border-radius: 999px;
+      pointer-events: none;
+    }
+
+    /* Zero-text WebRTC Peer Call Layer */
+    #remote-video {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      background: #000;
+      display: none;
+      z-index: 12;
+    }
+
+    #remote-video.active {
+      display: block;
+    }
+
+    #preview.pip {
+      position: fixed;
+      top: max(68px, env(safe-area-inset-top));
+      right: 18px;
+      width: 104px;
+      height: 142px;
+      border-radius: 16px;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+      z-index: 18;
+    }
+
+    #call-bar {
+      position: fixed;
+      bottom: max(124px, env(safe-area-inset-bottom));
+      left: 50%;
+      transform: translateX(-50%);
+      display: none;
+      align-items: center;
+      gap: 20px;
+      padding: 10px 18px;
+      border-radius: 999px;
+      background: var(--glass);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      border: 1px solid var(--glass-border);
+      z-index: 30;
+    }
+
+    #call-bar.open {
+      display: flex;
+    }
+
+    .call-accept {
+      background: rgba(16, 185, 129, 0.85) !important;
+      border-color: var(--emerald) !important;
+      box-shadow: 0 0 24px rgba(16, 185, 129, 0.6);
+      animation: pulseDot 1.1s ease-in-out infinite;
+    }
+
+    .call-end {
+      background: rgba(239, 68, 68, 0.85) !important;
+      border-color: var(--crimson) !important;
+      box-shadow: 0 0 24px rgba(239, 68, 68, 0.55);
+    }
+
+    /* Hidden canvas for poster frame capture */
+    #poster-canvas {
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <video id="remote-video" autoplay playsinline></video>
+    <video id="preview" autoplay playsinline muted></video>
+  </div>
+  <div id="call-bar">
+    <button id="btn-call-accept" class="icon-btn call-accept" style="display:none;" aria-label="Accept incoming call">
+      <svg viewBox="0 0 24 24">
+        <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"></path>
+      </svg>
+    </button>
+    <button id="btn-call-hangup" class="icon-btn call-end" aria-label="End or decline call">
+      <svg viewBox="0 0 24 24">
+        <line x1="18" y1="6" x2="6" y2="18"></line>
+        <line x1="6" y1="6" x2="18" y2="18"></line>
+      </svg>
+    </button>
+  </div>
+  <div class="vignette"></div>
+  <div id="rec-aura"></div>
+  <button id="btn-float" class="icon-btn" aria-label="Toggle float above apps">
+    <svg viewBox="0 0 24 24">
+      <path d="M12 17v5"></path>
+      <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6a1 1 0 0 1 1-1h1V3H7v2h1a1 1 0 0 1 1 1z"></path>
+    </svg>
+  </button>
+  <a id="btn-dashboard" class="icon-btn" href="/dashboard" aria-label="Open node dashboard">
+    <svg viewBox="0 0 24 24">
+      <line x1="4" y1="6" x2="20" y2="6"></line>
+      <line x1="4" y1="12" x2="20" y2="12"></line>
+      <line x1="4" y1="18" x2="14" y2="18"></line>
+    </svg>
+  </a>
+  <div id="status-dot" aria-label="Node status"></div>
+  <div id="voice-halo"></div>
+
+  <!-- Minimal 3-button zero-text dock with Genie hover reveal -->
+  <div id="dock-hotspot" class="revealed">
+    <div id="dock-pill" aria-hidden="true"></div>
+    <div id="dock">
+      <button id="btn-vault" class="icon-btn" aria-label="Open field logs">
+        <span class="vault-dot"></span>
+        <svg viewBox="0 0 24 24">
+          <rect x="3" y="3" width="7" height="7" rx="2"></rect>
+          <rect x="14" y="3" width="7" height="7" rx="2"></rect>
+          <rect x="3" y="14" width="7" height="7" rx="2"></rect>
+          <rect x="14" y="14" width="7" height="7" rx="2"></rect>
+        </svg>
+      </button>
+
+      <button id="btn-record" class="icon-btn" aria-label="Record video field log">
+        <span class="core"></span>
+      </button>
+
+      <button id="btn-voice" class="icon-btn" aria-label="Speak with AI companion">
+        <svg viewBox="0 0 24 24">
+          <path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"></path>
+          <path d="M19 11a7 7 0 0 1-14 0"></path>
+          <line x1="12" y1="18" x2="12" y2="21"></line>
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <!-- Pure visual vault drawer -->
+  <div id="vault-overlay">
+    <div class="overlay-top">
+      <button id="btn-vault-close" class="icon-btn" aria-label="Close">
+        <svg viewBox="0 0 24 24">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    </div>
+    <div id="vault-grid"></div>
+  </div>
+
+  <!-- Fullscreen video playback overlay (zero text) -->
+  <div id="player-overlay">
+    <button id="player-close" class="icon-btn" aria-label="Close player">
+      <svg viewBox="0 0 24 24">
+        <line x1="18" y1="6" x2="6" y2="18"></line>
+        <line x1="6" y1="6" x2="18" y2="18"></line>
+      </svg>
+    </button>
+    <video id="player-video" playsinline></video>
+    <div id="player-controls">
+      <button id="player-toggle" class="icon-btn" style="width:44px;height:44px;" aria-label="Play or pause">
+        <svg id="player-toggle-icon" viewBox="0 0 24 24">
+          <rect x="6" y="4" width="4" height="16"></rect>
+          <rect x="14" y="4" width="4" height="16"></rect>
+        </svg>
+      </button>
+      <div id="player-scrub"><div id="player-scrub-fill"></div></div>
+    </div>
+  </div>
+
+  <canvas id="poster-canvas" width="360" height="450"></canvas>
+
+  <script>
+    const preview = document.getElementById('preview');
+    const recAura = document.getElementById('rec-aura');
+    const btnFloat = document.getElementById('btn-float');
+    const statusDot = document.getElementById('status-dot');
+    const voiceHalo = document.getElementById('voice-halo');
+    const btnRecord = document.getElementById('btn-record');
+    const btnVoice = document.getElementById('btn-voice');
+    const btnVault = document.getElementById('btn-vault');
+    const vaultOverlay = document.getElementById('vault-overlay');
+    const btnVaultClose = document.getElementById('btn-vault-close');
+    const vaultGrid = document.getElementById('vault-grid');
+    const playerOverlay = document.getElementById('player-overlay');
+    const playerVideo = document.getElementById('player-video');
+    const playerClose = document.getElementById('player-close');
+    const playerToggle = document.getElementById('player-toggle');
+    const playerToggleIcon = document.getElementById('player-toggle-icon');
+    const playerScrub = document.getElementById('player-scrub');
+    const playerScrubFill = document.getElementById('player-scrub-fill');
+    const posterCanvas = document.getElementById('poster-canvas');
+    let activePlaybackDurationSec = 0;
+
+    let mediaStream = null;
+    let videoRecorder = null;
+    let activeEntryId = null;
+    let isRecording = false;
+    let uploadChain = Promise.resolve();
+    let chunkStartTime = 0;
+
+    let voiceRecorder = null;
+    let voiceChunks = [];
+    let voiceState = 'idle'; // idle | listening | thinking | speaking
+    let voiceSessionActive = false;
+    let activeAudioSource = null;
+    let aiGainNode = null;
+    let vadRaf = null;
+    let vadAnalyser = null;
+    let vadSource = null;
+    let vadScriptNode = null;
+    let vadPcmBuffer = [];
+    let vadInFlight = false;
+    let lastVadProb = 0;
+
+    // Gentle non-verbal tactile chimes via Web Audio API
+    let audioCtx = null;
+    function chime(freq, dur = 0.09, gainVal = 0.06) {
+      try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+        g.gain.setValueAtTime(gainVal, audioCtx.currentTime);
+        g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + dur);
+        osc.connect(g);
+        g.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + dur);
+      } catch (_) {}
+    }
+
+    function setStatus(mode) {
+      statusDot.className = mode || '';
+    }
+
+    async function ensureCamera() {
+      if (mediaStream) return mediaStream;
+      mediaStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: { echoCancellation: true, noiseSuppression: true }
+      });
+      preview.srcObject = mediaStream;
+      preview.classList.add('ready');
+      return mediaStream;
+    }
+
+    function pickVideoMime() {
+      const types = [
+        'video/webm;codecs=vp9,opus',
+        'video/webm;codecs=vp8,opus',
+        'video/webm',
+        'video/mp4'
+      ];
+      return types.find((t) => MediaRecorder.isTypeSupported(t)) || 'video/webm';
+    }
+
+    async function capturePosterBlob() {
+      const ctx = posterCanvas.getContext('2d');
+      const vw = preview.videoWidth || 640;
+      const vh = preview.videoHeight || 480;
+      const cw = posterCanvas.width;
+      const ch = posterCanvas.height;
+      const scale = Math.max(cw / vw, ch / vh);
+      const sw = cw / scale;
+      const sh = ch / scale;
+      const sx = (vw - sw) / 2;
+      const sy = (vh - sh) / 2;
+      ctx.save();
+      ctx.translate(cw, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(preview, sx, sy, sw, sh, 0, 0, cw, ch);
+      ctx.restore();
+      return new Promise((resolve) => posterCanvas.toBlob(resolve, 'image/jpeg', 0.78));
+    }
+
+    // --- LONG-FORM STREAMING VIDEO FIELD LOG ---
+    async function startRecording() {
+      try {
+        const stream = await ensureCamera();
+        const mimeType = pickVideoMime();
+
+        const res = await fetch('/api/entries', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mime_type: mimeType.split(';')[0] })
+        });
+        if (!res.ok) throw new Error('create failed');
+        const manifest = await res.json();
+        activeEntryId = manifest.entry_id;
+
+        // Capture visual poster frame for zero-text gallery
+        const posterBlob = await capturePosterBlob();
+        if (posterBlob) {
+          fetch(`/api/entries/${activeEntryId}/poster`, {
+            method: 'POST',
+            body: posterBlob
+          }).catch(() => {});
+        }
+
+        uploadChain = Promise.resolve();
+        chunkStartTime = Date.now();
+        videoRecorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 1800000 });
+
+        videoRecorder.ondataavailable = (ev) => {
+          if (!ev.data || ev.data.size === 0 || !activeEntryId) return;
+          const now = Date.now();
+          const dur = Math.max(250, now - chunkStartTime);
+          chunkStartTime = now;
+          const entryId = activeEntryId;
+          const blob = ev.data;
+
+          uploadChain = uploadChain.then(async () => {
+            setStatus('syncing');
+            await fetch(`/api/entries/${entryId}/chunks`, {
+              method: 'POST',
+              headers: { 'x-duration-ms': String(dur) },
+              body: blob
+            });
+            setStatus(isRecording ? 'recording' : '');
+          }).catch(() => setStatus('error'));
+        };
+
+        // Flush every 5 seconds directly to SHA-256 CAS store for multi-hour crash safety
+        videoRecorder.start(5000);
+        isRecording = true;
+        btnRecord.classList.add('recording');
+        recAura.classList.add('active');
+        setStatus('recording');
+        chime(520, 0.1);
+      } catch (_) {
+        setStatus('error');
+      }
+    }
+
+    async function stopRecording() {
+      if (!videoRecorder || !isRecording) return;
+      isRecording = false;
+      btnRecord.classList.remove('recording');
+      recAura.classList.remove('active');
+      chime(360, 0.12);
+
+      const entryId = activeEntryId;
+      await new Promise((resolve) => {
+        videoRecorder.onstop = resolve;
+        videoRecorder.stop();
+      });
+
+      setStatus('syncing');
+      await uploadChain;
+      if (entryId) {
+        await fetch(`/api/entries/${entryId}/finalize`, { method: 'POST' }).catch(() => {});
+        btnVault.classList.add('has-logs');
+      }
+      activeEntryId = null;
+      setStatus('');
+      chime(660, 0.08);
+    }
+
+    btnRecord.addEventListener('click', () => {
+      if (isRecording) stopRecording();
+      else startRecording();
+    });
+
+    // --- HANDS-FREE CONTINUOUS VOICE-TO-VOICE COMPANION (WITH VAD) ---
+    function setVoiceUI(state) {
+      voiceState = state;
+      btnVoice.className = 'icon-btn' + (state !== 'idle' ? ' ' + state : '');
+      voiceHalo.className = state !== 'idle' ? state : '';
+      if (state === 'idle') voiceHalo.style.transform = '';
+      if (state === 'thinking' || state === 'speaking') setStatus(state);
+      else setStatus(isRecording ? 'recording' : '');
+    }
+
+    function stopVad() {
+      if (vadRaf) {
+        cancelAnimationFrame(vadRaf);
+        vadRaf = null;
+      }
+      try { if (vadScriptNode) vadScriptNode.disconnect(); } catch (_) {}
+      try { if (vadSource) vadSource.disconnect(); } catch (_) {}
+      vadScriptNode = null;
+      vadSource = null;
+      vadAnalyser = null;
+      vadPcmBuffer = [];
+      vadInFlight = false;
+      lastVadProb = 0;
+    }
+
+    function downsampleTo16k(float32, inputRate) {
+      if (inputRate === 16000) return float32;
+      const ratio = inputRate / 16000;
+      const outLen = Math.floor(float32.length / ratio);
+      const out = new Float32Array(outLen);
+      for (let i = 0; i < outLen; i++) {
+        out[i] = float32[Math.floor(i * ratio)];
+      }
+      return out;
+    }
+
+    async function scoreNeuralVad(float16k) {
+      if (vadInFlight) return lastVadProb;
+      vadInFlight = true;
+      try {
+        const res = await fetch('/api/voice/vad', {
+          method: 'POST',
+          body: float16k.buffer.slice(float16k.byteOffset, float16k.byteOffset + float16k.byteLength)
+        });
+        if (res.ok) {
+          const data = await res.json();
+          lastVadProb = data.prob || 0;
+        }
+      } catch (_) {}
+      vadInFlight = false;
+      return lastVadProb;
+    }
+
+    function attachNeuralMicTap(audioOnlyStream, onVadFrame) {
+      vadPcmBuffer = [];
+      vadSource = audioCtx.createMediaStreamSource(audioOnlyStream);
+      vadAnalyser = audioCtx.createAnalyser();
+      vadAnalyser.fftSize = 1024;
+      vadSource.connect(vadAnalyser);
+
+      // Lightweight ScriptProcessor captures mono PCM -> 16kHz 160ms chunks (2560 samples) for Silero VAD v5
+      vadScriptNode = audioCtx.createScriptProcessor(2048, 1, 1);
+      vadSource.connect(vadScriptNode);
+      vadScriptNode.connect(audioCtx.destination);
+      vadScriptNode.onaudioprocess = (ev) => {
+        if (!voiceSessionActive) return;
+        const input = ev.inputBuffer.getChannelData(0);
+        const out = ev.outputBuffer.getChannelData(0);
+        out.fill(0); // keep silent so mic never feeds back to speakers
+
+        const ds = downsampleTo16k(input, audioCtx.sampleRate);
+        for (let i = 0; i < ds.length; i++) vadPcmBuffer.push(ds[i]);
+
+        // Every ~160ms (2560 samples @ 16kHz = 5 Silero 512-sample frames)
+        if (vadPcmBuffer.length >= 2560) {
+          const frame = new Float32Array(vadPcmBuffer.splice(0, 2560));
+          scoreNeuralVad(frame).then((prob) => onVadFrame(prob));
+        }
+      };
+    }
+
+    function pickAudioMime() {
+      const candidates = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4'
+      ];
+      return candidates.find((t) => MediaRecorder.isTypeSupported(t)) || '';
+    }
+
+    async function startVoiceListenTurn() {
+      if (!voiceSessionActive) return;
+      try {
+        stopVad();
+        fetch('/api/voice/vad/reset', { method: 'POST' }).catch(() => {});
+
+        const stream = await ensureCamera();
+        const audioOnly = new MediaStream(stream.getAudioTracks());
+        const mime = pickAudioMime();
+        voiceChunks = [];
+        voiceRecorder = mime
+          ? new MediaRecorder(audioOnly, { mimeType: mime })
+          : new MediaRecorder(audioOnly);
+
+        voiceRecorder.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) voiceChunks.push(e.data);
+        };
+
+        voiceRecorder.start(250);
+        setVoiceUI('listening');
+
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === 'suspended') await audioCtx.resume();
+
+        let heardSpeech = false;
+        let speechStartedAt = 0;
+        let lastSpeechAt = performance.now();
+        let consecutiveListenFrames = 0;
+        const SILENCE_MS = 1200;
+        const MAX_TURN_MS = 25000;
+        const MIN_CONSECUTIVE_SPEECH_FRAMES = 3;
+
+        attachNeuralMicTap(audioOnly, (prob) => {
+          if (!voiceSessionActive || voiceState !== 'listening') return;
+          const now = performance.now();
+          if (prob >= 0.58) {
+            consecutiveListenFrames += 1;
+            if (!heardSpeech && consecutiveListenFrames >= MIN_CONSECUTIVE_SPEECH_FRAMES) {
+              heardSpeech = true;
+              speechStartedAt = now;
+            }
+            if (heardSpeech) {
+              lastSpeechAt = now;
+            }
+          } else {
+            consecutiveListenFrames = 0;
+          }
+          const silentLongEnough = heardSpeech && (now - lastSpeechAt >= SILENCE_MS) && (now - speechStartedAt >= 320);
+          const hitMaxTurn = heardSpeech && (now - speechStartedAt >= MAX_TURN_MS);
+          if (silentLongEnough || hitMaxTurn) {
+            finishVoiceTurnAndReply();
+          }
+        });
+
+        const buf = new Float32Array(vadAnalyser.fftSize);
+        const tick = () => {
+          if (!voiceSessionActive || voiceState !== 'listening' || !vadAnalyser) return;
+          vadAnalyser.getFloatTimeDomainData(buf);
+          let sum = 0;
+          for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+          const rms = Math.sqrt(sum / buf.length);
+          const scale = 0.88 + Math.min(0.65, Math.max(rms * 5.0, lastVadProb * 0.45));
+          voiceHalo.style.transform = `scale(${scale.toFixed(3)})`;
+          vadRaf = requestAnimationFrame(tick);
+        };
+        vadRaf = requestAnimationFrame(tick);
+      } catch (_) {
+        voiceSessionActive = false;
+        stopVad();
+        setVoiceUI('idle');
+        setStatus('error');
+      }
+    }
+
+    async function finishVoiceTurnAndReply() {
+      stopVad();
+      if (!voiceRecorder || voiceRecorder.state === 'inactive') return;
+      setVoiceUI('thinking');
+      chime(440, 0.06, 0.04);
+
+      const rec = voiceRecorder;
+      await new Promise((resolve) => {
+        rec.onstop = resolve;
+        rec.stop();
+      });
+
+      if (!voiceSessionActive) {
+        setVoiceUI('idle');
+        return;
+      }
+
+      try {
+        const blob = new Blob(voiceChunks, { type: rec.mimeType || 'audio/webm' });
+        const res = await fetch('/api/voice/turn', { method: 'POST', body: blob });
+        if (!res.ok) throw new Error('voice turn failed');
+        if (res.status === 204) {
+          if (voiceSessionActive) startVoiceListening();
+          else setVoiceUI('idle');
+          return;
+        }
+        const wavBuf = await res.arrayBuffer();
+        if (!wavBuf || wavBuf.byteLength === 0) {
+          if (voiceSessionActive) startVoiceListening();
+          else setVoiceUI('idle');
+          return;
+        }
+        if (!voiceSessionActive) {
+          setVoiceUI('idle');
+          return;
+        }
+
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === 'suspended') await audioCtx.resume();
+
+        const decoded = await audioCtx.decodeAudioData(wavBuf);
+        const src = audioCtx.createBufferSource();
+        src.buffer = decoded;
+
+        aiGainNode = audioCtx.createGain();
+        aiGainNode.gain.setValueAtTime(1.0, audioCtx.currentTime);
+        src.connect(aiGainNode);
+        aiGainNode.connect(audioCtx.destination);
+        activeAudioSource = src;
+
+        setVoiceUI('speaking');
+
+        // Start Silero VAD v5 neural audio ducking + natural barge-in while AI speaks!
+        fetch('/api/voice/vad/reset', { method: 'POST' }).catch(() => {});
+        const stream = await ensureCamera();
+        const audioOnly = new MediaStream(stream.getAudioTracks());
+        let consecutiveSpeechFrames = 0;
+        let isDucked = false;
+        let bargedIn = false;
+
+        // Read live ducking profile configured from /dashboard (defaults: floor 0.04, thresh 0.48, frames 2)
+        let duckCfg = { floor: 0.04, thresh: 0.48, frames: 2 };
+        try {
+          Object.assign(duckCfg, JSON.parse(localStorage.getItem('fieldlog_duck_cfg') || '{}'));
+        } catch (_) {}
+
+        attachNeuralMicTap(audioOnly, (prob) => {
+          if (!voiceSessionActive || voiceState !== 'speaking' || !aiGainNode) return;
+          const t = audioCtx.currentTime;
+          if (prob >= duckCfg.thresh) {
+            consecutiveSpeechFrames += 1;
+            if (!isDucked) {
+              // Deep, snappy sidechain neural ducking
+              isDucked = true;
+              aiGainNode.gain.cancelScheduledValues(t);
+              aiGainNode.gain.setTargetAtTime(duckCfg.floor, t, 0.022);
+            }
+            if (consecutiveSpeechFrames >= duckCfg.frames && !bargedIn) {
+              // User kept talking: fade AI out and barge right into listening!
+              bargedIn = true;
+              aiGainNode.gain.cancelScheduledValues(t);
+              aiGainNode.gain.setTargetAtTime(0.0, t, 0.02);
+              setTimeout(() => {
+                try { if (activeAudioSource) activeAudioSource.stop(); } catch (_) {}
+              }, 70);
+            }
+          } else {
+            consecutiveSpeechFrames = 0;
+            if (isDucked && !bargedIn) {
+              // Brief sound/cough ended -> smoothly restore AI gain back to 1.0
+              isDucked = false;
+              aiGainNode.gain.cancelScheduledValues(t);
+              aiGainNode.gain.setTargetAtTime(1.0, t, 0.16);
+            }
+          }
+        });
+
+        src.onended = () => {
+          stopVad();
+          activeAudioSource = null;
+          aiGainNode = null;
+          if (voiceSessionActive) {
+            setTimeout(() => {
+              if (voiceSessionActive) startVoiceListenTurn();
+            }, bargedIn ? 60 : 220);
+          } else {
+            setVoiceUI('idle');
+          }
+        };
+
+        src.start();
+      } catch (_) {
+        stopVad();
+        setStatus('error');
+        if (voiceSessionActive) {
+          setTimeout(() => {
+            if (voiceSessionActive) startVoiceListenTurn();
+          }, 900);
+        } else {
+          setVoiceUI('idle');
+        }
+      }
+    }
+
+    function stopVoiceSession() {
+      voiceSessionActive = false;
+      stopVad();
+      if (activeAudioSource) {
+        try { activeAudioSource.stop(); } catch (_) {}
+        activeAudioSource = null;
+      }
+      aiGainNode = null;
+      if (voiceRecorder && voiceRecorder.state !== 'inactive') {
+        try { voiceRecorder.stop(); } catch (_) {}
+      }
+      setVoiceUI('idle');
+      chime(340, 0.09, 0.05);
+    }
+
+    async function toggleVoice() {
+      if (voiceSessionActive) {
+        stopVoiceSession();
+      } else {
+        voiceSessionActive = true;
+        chime(600, 0.08, 0.05);
+        await startVoiceListenTurn();
+      }
+    }
+
+    btnVoice.addEventListener('click', toggleVoice);
+
+    // --- ZERO-TEXT VISUAL VAULT ---
+    async function openVault() {
+      vaultOverlay.classList.add('open');
+      vaultGrid.innerHTML = '';
+      try {
+        const res = await fetch('/api/entries');
+        const entries = await res.json();
+        const maxDur = Math.max(60000, ...entries.map((e) => e.total_duration_ms || 0));
+
+        for (const entry of entries) {
+          if (!entry.chunks || entry.chunks.length === 0) continue;
+          const tile = document.createElement('div');
+          tile.className = 'tile';
+
+          if (entry.poster_sha256) {
+            const img = document.createElement('img');
+            img.src = `/api/blocks/${entry.poster_sha256}`;
+            img.loading = 'lazy';
+            tile.appendChild(img);
+          }
+
+          const playBadge = document.createElement('div');
+          playBadge.className = 'tile-play';
+          playBadge.innerHTML = '<svg viewBox="0 0 24 24"><polygon points="6,4 20,12 6,20"></polygon></svg>';
+          tile.appendChild(playBadge);
+
+          const bar = document.createElement('div');
+          bar.className = 'tile-bar';
+          const fill = document.createElement('div');
+          fill.className = 'tile-bar-fill';
+          const pct = Math.min(100, Math.max(8, Math.round(((entry.total_duration_ms || 0) / maxDur) * 100)));
+          fill.style.width = pct + '%';
+          bar.appendChild(fill);
+          tile.appendChild(bar);
+
+          tile.addEventListener('click', () => playEntry(entry));
+          vaultGrid.appendChild(tile);
+        }
+      } catch (_) {}
+    }
+
+    function updatePlayerIcon() {
+      if (playerVideo.paused) {
+        playerToggleIcon.innerHTML = '<polygon points="6,4 20,12 6,20" fill="rgba(255,255,255,0.9)" stroke="none"></polygon>';
+      } else {
+        playerToggleIcon.innerHTML = '<rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect>';
+      }
+    }
+
+    function playEntry(entry) {
+      activePlaybackDurationSec = (entry.total_duration_ms || 0) / 1000;
+      playerScrubFill.style.width = '0%';
+      playerVideo.src = `/api/entries/${entry.entry_id}/stream?t=${Date.now()}`;
+      playerOverlay.classList.add('open');
+      playerVideo.load();
+      playerVideo.play().then(updatePlayerIcon).catch(updatePlayerIcon);
+    }
+
+    playerVideo.addEventListener('timeupdate', () => {
+      const dur = (Number.isFinite(playerVideo.duration) && playerVideo.duration > 0)
+        ? playerVideo.duration
+        : activePlaybackDurationSec;
+      if (dur > 0) {
+        const pct = Math.min(100, Math.max(0, (playerVideo.currentTime / dur) * 100));
+        playerScrubFill.style.width = pct + '%';
+      }
+    });
+
+    playerVideo.addEventListener('play', updatePlayerIcon);
+    playerVideo.addEventListener('pause', updatePlayerIcon);
+    playerVideo.addEventListener('ended', updatePlayerIcon);
+
+    playerToggle.addEventListener('click', () => {
+      if (playerVideo.paused) playerVideo.play().catch(() => {});
+      else playerVideo.pause();
+    });
+
+    playerVideo.addEventListener('click', () => {
+      if (playerVideo.paused) playerVideo.play().catch(() => {});
+      else playerVideo.pause();
+    });
+
+    playerScrub.addEventListener('click', (e) => {
+      const rect = playerScrub.getBoundingClientRect();
+      const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+      const dur = (Number.isFinite(playerVideo.duration) && playerVideo.duration > 0)
+        ? playerVideo.duration
+        : activePlaybackDurationSec;
+      if (dur > 0) playerVideo.currentTime = ratio * dur;
+    });
+
+    btnVault.addEventListener('click', openVault);
+    btnVaultClose.addEventListener('click', () => vaultOverlay.classList.remove('open'));
+    playerClose.addEventListener('click', () => {
+      playerVideo.pause();
+      playerVideo.removeAttribute('src');
+      playerVideo.load();
+      playerOverlay.classList.remove('open');
+    });
+
+    // Native macOS floating-window bridge
+    window.__setFloatingState = (isFloating) => {
+      btnFloat.classList.add('available');
+      btnFloat.classList.toggle('pinned', Boolean(isFloating));
+    };
+
+    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.floatToggle) {
+      btnFloat.classList.add('available');
+      btnFloat.addEventListener('click', () => {
+        chime(560, 0.06);
+        window.webkit.messageHandlers.floatToggle.postMessage({});
+      });
+    }
+
+    // Allow dragging the native floating window from anywhere outside interactive controls
+    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.windowDrag) {
+      document.addEventListener('mousedown', (e) => {
+        if (e.button !== 0) return;
+        if (e.target.closest('button, a, .tile, #player-controls, #player-scrub, #vault-grid')) return;
+        window.webkit.messageHandlers.windowDrag.postMessage({});
+      });
+    }
+
+    // --- TRANSPORT-AGNOSTIC WEBRTC CALL BY NODE ID ---
+    const remoteVideo = document.getElementById('remote-video');
+    const callBar = document.getElementById('call-bar');
+    const btnCallAccept = document.getElementById('btn-call-accept');
+    const btnCallHangup = document.getElementById('btn-call-hangup');
+
+    let myNodeId = '';
+    let activePc = null;
+    let activeCallId = null;
+    let activePeerId = null;
+    let pendingIncomingOffer = null;
+    let signalRelayUrl = localStorage.getItem('fieldlog_signal_relay') || '';
+
+    function createPeerConnection(peerId, callId) {
+      const pc = new RTCPeerConnection({
+        iceServers: [
+          { urls: 'stun:stun.l.google.com:19302' },
+          { urls: 'stun:stun1.l.google.com:19302' }
+        ]
+      });
+
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate) {
+          fetch('/api/signal/sign', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              to_id: peerId,
+              call_id: callId,
+              kind: 'ice',
+              payload: ev.candidate,
+              relay_url: signalRelayUrl || null
+            })
+          }).catch(() => {});
+        }
+      };
+
+      pc.ontrack = (ev) => {
+        if (ev.streams && ev.streams[0]) {
+          remoteVideo.srcObject = ev.streams[0];
+          remoteVideo.classList.add('active');
+          preview.classList.add('pip');
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (['disconnected', 'failed', 'closed'].includes(pc.connectionState)) {
+          endActiveCall(false);
+        }
+      };
+      return pc;
+    }
+
+    async function startOutgoingCall(peerId, relayOverride) {
+      if (relayOverride !== undefined && relayOverride !== null) {
+        signalRelayUrl = relayOverride;
+      }
+      const stream = await ensureCamera();
+      activePeerId = peerId.replace(/^fl:/, '').trim();
+      activeCallId = 'call_' + Date.now();
+      activePc = createPeerConnection(activePeerId, activeCallId);
+      stream.getTracks().forEach((t) => activePc.addTrack(t, stream));
+
+      const offer = await activePc.createOffer();
+      await activePc.setLocalDescription(offer);
+
+      await fetch('/api/signal/sign', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          to_id: activePeerId,
+          call_id: activeCallId,
+          kind: 'offer',
+          payload: offer,
+          relay_url: signalRelayUrl || null
+        })
+      });
+
+      callBar.classList.add('open');
+      btnCallAccept.style.display = 'none';
+      chime(580, 0.12, 0.06);
+    }
+
+    async function acceptIncomingCall() {
+      if (!pendingIncomingOffer) return;
+      const env = pendingIncomingOffer;
+      pendingIncomingOffer = null;
+      btnCallAccept.style.display = 'none';
+
+      const stream = await ensureCamera();
+      activePeerId = env.from_id;
+      activeCallId = env.call_id;
+      activePc = createPeerConnection(activePeerId, activeCallId);
+      stream.getTracks().forEach((t) => activePc.addTrack(t, stream));
+
+      await activePc.setRemoteDescription(new RTCSessionDescription(env.payload));
+      const answer = await activePc.createAnswer();
+      await activePc.setLocalDescription(answer);
+
+      await fetch('/api/signal/sign', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          to_id: activePeerId,
+          call_id: activeCallId,
+          kind: 'answer',
+          payload: answer,
+          relay_url: signalRelayUrl || null
+        })
+      });
+      chime(660, 0.1, 0.06);
+    }
+
+    function endActiveCall(notifyPeer = true) {
+      if (notifyPeer && activePeerId && activeCallId) {
+        fetch('/api/signal/sign', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            to_id: activePeerId,
+            call_id: activeCallId,
+            kind: 'hangup',
+            payload: {},
+            relay_url: signalRelayUrl || null
+          })
+        }).catch(() => {});
+      }
+      if (activePc) {
+        try { activePc.close(); } catch (_) {}
+        activePc = null;
+      }
+      activeCallId = null;
+      activePeerId = null;
+      pendingIncomingOffer = null;
+      remoteVideo.srcObject = null;
+      remoteVideo.classList.remove('active');
+      preview.classList.remove('pip');
+      callBar.classList.remove('open');
+      btnCallAccept.style.display = 'none';
+    }
+
+    btnCallAccept.addEventListener('click', acceptIncomingCall);
+    btnCallHangup.addEventListener('click', () => endActiveCall(true));
+
+    async function pollSignals() {
+      if (!myNodeId) return;
+      try {
+        const q = signalRelayUrl ? `?relay=${encodeURIComponent(signalRelayUrl)}` : '';
+        const res = await fetch(`/api/signal/poll/${myNodeId}${q}`);
+        if (!res.ok) return;
+        const envs = await res.json();
+        for (const env of envs) {
+          if (env.kind === 'offer' && !activePc) {
+            pendingIncomingOffer = env;
+            activePeerId = env.from_id;
+            activeCallId = env.call_id;
+            callBar.classList.add('open');
+            btnCallAccept.style.display = 'flex';
+            chime(720, 0.14, 0.07);
+          } else if (env.kind === 'answer' && activePc && env.call_id === activeCallId) {
+            await activePc.setRemoteDescription(new RTCSessionDescription(env.payload));
+          } else if (env.kind === 'ice' && activePc && env.call_id === activeCallId) {
+            await activePc.addIceCandidate(new RTCIceCandidate(env.payload)).catch(() => {});
+          } else if (env.kind === 'hangup' && env.call_id === activeCallId) {
+            endActiveCall(false);
+          }
+        }
+      } catch (_) {}
+    }
+
+    // Genie auto-hide dock controller
+    (function setupGenieDock() {
+      const hotspot = document.getElementById('dock-hotspot');
+      if (!hotspot) return;
+      let hideTimer = null;
+      let pointerInside = false;
+
+      function revealDock() {
+        clearTimeout(hideTimer);
+        hotspot.classList.add('revealed');
+      }
+
+      function scheduleHide(delayMs = 380) {
+        clearTimeout(hideTimer);
+        hideTimer = setTimeout(() => {
+          if (!pointerInside && !hotspot.contains(document.activeElement)) {
+            hotspot.classList.remove('revealed');
+          }
+        }, delayMs);
+      }
+
+      hotspot.addEventListener('pointerenter', () => {
+        pointerInside = true;
+        revealDock();
+      });
+
+      hotspot.addEventListener('pointerleave', () => {
+        pointerInside = false;
+        scheduleHide(380);
+      });
+
+      hotspot.addEventListener('pointerdown', (e) => {
+        if (e.pointerType === 'touch') {
+          revealDock();
+          scheduleHide(3500);
+        }
+      });
+
+      hotspot.addEventListener('focusin', revealDock);
+      hotspot.addEventListener('focusout', () => scheduleHide(250));
+      document.addEventListener('mouseleave', () => {
+        pointerInside = false;
+        scheduleHide(200);
+      });
+
+      // Briefly show on launch, then tuck into the bottom edge
+      scheduleHide(1500);
+    })();
+
+    // Boot camera & node health check immediately
+    ensureCamera().catch(() => {});
+    fetch('/api/node/info')
+      .then((r) => r.ok ? r.json() : Promise.reject())
+      .then((info) => {
+        myNodeId = info.node_id || '';
+        if (!signalRelayUrl && info.signal_url) signalRelayUrl = info.signal_url;
+        setStatus('');
+        if (info.entries_count > 0) btnVault.classList.add('has-logs');
+
+        // Start background signal polling for incoming calls to our Node ID
+        setInterval(pollSignals, 1500);
+
+        // If navigated from /dashboard with ?call=<node_id>, dial immediately!
+        const params = new URLSearchParams(window.location.search);
+        const callTarget = params.get('call');
+        if (callTarget) {
+          const relayParam = params.get('relay');
+          startOutgoingCall(callTarget, relayParam).catch(() => setStatus('error'));
+        }
+      })
+      .catch(() => setStatus('error'));
+  </script>
+</body>
+</html>

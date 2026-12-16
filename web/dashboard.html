@@ -1,0 +1,882 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FieldLog Node Dashboard</title>
+  <style>
+    :root {
+      --bg: #080b0a;
+      --surface: #101513;
+      --surface-2: #161d1a;
+      --border: rgba(255, 255, 255, 0.09);
+      --text: #e6efe9;
+      --muted: #8b9e93;
+      --emerald: #10b981;
+      --emerald-dim: rgba(16, 185, 129, 0.14);
+      --cyan: #38bdf8;
+      --violet: #a78bfa;
+      --amber: #f59e0b;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13px;
+      line-height: 1.45;
+      min-height: 100vh;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 14px 18px 12px;
+      background: rgba(8, 11, 10, 0.86);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      font-size: 14px;
+    }
+
+    .pulse-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--emerald);
+      box-shadow: 0 0 10px var(--emerald);
+    }
+
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      text-decoration: none;
+      transition: border-color 0.2s ease, background 0.2s ease;
+    }
+
+    .btn:hover { border-color: rgba(16, 185, 129, 0.5); background: #1b2420; }
+    .btn.primary {
+      background: var(--emerald-dim);
+      border-color: rgba(16, 185, 129, 0.45);
+      color: var(--emerald);
+    }
+
+    .wrap {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 16px 18px 40px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+      gap: 10px;
+    }
+
+    .stat {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+
+    .stat-label {
+      color: var(--muted);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      margin-bottom: 4px;
+    }
+
+    .stat-val {
+      font-size: 20px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+
+    .stat-sub {
+      color: var(--muted);
+      font-size: 11px;
+      margin-top: 2px;
+      font-family: var(--mono);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 16px;
+    }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+      gap: 8px;
+    }
+
+    .card-title {
+      font-size: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+
+    .badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .badge {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--muted);
+    }
+
+    .badge.on {
+      border-color: rgba(16, 185, 129, 0.4);
+      background: var(--emerald-dim);
+      color: var(--emerald);
+    }
+
+    .badge.cyan {
+      border-color: rgba(56, 189, 248, 0.4);
+      background: rgba(56, 189, 248, 0.12);
+      color: var(--cyan);
+    }
+
+    .sliders {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+
+    .slider-item label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+
+    .slider-item label span {
+      color: var(--emerald);
+      font-family: var(--mono);
+    }
+
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--emerald);
+      cursor: pointer;
+    }
+
+    .entries-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .entry-card {
+      border-radius: 12px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      overflow: hidden;
+    }
+
+    .entry-row {
+      display: grid;
+      grid-template-columns: 76px 1fr auto;
+      gap: 12px;
+      align-items: center;
+      padding: 10px;
+    }
+
+    .entry-tx {
+      padding: 10px 12px;
+      border-top: 1px solid var(--border);
+      background: rgba(8, 11, 10, 0.55);
+      color: var(--text);
+      font-size: 12px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+    }
+
+    .entry-thumb {
+      width: 76px;
+      height: 54px;
+      border-radius: 8px;
+      object-fit: cover;
+      background: #0a0d0c;
+      border: 1px solid var(--border);
+      cursor: pointer;
+    }
+
+    .entry-meta {
+      min-width: 0;
+    }
+
+    .entry-id {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .entry-sub {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 3px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .entry-actions {
+      display: flex;
+      gap: 6px;
+    }
+
+    .transcript-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 260px;
+      overflow-y: auto;
+    }
+
+    .turn {
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .turn-time {
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--muted);
+    }
+
+    .turn-user { color: var(--text); }
+    .turn-ai { color: var(--cyan); }
+
+    .log-list {
+      font-family: var(--mono);
+      font-size: 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 200px;
+      overflow-y: auto;
+    }
+
+    .log-item {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 9px;
+      border-radius: 8px;
+      background: var(--surface-2);
+      color: var(--muted);
+    }
+
+    .log-item strong { color: var(--emerald); font-weight: 500; }
+
+    #modal {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.88);
+      backdrop-filter: blur(16px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 50;
+      padding: 20px;
+    }
+
+    #modal.open { display: flex; }
+
+    #modal video {
+      max-width: 100%;
+      max-height: 82vh;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: #000;
+    }
+
+    #modal-close {
+      position: fixed;
+      top: 16px;
+      right: 16px;
+    }
+
+    .agent-bar {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .agent-input {
+      flex: 1;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 11px;
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 12px;
+      outline: none;
+    }
+
+    .agent-input:focus {
+      border-color: rgba(16, 185, 129, 0.6);
+    }
+
+    .tool-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-top: 4px;
+    }
+
+    .tool-pill {
+      font-family: var(--mono);
+      font-size: 10px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: rgba(16, 185, 129, 0.12);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      color: var(--emerald);
+    }
+
+    .tool-pill.err {
+      background: rgba(251, 113, 133, 0.12);
+      border-color: rgba(251, 113, 133, 0.35);
+      color: #fb7185;
+    }
+
+    .empty {
+      color: var(--muted);
+      font-size: 12px;
+      padding: 8px 0;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="pulse-dot"></span>
+      <span>FieldLog Node</span>
+    </div>
+    <div class="top-actions">
+      <a href="/epk" class="btn">EPK</a>
+      <a href="/transcriptions" class="btn">Transcriptions</a>
+      <button id="btn-refresh" class="btn">Refresh</button>
+      <a href="/" class="btn primary">Camera / Voice</a>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="stats-grid">
+      <div class="stat">
+        <div class="stat-label">Field Logs</div>
+        <div id="stat-count" class="stat-val">—</div>
+        <div id="stat-bytes" class="stat-sub">—</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">Node Identity</div>
+        <div id="stat-node" class="stat-val" style="font-size:14px;font-family:var(--mono);cursor:pointer;" title="Click to copy full Ed25519 Node ID">—</div>
+        <div class="stat-sub">Ed25519 Signed CAS</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">Voice Pipeline</div>
+        <div id="stat-voice" class="stat-val" style="font-size:15px;">—</div>
+        <div id="stat-tts" class="stat-sub">—</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">Sync Events</div>
+        <div id="stat-sync" class="stat-val">—</div>
+        <div class="stat-sub">Append-only log.jsonl</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <span class="card-title">Call Any Peer by Node ID (Any Signal)</span>
+        <span class="badge on">Ed25519 Verified WebRTC</span>
+      </div>
+      <div class="agent-bar">
+        <input id="call-peer-id" class="agent-input" type="text" placeholder="Paste peer Node ID (64-char hex or fl:...)..." />
+        <button id="btn-dial-peer" class="btn primary">Call</button>
+      </div>
+      <div class="agent-bar" style="margin-bottom:0;">
+        <input id="call-relay-url" class="agent-input" type="text" placeholder="Signal Relay URL (blank = local node relay, or any http(s)://... relay)" />
+        <button id="btn-save-relay" class="btn">Set Signal</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <span class="card-title">Agentic Coding Harness (Voice + Tools)</span>
+        <span id="agent-pill" class="badge on">~/dev</span>
+      </div>
+      <div class="agent-bar">
+        <input id="agent-input" class="agent-input" type="text" placeholder="Run a coding or journal task (or speak on the Camera screen)..." />
+        <button id="btn-agent-run" class="btn primary">Run</button>
+      </div>
+      <div id="agent-runs" class="transcript-list"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <span class="card-title">AI &amp; Neural Ducking (Silero VAD v5)</span>
+        <button id="btn-reset-mem" class="btn">Reset Voice Memory</button>
+      </div>
+      <div id="ai-badges" class="badges"></div>
+      <div class="sliders">
+        <div class="slider-item">
+          <label>Duck Gain Floor <span id="val-floor">0.04</span></label>
+          <input id="cfg-floor" type="range" min="0.00" max="0.40" step="0.01" value="0.04" />
+        </div>
+        <div class="slider-item">
+          <label>Speech Trigger <span id="val-thresh">0.48</span></label>
+          <input id="cfg-thresh" type="range" min="0.25" max="0.85" step="0.02" value="0.48" />
+        </div>
+        <div class="slider-item">
+          <label>Barge-In Frames <span id="val-frames">2</span></label>
+          <input id="cfg-frames" type="range" min="1" max="5" step="1" value="2" />
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <span class="card-title">Video Field Logs</span>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <button id="btn-tx-all" class="btn">Transcribe All</button>
+          <span id="entries-pill" class="badge">0 entries</span>
+        </div>
+      </div>
+      <div id="entries-list" class="entries-list"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <span class="card-title">Archived Voice Transcripts</span>
+        <span id="transcripts-pill" class="badge">0 turns</span>
+      </div>
+      <div id="transcript-list" class="transcript-list"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <span class="card-title">Signed Replication Log (P2P Ready)</span>
+        <span id="log-pill" class="badge">0 events</span>
+      </div>
+      <div id="log-list" class="log-list"></div>
+    </section>
+  </main>
+
+  <div id="modal">
+    <button id="modal-close" class="btn">Close</button>
+    <video id="modal-video" controls playsinline></video>
+  </div>
+
+  <script>
+    const fmtBytes = (b) => {
+      if (!b) return '0 B';
+      const u = ['B', 'KB', 'MB', 'GB'];
+      const i = Math.min(u.length - 1, Math.floor(Math.log(b) / Math.log(1024)));
+      return (b / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1) + ' ' + u[i];
+    };
+
+    const fmtDur = (ms) => {
+      const s = Math.round((ms || 0) / 1000);
+      const m = Math.floor(s / 60);
+      const r = s % 60;
+      return m > 0 ? `${m}m ${r}s` : `${r}s`;
+    };
+
+    // Load & persist live Neural Ducking sliders (shared with zero-text / view via localStorage)
+    const DUCK_KEY = 'fieldlog_duck_cfg';
+    function loadDuckCfg() {
+      try {
+        return Object.assign({ floor: 0.04, thresh: 0.48, frames: 2 }, JSON.parse(localStorage.getItem(DUCK_KEY) || '{}'));
+      } catch (_) {
+        return { floor: 0.04, thresh: 0.48, frames: 2 };
+      }
+    }
+    const cfg = loadDuckCfg();
+    const elFloor = document.getElementById('cfg-floor');
+    const elThresh = document.getElementById('cfg-thresh');
+    const elFrames = document.getElementById('cfg-frames');
+    const syncSliders = () => {
+      elFloor.value = cfg.floor;
+      elThresh.value = cfg.thresh;
+      elFrames.value = cfg.frames;
+      document.getElementById('val-floor').textContent = Number(cfg.floor).toFixed(2);
+      document.getElementById('val-thresh').textContent = Number(cfg.thresh).toFixed(2);
+      document.getElementById('val-frames').textContent = String(cfg.frames);
+    };
+    const saveCfg = () => {
+      cfg.floor = parseFloat(elFloor.value);
+      cfg.thresh = parseFloat(elThresh.value);
+      cfg.frames = parseInt(elFrames.value, 10);
+      localStorage.setItem(DUCK_KEY, JSON.stringify(cfg));
+      syncSliders();
+    };
+    [elFloor, elThresh, elFrames].forEach((el) => el.addEventListener('input', saveCfg));
+    syncSliders();
+
+    let fullNodeId = '';
+    document.getElementById('stat-node').addEventListener('click', () => {
+      if (fullNodeId) navigator.clipboard?.writeText(fullNodeId).catch(() => {});
+    });
+
+    const modal = document.getElementById('modal');
+    const modalVideo = document.getElementById('modal-video');
+    document.getElementById('modal-close').addEventListener('click', () => {
+      modalVideo.pause();
+      modalVideo.removeAttribute('src');
+      modalVideo.load();
+      modal.classList.remove('open');
+    });
+
+    function openVideo(entryId) {
+      modalVideo.src = `/api/entries/${entryId}/stream?t=${Date.now()}`;
+      modal.classList.add('open');
+      modalVideo.load();
+      modalVideo.play().catch(() => {});
+    }
+
+    async function loadAll() {
+      const [info, entries, transcripts, syncLog, agentRuns] = await Promise.all([
+        fetch('/api/node/info').then((r) => r.json()),
+        fetch('/api/entries').then((r) => r.json()),
+        fetch('/api/transcripts').then((r) => r.json()).catch(() => []),
+        fetch('/api/sync/log').then((r) => r.json()).catch(() => []),
+        fetch('/api/agent/runs').then((r) => r.json()).catch(() => [])
+      ]);
+
+      document.getElementById('agent-pill').textContent = info.agent_harness_enabled
+        ? `9 tools · web + ${info.workspace_root || '~/dev'}`
+        : 'Harness offline';
+      const elRuns = document.getElementById('agent-runs');
+      elRuns.innerHTML = '';
+      if (!agentRuns.length) {
+        elRuns.innerHTML = '<div class="empty">No agent runs yet. Talk on the Camera screen or enter a task above.</div>';
+      } else {
+        for (const r of agentRuns.slice().reverse().slice(0, 12)) {
+          const item = document.createElement('div');
+          item.className = 'turn';
+          const time = document.createElement('div');
+          time.className = 'turn-time';
+          time.textContent = `${new Date(r.timestamp).toLocaleString()} · ${r.model}`;
+          const u = document.createElement('div');
+          u.className = 'turn-user';
+          u.textContent = '> ' + r.prompt;
+          const a = document.createElement('div');
+          a.className = 'turn-ai';
+          a.textContent = r.reply;
+          item.appendChild(time);
+          item.appendChild(u);
+          if (r.tools_used && r.tools_used.length) {
+            const pills = document.createElement('div');
+            pills.className = 'tool-pills';
+            for (const t of r.tools_used) {
+              const p = document.createElement('span');
+              p.className = 'tool-pill' + (t.ok ? '' : ' err');
+              p.textContent = t.tool;
+              p.title = t.output_preview || '';
+              pills.appendChild(p);
+            }
+            item.appendChild(pills);
+          }
+          item.appendChild(a);
+          elRuns.appendChild(item);
+        }
+      }
+
+      fullNodeId = info.node_id || '';
+      document.getElementById('stat-count').textContent = info.entries_count ?? entries.length;
+      document.getElementById('stat-bytes').textContent = fmtBytes(info.total_bytes || 0);
+      document.getElementById('stat-node').textContent = fullNodeId.slice(0, 12) + '…';
+      document.getElementById('stat-voice').textContent = info.voice?.openai_configured
+        ? `OpenAI ${info.voice.openai_model}`
+        : `Ollama ${info.voice?.ollama_model || ''}`;
+      document.getElementById('stat-tts').textContent = info.voice?.openai_configured
+        ? `TTS: ${info.voice.openai_tts_voice} · Local fallback`
+        : 'TTS: Kokoro-82M';
+      document.getElementById('stat-sync').textContent = syncLog.length;
+
+      const badges = document.getElementById('ai-badges');
+      badges.innerHTML = '';
+      const addBadge = (text, cls) => {
+        const b = document.createElement('span');
+        b.className = 'badge ' + (cls || '');
+        b.textContent = text;
+        badges.appendChild(b);
+      };
+      addBadge(info.neural_vad_ducking ? 'Silero VAD v5: ON' : 'Energy VAD', info.neural_vad_ducking ? 'on' : '');
+      addBadge(info.voice?.openai_configured ? 'OpenAI Voice: Active' : 'OpenAI: Off', info.voice?.openai_configured ? 'cyan' : '');
+      addBadge(`Ollama: ${info.voice?.ollama_model || 'none'}`, 'on');
+      if (info.voice?.whisper_model) addBadge('Local Whisper: Ready', 'on');
+      addBadge('Kokoro-82M: Ready', 'on');
+
+      // Entries
+      document.getElementById('entries-pill').textContent = `${entries.length} entries`;
+      const elEntries = document.getElementById('entries-list');
+      elEntries.innerHTML = '';
+      let hasPendingTx = false;
+      if (!entries.length) {
+        elEntries.innerHTML = '<div class="empty">No video field logs recorded yet.</div>';
+      } else {
+        for (const e of entries) {
+          const card = document.createElement('div');
+          card.className = 'entry-card';
+
+          const row = document.createElement('div');
+          row.className = 'entry-row';
+          const img = document.createElement('img');
+          img.className = 'entry-thumb';
+          if (e.poster_sha256) img.src = `/api/blocks/${e.poster_sha256}`;
+          img.addEventListener('click', () => openVideo(e.entry_id));
+
+          const txStatus = e.transcript_status || (e.transcript ? 'ready' : 'none');
+          if (txStatus === 'pending') hasPendingTx = true;
+          const txBadge = txStatus === 'ready'
+            ? '<span style="color:var(--emerald)">transcribed</span>'
+            : txStatus === 'pending'
+              ? '<span style="color:var(--amber)">transcribing…</span>'
+              : txStatus === 'failed'
+                ? '<span style="color:#fb7185">tx failed</span>'
+                : '<span>untranscribed</span>';
+
+          const meta = document.createElement('div');
+          meta.className = 'entry-meta';
+          meta.innerHTML = `
+            <div class="entry-id">${e.entry_id}</div>
+            <div class="entry-sub">
+              <span>${fmtDur(e.total_duration_ms)}</span>
+              <span>${fmtBytes(e.total_bytes)}</span>
+              <span>${(e.chunks || []).length} chunks</span>
+              ${txBadge}
+            </div>
+          `;
+
+          const actions = document.createElement('div');
+          actions.className = 'entry-actions';
+
+          if (txStatus !== 'pending') {
+            const txBtn = document.createElement('button');
+            txBtn.className = 'btn';
+            txBtn.textContent = txStatus === 'ready' ? 'Re-Tx' : 'Transcribe';
+            txBtn.addEventListener('click', async () => {
+              txBtn.disabled = true;
+              txBtn.textContent = '…';
+              await fetch(`/api/entries/${e.entry_id}/transcribe`, { method: 'POST' });
+              loadAll();
+            });
+            actions.appendChild(txBtn);
+
+            const proTxBtn = document.createElement('button');
+            proTxBtn.className = 'btn';
+            proTxBtn.style.borderColor = 'rgba(245, 158, 11, 0.5)';
+            proTxBtn.style.color = 'var(--amber)';
+            proTxBtn.textContent = 'Retranscribe with GPT-4o';
+            proTxBtn.addEventListener('click', async () => {
+              proTxBtn.disabled = true;
+              proTxBtn.textContent = 'GPT-4o…';
+              await fetch(`/api/entries/${e.entry_id}/transcribe?model=gpt-4o-transcribe`, { method: 'POST' });
+              loadAll();
+            });
+            actions.appendChild(proTxBtn);
+          }
+
+          const playBtn = document.createElement('button');
+          playBtn.className = 'btn primary';
+          playBtn.textContent = 'Play';
+          playBtn.addEventListener('click', () => openVideo(e.entry_id));
+
+          const dl = document.createElement('a');
+          dl.className = 'btn';
+          dl.textContent = 'Save';
+          dl.href = `/api/entries/${e.entry_id}/stream`;
+          dl.download = `${e.entry_id}.webm`;
+
+          actions.appendChild(playBtn);
+          actions.appendChild(dl);
+          row.appendChild(img);
+          row.appendChild(meta);
+          row.appendChild(actions);
+          card.appendChild(row);
+
+          if (e.transcript && e.transcript.trim()) {
+            const txDiv = document.createElement('div');
+            txDiv.className = 'entry-tx';
+            txDiv.textContent = e.transcript;
+            card.appendChild(txDiv);
+          }
+
+          elEntries.appendChild(card);
+        }
+      }
+      if (hasPendingTx) {
+        clearTimeout(window.__txPoll);
+        window.__txPoll = setTimeout(loadAll, 2500);
+      }
+
+      // Transcripts
+      document.getElementById('transcripts-pill').textContent = `${transcripts.length} turns`;
+      const elTrans = document.getElementById('transcript-list');
+      elTrans.innerHTML = '';
+      if (!transcripts.length) {
+        elTrans.innerHTML = '<div class="empty">No voice companion turns archived yet.</div>';
+      } else {
+        for (const t of transcripts.slice().reverse()) {
+          const item = document.createElement('div');
+          item.className = 'turn';
+          const time = document.createElement('div');
+          time.className = 'turn-time';
+          time.textContent = new Date(t.timestamp).toLocaleString();
+          const u = document.createElement('div');
+          u.className = 'turn-user';
+          u.textContent = 'You: ' + (t.user || '');
+          const a = document.createElement('div');
+          a.className = 'turn-ai';
+          a.textContent = 'AI: ' + (t.assistant || '');
+          item.appendChild(time);
+          item.appendChild(u);
+          item.appendChild(a);
+          elTrans.appendChild(item);
+        }
+      }
+
+      // Sync log
+      document.getElementById('log-pill').textContent = `${syncLog.length} events`;
+      const elLog = document.getElementById('log-list');
+      elLog.innerHTML = '';
+      for (const ev of syncLog.slice(-15).reverse()) {
+        const div = document.createElement('div');
+        div.className = 'log-item';
+        div.innerHTML = `<span><strong>#${ev.seq} ${ev.event_type}</strong> · ${ev.entry_id}</span><span>${(ev.event_hash || '').slice(0, 12)}</span>`;
+        elLog.appendChild(div);
+      }
+    }
+
+    document.getElementById('btn-refresh').addEventListener('click', loadAll);
+    const runDashboardAgent = async () => {
+      const inp = document.getElementById('agent-input');
+      const btn = document.getElementById('btn-agent-run');
+      const prompt = inp.value.trim();
+      if (!prompt) return;
+      btn.disabled = true;
+      btn.textContent = 'Running…';
+      try {
+        await fetch('/api/agent/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt })
+        });
+        inp.value = '';
+        await loadAll();
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Run';
+      }
+    };
+    document.getElementById('btn-agent-run').addEventListener('click', runDashboardAgent);
+    document.getElementById('agent-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') runDashboardAgent();
+    });
+    document.getElementById('btn-tx-all').addEventListener('click', async () => {
+      await fetch('/api/entries/transcribe-all', { method: 'POST' });
+      loadAll();
+    });
+    document.getElementById('btn-reset-mem').addEventListener('click', async () => {
+      await fetch('/api/voice/reset', { method: 'POST' });
+    });
+
+    // Allow dragging native floating window from topbar background
+    if (window.webkit?.messageHandlers?.windowDrag) {
+      document.querySelector('.topbar').addEventListener('mousedown', (e) => {
+        if (e.button !== 0 || e.target.closest('button, a')) return;
+        window.webkit.messageHandlers.windowDrag.postMessage({});
+      });
+    }
+
+    // Signal Relay & Dial-by-Node-ID controls
+    const elRelay = document.getElementById('call-relay-url');
+    elRelay.value = localStorage.getItem('fieldlog_signal_relay') || '';
+    document.getElementById('btn-save-relay').addEventListener('click', () => {
+      localStorage.setItem('fieldlog_signal_relay', elRelay.value.trim());
+    });
+    document.getElementById('btn-dial-peer').addEventListener('click', () => {
+      const target = document.getElementById('call-peer-id').value.trim().replace(/^fl:/, '');
+      if (!target) return;
+      const relay = elRelay.value.trim();
+      localStorage.setItem('fieldlog_signal_relay', relay);
+      const q = relay
+        ? `?call=${encodeURIComponent(target)}&relay=${encodeURIComponent(relay)}`
+        : `?call=${encodeURIComponent(target)}`;
+      window.location.href = '/' + q;
+    });
+
+    loadAll();
+  </script>
+</body>
+</html>

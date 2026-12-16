@@ -1,0 +1,14 @@
+# Rust build artifacts
+/target
+**/*.rs.bk
+
+# Personal vault, keys, recordings, and transcripts — NEVER commit
+/data
+*.key
+*.jsonl
+
+# macOS / editor clutter
+.DS_Store
+.env
+.env.*
+/dist

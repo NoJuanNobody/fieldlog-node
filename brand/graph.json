@@ -1,0 +1,55 @@
+{
+  "graph_id": "fieldlog-brand-production-v1",
+  "name": "FIELDLOG Brand & EPK Production Graph",
+  "version": "1.0.0",
+  "nodes": [
+    {
+      "id": "n01_etymology_doctrine",
+      "stage": "foundation",
+      "title": "Historical Etymology & Sovereign Field Doctrine",
+      "depends_on": [],
+      "output": "brand/01_brand_package.md",
+      "status": "ready"
+    },
+    {
+      "id": "n02_epk_palette",
+      "stage": "identity",
+      "title": "EPK Palette System (3 Directions: Maritime Obsidian, Instrument Brass, Signal Phosphor)",
+      "depends_on": ["n01_etymology_doctrine"],
+      "output": "brand/epk_palette.json",
+      "status": "ready"
+    },
+    {
+      "id": "n03_logo_10_concepts",
+      "stage": "identity",
+      "title": "10 Architectural Logo Options (SVG + Vector Prompts)",
+      "depends_on": ["n01_etymology_doctrine", "n02_epk_palette"],
+      "output": "brand/logos/catalog.json",
+      "status": "ready"
+    },
+    {
+      "id": "n04_metal_cards",
+      "stage": "physical",
+      "title": "NFC/Ed25519 Anodized Black Titanium & Brass Metal Node Cards",
+      "depends_on": ["n02_epk_palette", "n03_logo_10_concepts"],
+      "output": "brand/physical/metal_cards_spec.md",
+      "status": "pending_selection"
+    },
+    {
+      "id": "n05_billboards",
+      "stage": "campaign",
+      "title": "Bold Zero-Text / Minimalist Outdoor Billboard Campaign (6 Placements)",
+      "depends_on": ["n02_epk_palette", "n03_logo_10_concepts"],
+      "output": "brand/campaign/billboards_spec.md",
+      "status": "pending_selection"
+    },
+    {
+      "id": "n06_epk_bundle",
+      "stage": "press",
+      "title": "Electronic Press Kit (EPK) HTML + Media Bundle",
+      "depends_on": ["n02_epk_palette", "n03_logo_10_concepts", "n04_metal_cards", "n05_billboards"],
+      "output": "brand/epk/index.html",
+      "status": "pending_selection"
+    }
+  ]
+}

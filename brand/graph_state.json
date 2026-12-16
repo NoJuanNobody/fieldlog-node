@@ -1,0 +1,85 @@
+{
+  "graph_id": "fieldlog-brand-production-v1",
+  "executed_at": "2026-12-16T01:15:03.282232+00:00",
+  "valid_dag": true,
+  "node_count": 6,
+  "verified_count": 6,
+  "nodes": [
+    {
+      "step": 1,
+      "id": "n01_etymology_doctrine",
+      "stage": "foundation",
+      "title": "Historical Etymology & Sovereign Field Doctrine",
+      "depends_on": [],
+      "output": "brand/01_brand_package.md",
+      "state": "VERIFIED",
+      "sha256": "61b11ce9398265393bfca79f9debc59ef678561ddc42b1de4c16a20b7a7ca6d1"
+    },
+    {
+      "step": 2,
+      "id": "n02_epk_palette",
+      "stage": "identity",
+      "title": "EPK Palette System (3 Directions: Maritime Obsidian, Instrument Brass, Signal Phosphor)",
+      "depends_on": [
+        "n01_etymology_doctrine"
+      ],
+      "output": "brand/epk_palette.json",
+      "state": "VERIFIED",
+      "sha256": "3a2f9fa47029ebc80ed3a40c28fe830423822386494bc39609426d54a73455e4"
+    },
+    {
+      "step": 3,
+      "id": "n03_logo_10_concepts",
+      "stage": "identity",
+      "title": "10 Architectural Logo Options (SVG + Vector Prompts)",
+      "depends_on": [
+        "n01_etymology_doctrine",
+        "n02_epk_palette"
+      ],
+      "output": "brand/logos/catalog.json",
+      "state": "VERIFIED",
+      "sha256": "ca30cad4d7d7d21de2f6916d54aee10447686e5d8b43d520964166432eeafac8"
+    },
+    {
+      "step": 4,
+      "id": "n04_metal_cards",
+      "stage": "physical",
+      "title": "NFC/Ed25519 Anodized Black Titanium & Brass Metal Node Cards",
+      "depends_on": [
+        "n02_epk_palette",
+        "n03_logo_10_concepts"
+      ],
+      "output": "brand/physical/metal_cards_spec.md",
+      "state": "VERIFIED",
+      "sha256": "6ab59787716733a391f77eecc5658570f1c669581f5130787b51d4def718a40e"
+    },
+    {
+      "step": 5,
+      "id": "n05_billboards",
+      "stage": "campaign",
+      "title": "Bold Zero-Text / Minimalist Outdoor Billboard Campaign (6 Placements)",
+      "depends_on": [
+        "n02_epk_palette",
+        "n03_logo_10_concepts"
+      ],
+      "output": "brand/campaign/billboards_spec.md",
+      "state": "VERIFIED",
+      "sha256": "7cf7321a0ff37f93f9a49a007ee8f048612205a51dc0ec1b775abc38ea5fae91"
+    },
+    {
+      "step": 6,
+      "id": "n06_epk_bundle",
+      "stage": "press",
+      "title": "Electronic Press Kit (EPK) HTML + Media Bundle",
+      "depends_on": [
+        "n02_epk_palette",
+        "n03_logo_10_concepts",
+        "n04_metal_cards",
+        "n05_billboards"
+      ],
+      "output": "brand/epk/index.html",
+      "state": "VERIFIED",
+      "sha256": "62061065d9b34950b6fb697b95af7020cde65b81497a91bcc64a48683f8b8c95"
+    }
+  ]
+}

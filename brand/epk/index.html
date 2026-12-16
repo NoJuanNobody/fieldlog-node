@@ -1,0 +1,843 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FIELDLOG — Electronic Press Kit (Apollo Telemetry Edition)</title>
+  <style>
+    :root {
+      --bg: #0B0D10;
+      --surface: #13171C;
+      --titanium: #1E242B;
+      --border: rgba(244, 246, 248, 0.11);
+      --amber: #F59E0B;
+      --amber-dim: rgba(245, 158, 11, 0.14);
+      --cyan: #38BDF8;
+      --cyan-dim: rgba(56, 189, 248, 0.14);
+      --white: #F4F6F8;
+      --steel: #7C8794;
+      --mono: ui-monospace, SFMono-Regular, "IBM Plex Mono", Menlo, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Neue Haas Grotesk", "Inter", system-ui, sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      background: var(--bg);
+      color: var(--white);
+      font-family: var(--sans);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 24px;
+      background: rgba(11, 13, 16, 0.88);
+      backdrop-filter: blur(18px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand-tag {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-family: var(--mono);
+      font-size: 12px;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+    }
+
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--amber);
+      box-shadow: 0 0 12px var(--amber);
+    }
+
+    .nav {
+      display: flex;
+      gap: 8px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--titanium);
+      color: var(--white);
+      font-size: 12px;
+      font-family: var(--mono);
+      text-decoration: none;
+      cursor: pointer;
+      transition: border-color 0.2s ease, transform 0.15s ease;
+    }
+
+    .btn:hover { border-color: var(--cyan); }
+    .btn.amber { background: var(--amber-dim); border-color: rgba(245, 158, 11, 0.5); color: var(--amber); }
+
+    main {
+      max-width: 1140px;
+      margin: 0 auto;
+      padding: 36px 24px 80px;
+      display: flex;
+      flex-direction: column;
+      gap: 44px;
+    }
+
+    .hero {
+      padding: 24px 24px 28px;
+      border-radius: 20px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .kinetic-wrap {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      border-radius: 14px;
+      overflow: hidden;
+      background: #0B0D10;
+      border: 1px solid var(--border);
+    }
+
+    #kinetic-canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .kinetic-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 14px;
+      border-radius: 12px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+    }
+
+    .kinetic-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .kinetic-scrub-wrap {
+      flex: 1;
+      min-width: 180px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--steel);
+    }
+
+    .kinetic-scrub-wrap input[type="range"] {
+      flex: 1;
+      accent-color: var(--amber);
+      cursor: pointer;
+    }
+
+    .hero-foot {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .kicker {
+      font-family: var(--mono);
+      font-size: 11px;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      color: var(--cyan);
+      margin-bottom: 12px;
+    }
+
+    h1 {
+      font-size: clamp(32px, 5vw, 56px);
+      letter-spacing: -0.03em;
+      line-height: 1.04;
+      margin-bottom: 16px;
+    }
+
+    .lead {
+      max-width: 680px;
+      color: #C4CDD6;
+      font-size: 15px;
+      margin-bottom: 22px;
+    }
+
+    .node-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      border-radius: 999px;
+      background: rgba(11, 13, 16, 0.7);
+      border: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--steel);
+    }
+
+    .node-pill strong { color: var(--amber); font-weight: 500; }
+
+    section h2 {
+      font-family: var(--mono);
+      font-size: 12px;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--steel);
+      margin-bottom: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* Palette swatches */
+    .palette-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 12px;
+    }
+
+    .swatch {
+      border-radius: 14px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      cursor: pointer;
+    }
+
+    .swatch-color { height: 74px; }
+    .swatch-info {
+      padding: 10px 12px;
+      font-family: var(--mono);
+      font-size: 11px;
+    }
+
+    .swatch-name { color: var(--white); font-weight: 600; }
+    .swatch-hex { color: var(--steel); margin-top: 2px; }
+
+    /* 10-Logo SVG Contact Sheet */
+    .logo-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+      gap: 14px;
+    }
+
+    .logo-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      transition: border-color 0.2s ease, transform 0.2s ease;
+    }
+
+    .logo-card.featured {
+      border-color: rgba(245, 158, 11, 0.45);
+      background: linear-gradient(180deg, rgba(245, 158, 11, 0.06), var(--surface));
+    }
+
+    .logo-card:hover { border-color: var(--cyan); transform: translateY(-2px); }
+
+    .logo-stage {
+      height: 124px;
+      border-radius: 12px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .logo-stage svg { width: 76px; height: 76px; }
+
+    .logo-meta { display: flex; justify-content: space-between; align-items: center; }
+    .logo-id { font-family: var(--mono); font-size: 11px; color: var(--amber); }
+    .logo-title { font-weight: 600; font-size: 13px; }
+    .logo-root { font-size: 11px; color: var(--steel); line-height: 1.4; }
+
+    /* Media Renders */
+    .media-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 16px;
+    }
+
+    .media-card {
+      border-radius: 16px;
+      overflow: hidden;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+
+    .media-card img {
+      width: 100%;
+      aspect-ratio: 16 / 10;
+      object-fit: cover;
+      display: block;
+      background: #070908;
+    }
+
+    .media-cap {
+      padding: 14px 16px;
+    }
+
+    .media-cap h3 { font-size: 14px; margin-bottom: 4px; }
+    .media-cap p { font-size: 12px; color: var(--steel); }
+
+    /* Historical Doctrine + DAG Table */
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 16px;
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px;
+    }
+
+    .panel h3 {
+      font-size: 14px;
+      margin-bottom: 10px;
+      color: var(--amber);
+      font-family: var(--mono);
+    }
+
+    .panel p { font-size: 13px; color: #C4CDD6; margin-bottom: 10px; }
+
+    .dag-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--titanium);
+      font-family: var(--mono);
+      font-size: 11px;
+      margin-bottom: 6px;
+    }
+
+    .dag-ok { color: var(--cyan); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand-tag">
+      <span class="dot"></span>
+      <span>FIELDLOG // EPK · APOLLO TELEMETRY</span>
+    </div>
+    <div class="nav">
+      <a href="/dashboard" class="btn">Node Dashboard</a>
+      <a href="/" class="btn amber">Open Recorder</a>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="kinetic-wrap">
+        <canvas id="kinetic-canvas" width="1920" height="1080"></canvas>
+      </div>
+      <div class="kinetic-bar">
+        <div class="kinetic-controls">
+          <button id="k-play" class="btn amber">Pause</button>
+          <button id="k-replay" class="btn">Replay</button>
+        </div>
+        <div class="kinetic-scrub-wrap">
+          <span>24 FPS</span>
+          <input id="k-scrub" type="range" min="0" max="63" step="1" value="0" />
+          <span id="k-frame">F00/63</span>
+        </div>
+        <div class="kinetic-controls">
+          <button id="k-export-4k" class="btn">Export 4K PNG</button>
+        </div>
+      </div>
+      <div class="hero-foot">
+        <p class="lead" style="margin-bottom:0;font-size:13px;">
+          <strong>Kinetic Editorial Typography · Apollo Telemetry Edition</strong> — deterministic hash glyph locking, discrete row reflow, articulated camera-eye, and warm-to-cool spectral sweep.
+        </p>
+        <div class="node-pill">
+          <span>LIVE NODE ID:</span>
+          <strong id="epk-node-id">loading…</strong>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span>01 // EPK PALETTE — DIRECTION C: APOLLO TELEMETRY &amp; TITANIUM OXIDE</span><span>CLICK TO COPY HEX</span></h2>
+      <div class="palette-grid" id="palette-grid"></div>
+    </section>
+
+    <section>
+      <h2><span>02 // 10 ARCHITECTURAL LOGO OPTIONS (L01–L10)</span><span>CLICK ANY MARK TO DOWNLOAD SVG</span></h2>
+      <div class="logo-grid" id="logo-grid"></div>
+    </section>
+
+    <section>
+      <h2><span>03 // HARDWARE METAL CARDS &amp; OUTDOOR BILLBOARD CAMPAIGN</span><span>HIGH-RESOLUTION RENDERS</span></h2>
+      <div class="media-grid">
+        <div class="media-card">
+          <img src="/api/brand/physical/metal_card_titanium.jpg" alt="Anodized Titanium Metal Node Card" />
+          <div class="media-cap">
+            <h3>Anodized Titanium Metal Node Cards (NFC + Ed25519)</h3>
+            <p>0.8mm CNC-chamfered Grade-5 black titanium, recessed Telemetry Amber dot, laser-etched Node ID + NTAG 424 DNA tap-to-call.</p>
+          </div>
+        </div>
+        <div class="media-card">
+          <img src="/api/brand/campaign/billboard_sf101.jpg" alt="SF Highway 101 Billboard" />
+          <div class="media-cap">
+            <h3>Highway 101 (San Francisco) — "The Unwritten Board"</h3>
+            <p>Pure #0B0D10 space matte monolith. One glowing amber aperture inside a cyan reticle. Zero enterprise buzzwords.</p>
+          </div>
+        </div>
+        <div class="media-card">
+          <img src="/api/brand/campaign/billboard_urban.jpg" alt="SoHo NYC / Wynwood Miami Billboard" />
+          <div class="media-cap">
+            <h3>SoHo NYC / Wynwood Miami — "One ID. Any Signal."</h3>
+            <p>Oversized floating black titanium Node Card catching Telemetry Amber &amp; Comms Cyan edge light on raw urban architecture.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="two-col">
+      <div class="panel">
+        <h3>04 // HISTORICAL LINEAGE</h3>
+        <p><strong>Ship's Chip Log (1574):</strong> A weighted wooden wedge on a knotted rope measured vessel speed in knots; every bearing was inked into an append-only logbook.</p>
+        <p><strong>Apollo Lunar Surface Journal (1969):</strong> Unedited voice telemetry from the field — humans speaking directly to an intelligent flight-director harness across deep space.</p>
+        <p><strong>FIELDLOG (2026):</strong> SHA-256 content-addressed video chunks, Ed25519 signatures, Silero VAD v5 neural ducking, and voice-first coding over any signal.</p>
+      </div>
+      <div class="panel">
+        <h3>05 // PRODUCTION DAG GRAPH STATE</h3>
+        <div id="dag-state"></div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const SWATCHES = [
+      { name: 'Space Matte', hex: '#0B0D10' },
+      { name: 'Anodized Titanium', hex: '#1E242B' },
+      { name: 'Telemetry Amber', hex: '#F59E0B' },
+      { name: 'Comms Cyan', hex: '#38BDF8' },
+      { name: 'Lunar White', hex: '#F4F6F8' },
+      { name: 'Panel Steel', hex: '#7C8794' }
+    ];
+
+    const pGrid = document.getElementById('palette-grid');
+    for (const s of SWATCHES) {
+      const el = document.createElement('div');
+      el.className = 'swatch';
+      el.innerHTML = `<div class="swatch-color" style="background:${s.hex}"></div><div class="swatch-info"><div class="swatch-name">${s.name}</div><div class="swatch-hex">${s.hex}</div></div>`;
+      el.addEventListener('click', () => navigator.clipboard?.writeText(s.hex).catch(() => {}));
+      pGrid.appendChild(el);
+    }
+
+    const LOGOS = [
+      {
+        id: 'L01', featured: true, name: 'The Chip Log Wedge',
+        root: '16th-c. maritime chip-log wedge + 3 knot ticks + Telemetry Amber apex',
+        svg: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><path d="M50 14 L84 78 A44 44 0 0 1 16 78 Z" fill="none" stroke="#F4F6F8" stroke-width="4" stroke-linejoin="round"/><line x1="50" y1="30" x2="50" y2="74" stroke="#38BDF8" stroke-width="2.5" stroke-dasharray="4 6"/><circle cx="50" cy="24" r="6" fill="#F59E0B"/></svg>`
+      },
+      {
+        id: 'L02', featured: false, name: 'The Knot & Bearing',
+        root: 'Compass bearing crosshair + off-center glowing record point',
+        svg: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><circle cx="50" cy="50" r="34" fill="none" stroke="#38BDF8" stroke-width="3"/><line x1="50" y1="8" x2="50" y2="26" stroke="#F4F6F8" stroke-width="3"/><line x1="50" y1="74" x2="50" y2="92" stroke="#F4F6F8" stroke-width="3"/><line x1="8" y1="50" x2="26" y2="50" stroke="#F4F6F8" stroke-width="3"/><line x1="74" y1="50" x2="92" y2="50" stroke="#F4F6F8" stroke-width="3"/><circle cx="58" cy="42" r="9" fill="#F59E0B"/></svg>`
+      },
+      {
+        id: 'L03', featured: true, name: 'Merkle Filmstrip',
+        root: '3 stacked Rolodex file-log bars linked by a SHA-256 hash spine',
+        svg: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><line x1="22" y1="16" x2="22" y2="84" stroke="#38BDF8" stroke-width="3.5" stroke-linecap="round"/><rect x="30" y="18" width="52" height="16" rx="5" fill="#1E242B" stroke="#F4F6F8" stroke-width="3"/><rect x="30" y="42" width="52" height="16" rx="5" fill="#1E242B" stroke="#F4F6F8" stroke-width="3"/><rect x="30" y="66" width="52" height="16" rx="5" fill="#1E242B" stroke="#F59E0B" stroke-width="3"/><circle cx="22" cy="26" r="4" fill="#F4F6F8"/><circle cx="22" cy="50" r="4" fill="#F4F6F8"/><circle cx="22" cy="74" r="4.5" fill="#F59E0B"/></svg>`
+      },
+      {
+        id: 'L04', featured: false, name: 'Sovereign Monolith FL',
+        root: 'Braun / Dieter Rams architectural FL ligature framing record aperture',
+        svg: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><path d="M20 82 V20 H66 M20 48 H52 M56 20 V82 H82" fill="none" stroke="#F4F6F8" stroke-width="7" stroke-linecap="square"/><circle cx="72" cy="34" r="8" fill="#F59E0B"/></svg>`
+      },
+      {
+        id: 'L05', featured: false, name: 'The Voice Horizon',
+        root: 'Shortwave field oscilloscope horizon rippling into 3-peak neural voice',
+        svg: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><path d="M10 52 H28 L38 28 L50 76 L62 34 L72 52 H90" fill="none" stroke="#38BDF8" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="50" cy="52" r="5" fill="#F59E0B"/></svg>`
+      },
+      {
+        id: 'L06', featured: true, name: "Surveyor's Benchmark",
+        root: 'USGS brass/titanium mountain survey disc with radial ticks',
+        svg: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><circle cx="50" cy="50" r="38" fill="none" stroke="#F4F6F8" stroke-width="3.5"/><circle cx="50" cy="50" r="28" fill="none" stroke="#7C8794" stroke-width="2" stroke-dasharray="3 7"/><polygon points="50,30 68,64 32,64" fill="none" stroke="#38BDF8" stroke-width="3.5" stroke-linejoin="round"/><circle cx="50" cy="53" r="4.5" fill="#F59E0B"/></svg>`
+      },
+      {
+        id: 'L07', featured: false, name: 'The Blind Signal Ring',
+        root: 'Decentralized P2P Ed25519 handshake arcs orbiting a solid core',
+        svg: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><path d="M22 34 A32 32 0 0 1 78 34" fill="none" stroke="#38BDF8" stroke-width="4.5" stroke-linecap="round"/><path d="M78 66 A32 32 0 0 1 22 66" fill="none" stroke="#F4F6F8" stroke-width="4.5" stroke-linecap="round"/><circle cx="50" cy="50" r="11" fill="#F59E0B"/></svg>`
+      },
+      {
+        id: 'L08', featured: false, name: 'Aperture Ledger',
+        root: '6-blade cinema lens enclosing an open field-notebook spine',
+        svg: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><polygon points="50,12 83,31 83,69 50,88 17,69 17,31" fill="none" stroke="#F4F6F8" stroke-width="3.5"/><line x1="50" y1="24" x2="50" y2="76" stroke="#38BDF8" stroke-width="3"/><circle cx="50" cy="50" r="7" fill="#F59E0B"/></svg>`
+      },
+      {
+        id: 'L09', featured: false, name: 'Zero-Text Dot Matrix',
+        root: 'Teletype maritime weather tape — 3x3 LED grid forming abstract F',
+        svg: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><circle cx="26" cy="26" r="7" fill="#F4F6F8"/><circle cx="50" cy="26" r="7" fill="#F4F6F8"/><circle cx="74" cy="26" r="7" fill="#38BDF8"/><circle cx="26" cy="50" r="7" fill="#F4F6F8"/><circle cx="50" cy="50" r="7" fill="#F4F6F8"/><circle cx="74" cy="50" r="7" fill="#F59E0B"/><circle cx="26" cy="74" r="7" fill="#F4F6F8"/><circle cx="50" cy="74" r="4" fill="#1E242B"/><circle cx="74" cy="74" r="4" fill="#1E242B"/></svg>`
+      },
+      {
+        id: 'L10', featured: true, name: 'The Sovereign Seal',
+        root: "Captain's octagonal wax seal + Ed25519 key ring for metal cards",
+        svg: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><polygon points="34,14 66,14 86,34 86,66 66,86 34,86 14,66 14,34" fill="none" stroke="#F4F6F8" stroke-width="3.5"/><circle cx="50" cy="50" r="18" fill="none" stroke="#38BDF8" stroke-width="3.5" stroke-dasharray="28 10"/><circle cx="50" cy="50" r="6" fill="#F59E0B"/></svg>`
+      }
+    ];
+
+    const lGrid = document.getElementById('logo-grid');
+    for (const l of LOGOS) {
+      const card = document.createElement('div');
+      card.className = 'logo-card' + (l.featured ? ' featured' : '');
+      card.innerHTML = `
+        <div class="logo-stage">${l.svg}</div>
+        <div class="logo-meta"><span class="logo-id">${l.id}${l.featured ? ' ★' : ''}</span><button class="btn" style="padding:3px 8px;font-size:10px;">SVG</button></div>
+        <div class="logo-title">${l.name}</div>
+        <div class="logo-root">${l.root}</div>
+      `;
+      card.querySelector('button').addEventListener('click', () => {
+        const blob = new Blob([l.svg], { type: 'image/svg+xml' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `fieldlog_${l.id.toLowerCase()}.svg`;
+        a.click();
+      });
+      lGrid.appendChild(card);
+    }
+
+    let liveNodeHex = '13bc975a2586b78327902524a5bf7ebe682da349ae83d3a84a95a18297e0d7db';
+    fetch('/api/node/info').then((r) => r.json()).then((info) => {
+      if (info.node_id) liveNodeHex = info.node_id;
+      document.getElementById('epk-node-id').textContent = 'fl:' + liveNodeHex;
+    }).catch(() => {
+      document.getElementById('epk-node-id').textContent = 'fl:' + liveNodeHex;
+    });
+
+    // === KINETIC EDITORIAL TYPOGRAPHY ENGINE (APOLLO TELEMETRY EDITION) ===
+    // Implements technique-library mechanisms:
+    //  - Seeded integer-hash glyph locking in pre-measured stable glyph slots
+    //  - Sparse discrete row relocations + continuous horizontal settling
+    //  - Warm-to-cool Apollo spectral sweep (#F59E0B -> #F4F6F8 -> #38BDF8)
+    //  - Articulated power-lens camera-eye, attack-integrated arrow, scan reticle & final retreat
+    //  - Independent 4K (3840x2160) raster export without mutating live playback state
+    (function initKineticEngine() {
+      const canvas = document.getElementById('kinetic-canvas');
+      const ctx = canvas.getContext('2d');
+      const btnPlay = document.getElementById('k-play');
+      const btnReplay = document.getElementById('k-replay');
+      const btnExport = document.getElementById('k-export-4k');
+      const scrub = document.getElementById('k-scrub');
+      const frameLbl = document.getElementById('k-frame');
+
+      const TOTAL_FRAMES = 63;
+      const FPS = 24;
+      const GLYPH_POOL = '0123456789ABCDEF/+*#';
+
+      // Deterministic integer hash (Murmur-style avalanching)
+      function hashInt(n) {
+        let x = (n | 0) ^ 0x9e3779b9;
+        x = Math.imul(x ^ (x >>> 16), 0x85ebca6b);
+        x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35);
+        return (x ^ (x >>> 16)) >>> 0;
+      }
+
+      // Discrete row choreography & lock timing for FIELDLOG words
+      const WORDS = [
+        {
+          text: 'FIELDLOG',
+          startF: 0, lockEndF: 28, size: 158, weight: '700',
+          keyframes: [
+            { f: 0, x: 0.10, y: 0.34 },
+            { f: 16, x: 0.08, y: 0.28 },
+            { f: 34, x: 0.075, y: 0.31 }
+          ]
+        },
+        {
+          text: 'NO TEXT.',
+          startF: 8, lockEndF: 36, size: 112, weight: '600',
+          keyframes: [
+            { f: 8, x: 0.44, y: 0.56 },
+            { f: 24, x: 0.075, y: 0.56 },
+            { f: 42, x: 0.075, y: 0.55 }
+          ]
+        },
+        {
+          text: 'JUST SIGNAL.',
+          startF: 18, lockEndF: 48, size: 112, weight: '600',
+          keyframes: [
+            { f: 18, x: 0.14, y: 0.78 },
+            { f: 34, x: 0.37, y: 0.55 },
+            { f: 46, x: 0.075, y: 0.75 }
+          ]
+        },
+        {
+          text: 'ONE ID / ANY SIGNAL',
+          startF: 30, lockEndF: 56, size: 42, weight: '500', mono: true,
+          keyframes: [
+            { f: 30, x: 0.52, y: 0.78 },
+            { f: 48, x: 0.52, y: 0.75 }
+          ]
+        }
+      ];
+
+      function renderFrame(targetCtx, W, H, frameIdx) {
+        const t = Math.max(0, Math.min(1, frameIdx / TOTAL_FRAMES));
+        const scale = W / 1920;
+
+        // Slight final camera retreat (frames 46..63)
+        const retreat = frameIdx > 46 ? 1.0 - 0.035 * ((frameIdx - 46) / (TOTAL_FRAMES - 46)) : 1.0;
+
+        targetCtx.save();
+        targetCtx.fillStyle = '#0B0D10';
+        targetCtx.fillRect(0, 0, W, H);
+
+        // Subtle aerospace telemetry grid
+        targetCtx.strokeStyle = 'rgba(244, 246, 248, 0.045)';
+        targetCtx.lineWidth = 1 * scale;
+        const step = 120 * scale;
+        for (let gx = step; gx < W; gx += step) {
+          targetCtx.beginPath(); targetCtx.moveTo(gx, 0); targetCtx.lineTo(gx, H); targetCtx.stroke();
+        }
+        for (let gy = step; gy < H; gy += step) {
+          targetCtx.beginPath(); targetCtx.moveTo(0, gy); targetCtx.lineTo(W, gy); targetCtx.stroke();
+        }
+
+        // Apply slight final retreat around canvas center
+        targetCtx.translate(W * 0.5, H * 0.5);
+        targetCtx.scale(retreat, retreat);
+        targetCtx.translate(-W * 0.5, -H * 0.5);
+
+        // Top-left & bottom-left Apollo microtext coordinates
+        targetCtx.font = `500 ${Math.round(18 * scale)}px ui-monospace, "IBM Plex Mono", Menlo, monospace`;
+        targetCtx.fillStyle = '#7C8794';
+        targetCtx.fillText(`FIELDLOG // APOLLO TELEMETRY  F${String(frameIdx).padStart(2, '0')}/${TOTAL_FRAMES}`, 144 * scale, 108 * scale);
+        targetCtx.fillText(`NODE fl:${liveNodeHex.slice(0, 24)}...  ED25519 · SHA-256 · ZERO-TEXT`, 144 * scale, 996 * scale);
+
+        // Top-right glowing Comms Cyan scan reticle
+        const rx = 1740 * scale, ry = 132 * scale, rr = 34 * scale;
+        const rot = frameIdx * 0.09;
+        targetCtx.save();
+        targetCtx.translate(rx, ry);
+        targetCtx.rotate(rot);
+        targetCtx.strokeStyle = '#38BDF8';
+        targetCtx.lineWidth = 3 * scale;
+        targetCtx.beginPath(); targetCtx.arc(0, 0, rr, 0, Math.PI * 0.65); targetCtx.stroke();
+        targetCtx.beginPath(); targetCtx.arc(0, 0, rr, Math.PI, Math.PI * 1.65); targetCtx.stroke();
+        targetCtx.fillStyle = '#F59E0B';
+        targetCtx.beginPath(); targetCtx.arc(0, 0, 7 * scale, 0, Math.PI * 2); targetCtx.fill();
+        targetCtx.restore();
+
+        // Articulated Geometric Camera-Eye (right middle, power-lens clipped ellipse + damped fixation)
+        const ex = 1520 * scale, ey = 370 * scale, ew = 150 * scale, eh = 72 * scale;
+        const blink = (frameIdx >= 20 && frameIdx <= 23) ? 0.16 : 1.0;
+        const lookTargets = [[0, 0], [-28, -8], [26, 6], [0, 0]];
+        const seg = Math.min(3, Math.floor(t * 4));
+        const lx = lookTargets[seg][0] * scale;
+        const ly = lookTargets[seg][1] * scale;
+
+        targetCtx.save();
+        targetCtx.translate(ex, ey);
+        targetCtx.strokeStyle = '#F4F6F8';
+        targetCtx.lineWidth = 4 * scale;
+        targetCtx.beginPath();
+        targetCtx.moveTo(-ew, 0);
+        targetCtx.quadraticCurveTo(0, -eh * 1.65 * blink, ew, 0);
+        targetCtx.quadraticCurveTo(0, eh * 1.65 * blink, -ew, 0);
+        targetCtx.closePath();
+        targetCtx.stroke();
+        targetCtx.clip();
+
+        // Iris + Telemetry Amber core
+        targetCtx.strokeStyle = '#38BDF8';
+        targetCtx.lineWidth = 4 * scale;
+        targetCtx.beginPath();
+        targetCtx.arc(lx, ly, 44 * scale, 0, Math.PI * 2);
+        targetCtx.stroke();
+        targetCtx.fillStyle = '#F59E0B';
+        targetCtx.beginPath();
+        targetCtx.arc(lx, ly, 16 * scale, 0, Math.PI * 2);
+        targetCtx.fill();
+        targetCtx.restore();
+
+        // Attack-integrated exponential directional arrow (bottom-right)
+        const arrowProg = Math.max(0, Math.min(1, (frameIdx - 22) / 28));
+        const arrowEase = 1 - Math.exp(-5.2 * arrowProg);
+        const ax0 = 1360 * scale, ay0 = 560 * scale, alen = 360 * scale * arrowEase;
+        if (alen > 8 * scale) {
+          targetCtx.strokeStyle = '#38BDF8';
+          targetCtx.lineWidth = 4.5 * scale;
+          targetCtx.beginPath();
+          targetCtx.moveTo(ax0, ay0);
+          targetCtx.lineTo(ax0 + alen, ay0);
+          targetCtx.stroke();
+          targetCtx.beginPath();
+          targetCtx.moveTo(ax0 + alen - 26 * scale, ay0 - 20 * scale);
+          targetCtx.lineTo(ax0 + alen, ay0);
+          targetCtx.lineTo(ax0 + alen - 26 * scale, ay0 + 20 * scale);
+          targetCtx.stroke();
+        }
+
+        // Render each kinetic editorial word with discrete row relocations, stable glyph slots, and spectral sweep
+        for (let wi = 0; wi < WORDS.length; wi++) {
+          const w = WORDS[wi];
+          if (frameIdx < w.startF) continue;
+
+          // Discrete layout keyframe selection + subtle horizontal settling
+          let activeKf = w.keyframes[0];
+          let settle = 0;
+          for (let ki = 0; ki < w.keyframes.length; ki++) {
+            if (frameIdx >= w.keyframes[ki].f) {
+              activeKf = w.keyframes[ki];
+              const age = frameIdx - activeKf.f;
+              settle = 1 - Math.exp(-0.45 * age);
+            }
+          }
+
+          const px = (activeKf.x * W) + ((1 - settle) * 38 * scale);
+          const py = activeKf.y * H;
+          const fontPx = Math.round(w.size * scale);
+          const family = w.mono
+            ? 'ui-monospace, "IBM Plex Mono", Menlo, monospace'
+            : '-apple-system, BlinkMacSystemFont, "Neue Haas Grotesk", "Inter", sans-serif';
+          targetCtx.font = `${w.weight} ${fontPx}px ${family}`;
+
+          // Pre-measure stable glyph slots from final target text (prevents prefix-width drift!)
+          const chars = Array.from(w.text);
+          const lockRatio = Math.max(0, Math.min(1, (frameIdx - w.startF) / Math.max(1, w.lockEndF - w.startF)));
+          const lockedCount = Math.floor(lockRatio * chars.length);
+
+          // Word-local warm-to-cool Apollo spectral sweep (#F59E0B -> #F4F6F8 -> #38BDF8)
+          const totalW = targetCtx.measureText(w.text).width;
+          const sweepCenter = px + totalW * ((t * 1.45 - 0.15) % 1.2);
+          const grad = targetCtx.createLinearGradient(sweepCenter - 260 * scale, py, sweepCenter + 260 * scale, py);
+          grad.addColorStop(0.0, '#F59E0B');
+          grad.addColorStop(0.48, '#F4F6F8');
+          grad.addColorStop(1.0, '#38BDF8');
+
+          let cursorX = px;
+          for (let ci = 0; ci < chars.length; ci++) {
+            const targetCh = chars[ci];
+            const slotW = targetCtx.measureText(targetCh).width;
+            if (targetCh !== ' ') {
+              const isLocked = ci < lockedCount || frameIdx >= w.lockEndF;
+              const drawCh = isLocked
+                ? targetCh
+                : GLYPH_POOL[hashInt((wi + 1) * 997 + ci * 131 + Math.floor(frameIdx / 2) * 37) % GLYPH_POOL.length];
+              targetCtx.fillStyle = isLocked ? grad : 'rgba(245, 158, 11, 0.72)';
+              targetCtx.fillText(drawCh, cursorX, py);
+            }
+            cursorX += slotW;
+          }
+        }
+
+        targetCtx.restore();
+      }
+
+      let curFrame = 0;
+      let playing = true;
+      let lastTick = 0;
+
+      function syncFrameUI() {
+        scrub.value = String(curFrame);
+        frameLbl.textContent = `F${String(curFrame).padStart(2, '0')}/${TOTAL_FRAMES}`;
+      }
+
+      function loop(ts) {
+        if (playing) {
+          if (!lastTick) lastTick = ts;
+          if (ts - lastTick >= 1000 / FPS) {
+            lastTick = ts;
+            renderFrame(ctx, canvas.width, canvas.height, curFrame);
+            syncFrameUI();
+            if (curFrame < TOTAL_FRAMES) {
+              curFrame += 1;
+            } else {
+              // Hold final lockup for ~1.8s then loop cleanly
+              setTimeout(() => {
+                if (playing && curFrame >= TOTAL_FRAMES) curFrame = 0;
+              }, 1800);
+            }
+          }
+        }
+        requestAnimationFrame(loop);
+      }
+
+      btnPlay.addEventListener('click', () => {
+        playing = !playing;
+        btnPlay.textContent = playing ? 'Pause' : 'Play';
+      });
+
+      btnReplay.addEventListener('click', () => {
+        curFrame = 0;
+        playing = true;
+        btnPlay.textContent = 'Pause';
+        renderFrame(ctx, canvas.width, canvas.height, 0);
+        syncFrameUI();
+      });
+
+      scrub.addEventListener('input', () => {
+        playing = false;
+        btnPlay.textContent = 'Play';
+        curFrame = parseInt(scrub.value, 10);
+        renderFrame(ctx, canvas.width, canvas.height, curFrame);
+        syncFrameUI();
+      });
+
+      // Independent 4K (3840x2160) raster export (does not mutate live playback state)
+      btnExport.addEventListener('click', () => {
+        const off = document.createElement('canvas');
+        off.width = 3840;
+        off.height = 2160;
+        renderFrame(off.getContext('2d'), 3840, 2160, curFrame);
+        off.toBlob((blob) => {
+          if (!blob) return;
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = `fieldlog_kinetic_4k_F${String(curFrame).padStart(2, '0')}.png`;
+          a.click();
+        }, 'image/png');
+      });
+
+      renderFrame(ctx, canvas.width, canvas.height, 0);
+      syncFrameUI();
+      requestAnimationFrame(loop);
+    })();
+
+    fetch('/api/brand/graph_state.json').then((r) => r.json()).then((g) => {
+      const el = document.getElementById('dag-state');
+      for (const n of g.nodes || []) {
+        const row = document.createElement('div');
+        row.className = 'dag-row';
+        row.innerHTML = `<span>${n.id}</span><span class="dag-ok">${n.state} · ${(n.sha256 || '—').slice(0, 10)}</span>`;
+        el.appendChild(row);
+      }
+    }).catch(() => {});
+  </script>
+</body>
+</html>
