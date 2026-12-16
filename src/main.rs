@@ -131,7 +131,11 @@ async fn main() -> anyhow::Result<()> {
 
     let data_dir = PathBuf::from(env::var("FIELDLOG_DATA_DIR").unwrap_or_else(|_| "./data".into()));
     let bind_addr: SocketAddr = env::var("FIELDLOG_BIND")
-        .unwrap_or_else(|_| "0.0.0.0:8787".into())
+        .unwrap_or_else(|_| {
+            env::var("PORT")
+                .map(|p| format!("0.0.0.0:{}", p.trim()))
+                .unwrap_or_else(|_| "0.0.0.0:8787".into())
+        })
         .parse()?;
 
     let identity = NodeIdentity::load_or_create(&data_dir.join("identity.key"))?;
