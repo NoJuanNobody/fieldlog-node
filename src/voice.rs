@@ -1322,25 +1322,26 @@ impl VoiceEngine {
             .ok_or_else(|| anyhow!("OPENAI_API_KEY not configured on server"))?;
 
         let body = serde_json::json!({
-            "model": "gpt-4o-realtime-preview",
-            "voice": self.openai_tts_voice,
-            "instructions": SYSTEM_PROMPT,
-            "turn_detection": {
-                "type": "server_vad",
-                "threshold": 0.5,
-                "prefix_padding_ms": 250,
-                "silence_duration_ms": 450
+            "session": {
+                "type": "realtime",
+                "model": "gpt-realtime",
+                "instructions": SYSTEM_PROMPT,
+                "audio": {
+                    "output": {
+                        "voice": self.openai_tts_voice
+                    }
+                }
             }
         });
 
         let resp = self
             .http
-            .post("https://api.openai.com/v1/realtime/sessions")
+            .post("https://api.openai.com/v1/realtime/client_secrets")
             .bearer_auth(key)
             .json(&body)
             .send()
             .await
-            .context("failed connecting to OpenAI Realtime Sessions API")?;
+            .context("failed connecting to OpenAI Realtime client_secrets API")?;
 
         if !resp.status().is_success() {
             let status = resp.status();

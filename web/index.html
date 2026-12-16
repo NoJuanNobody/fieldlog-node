@@ -1309,7 +1309,7 @@
       const r = await fetch('/api/voice/realtime-session', { method: 'POST' });
       if (!r.ok) throw new Error('Realtime session unavailable (set OPENAI_API_KEY)');
       const data = await r.json();
-      const ephemeralKey = data?.client_secret?.value;
+      const ephemeralKey = data?.value || data?.client_secret?.value;
       if (!ephemeralKey) throw new Error('Missing ephemeral realtime token');
 
       const pc = new RTCPeerConnection();
@@ -1323,7 +1323,7 @@
 
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
-      const sdpRes = await fetch('https://api.openai.com/v1/realtime?model=gpt-4o-realtime-preview', {
+      const sdpRes = await fetch('https://api.openai.com/v1/realtime/calls', {
         method: 'POST',
         body: offer.sdp,
         headers: {
