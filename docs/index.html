@@ -1,0 +1,1639 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FieldLog — Local-First Voice &amp; Video Field Journal Node</title>
+  <meta name="description" content="A lightweight, open-source Rust IoT and macOS floating node for zero-text, video-and-voice AI field journaling. Ed25519 signed, SHA-256 content-addressed, 100% local-first.">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23d0ff79'%3E%3Ccircle cx='12' cy='12' r='9.5' fill='none' stroke='%23d0ff79' stroke-width='1.8'/%3E%3Ccircle cx='12' cy='12' r='3.6'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@1&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <style>
+    /* First rule forces black immediately so there is never a white flash */
+    html, body { background: #000000 !important; color: #f4f4f0; }
+
+    :root {
+      --bg: #000000;
+      --surface: #0b0c0b;
+      --panel: #111311;
+      --text: #f4f4f0;
+      --muted: #989b94;
+      --stat: #d8dcd3;
+      --accent: #d0ff79;
+      --accent-soft: rgba(208, 255, 121, 0.14);
+      --border: rgba(255, 255, 255, 0.14);
+      --border-soft: rgba(255, 255, 255, 0.08);
+      --sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --serif: "Instrument Serif", "Times New Roman", Times, serif;
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+      --header-y: 22px;
+      --header-x: 40px;
+      --nav-h: 38px;
+      --btn-h: 40px;
+      --hero-btn-h: 44px;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      text-rendering: optimizeLegibility;
+      overflow-x: hidden;
+      position: relative;
+      line-height: 1.5;
+    }
+    a { color: inherit; text-decoration: none; }
+    button { font-family: inherit; color: inherit; cursor: pointer; }
+    button:focus-visible, a:focus-visible, input:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    /* Subtle film grain overlay (Agent Wave layer 4) */
+    .grain {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      pointer-events: none;
+      opacity: 0.05;
+      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    }
+
+    /* ================= HERO VIEWPORT (Agent Wave architecture) ================= */
+    .hero-shell {
+      position: relative;
+      min-height: 100vh;
+      min-height: 100dvh;
+      width: 100%;
+      max-width: 100vw;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto 1fr auto;
+      overflow: hidden;
+      border-bottom: 1px solid var(--border-soft);
+    }
+
+    .hero-media {
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      overflow: hidden;
+      background: #000000;
+    }
+    .hero-media video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: center 42%;
+      opacity: 0.72;
+      filter: contrast(1.08) saturate(0.95);
+    }
+    .hero-media::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background:
+        radial-gradient(58% 48% at 50% 56%, rgba(0, 0, 0, 0.56) 0%, rgba(0, 0, 0, 0) 72%),
+        radial-gradient(55% 42% at 50% 34%, rgba(208, 255, 121, 0.08) 0%, rgba(0, 0, 0, 0) 68%),
+        linear-gradient(180deg, rgba(0, 0, 0, 0.65) 0%, rgba(0, 0, 0, 0.22) 34%, rgba(0, 0, 0, 0.86) 74%, #000000 100%);
+    }
+
+    /* Header — 3-column grid */
+    .header {
+      position: relative;
+      z-index: 50;
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      padding: var(--header-y) var(--header-x) 10px;
+    }
+
+    .logo {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      justify-self: start;
+      font-size: 15.5px;
+      font-weight: 600;
+      letter-spacing: -0.03em;
+      color: #fff;
+    }
+    .logo-suffix { font-weight: 400; color: var(--accent); font-family: var(--mono); font-size: 12px; margin-left: -4px; }
+
+    .nav {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      justify-self: center;
+    }
+
+    /* Liquid-metal nav pills (Agent Wave) */
+    .nav-pill {
+      display: inline-flex;
+      align-items: center;
+      height: var(--nav-h);
+      padding: 0 16px;
+      border-radius: 7px;
+      position: relative;
+      overflow: hidden;
+      border: 1px solid rgba(198, 198, 198, 0.36);
+      background: linear-gradient(105deg, rgba(8, 8, 8, 0.85) 0%, rgba(36, 38, 36, 0.78) 50%, rgba(62, 66, 60, 0.72) 100%);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      color: #f3f3f0;
+      font-size: 13.5px;
+      font-weight: 400;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+      transition: background 0.3s ease, border-color 0.3s ease, box-shadow 0.3s ease;
+    }
+    .nav-pill::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(115deg, transparent 30%, rgba(208, 255, 121, 0.22) 50%, transparent 70%);
+      transform: translateX(-125%);
+      transition: transform 0.6s ease;
+    }
+    .nav-pill:hover {
+      border-color: rgba(208, 255, 121, 0.7);
+      box-shadow: 0 0 18px rgba(208, 255, 121, 0.16);
+    }
+    .nav-pill:hover::before { transform: translateX(125%); }
+
+    /* Buttons (liquid-glass language) */
+    .btn {
+      position: relative;
+      isolation: isolate;
+      overflow: hidden;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      height: var(--btn-h);
+      padding: 0 18px;
+      border-radius: 7px;
+      font-size: 13.5px;
+      font-weight: 500;
+      letter-spacing: -0.02em;
+      line-height: 1;
+      white-space: nowrap;
+      transition: background 0.3s ease, border-color 0.3s ease, box-shadow 0.3s ease, transform 0.2s ease;
+    }
+    .btn::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(115deg, transparent 20%, rgba(255, 255, 255, 0.45) 48%, transparent 76%);
+      transform: translateX(-130%);
+      transition: transform 0.65s ease;
+      z-index: -1;
+    }
+    .btn:hover::after { transform: translateX(130%); }
+    .btn:active { transform: translateY(1px); }
+
+    .btn-solid {
+      background: linear-gradient(180deg, #e7ffb8 0%, #d0ff79 52%, #b5ea56 100%);
+      color: #080a06;
+      border: 1px solid #e7ffb8;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    }
+    .btn-solid:hover {
+      box-shadow: inset 0 1px 0 #fff, 0 0 26px rgba(208, 255, 121, 0.42), 0 8px 18px rgba(0, 0, 0, 0.45);
+    }
+    .btn-ghost {
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.12), rgba(0, 0, 0, 0.52) 48%, rgba(208, 255, 121, 0.08));
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.34);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+    }
+    .btn-ghost:hover {
+      border-color: rgba(208, 255, 121, 0.72);
+      box-shadow: 0 0 22px rgba(208, 255, 121, 0.2);
+    }
+    .header-cta { justify-self: end; }
+
+    /* Mobile burger */
+    .burger {
+      display: none;
+      width: 42px;
+      height: 42px;
+      place-items: center;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: rgba(8, 8, 8, 0.7);
+      z-index: 80;
+    }
+    .burger-bars { display: grid; gap: 5px; }
+    .burger-bars span {
+      display: block;
+      width: 16px;
+      height: 1.5px;
+      background: #fff;
+      border-radius: 1px;
+      transition: transform 0.25s ease, opacity 0.2s ease;
+    }
+    body.menu-open .burger-bars span:nth-child(1) { transform: translateY(6.5px) rotate(45deg); }
+    body.menu-open .burger-bars span:nth-child(2) { opacity: 0; }
+    body.menu-open .burger-bars span:nth-child(3) { transform: translateY(-6.5px) rotate(-45deg); }
+
+    .menu-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 40;
+      background: rgba(6, 7, 6, 0.72);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      opacity: 0;
+      visibility: hidden;
+      transition: opacity 0.25s ease, visibility 0.25s ease;
+    }
+    body.menu-open .menu-backdrop { opacity: 1; visibility: visible; }
+
+    /* Hero bottom-centered composition */
+    .hero {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      padding: 24px 20px 44px;
+      min-width: 0;
+    }
+    .hero-copy {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      max-width: 880px;
+      width: 100%;
+      min-width: 0;
+    }
+
+    /* Kinetic Editorial Badge + Articulated Eye */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 18px;
+      padding: 7px 14px;
+      border-radius: 999px;
+      border: 1px solid rgba(208, 255, 121, 0.34);
+      background: linear-gradient(90deg, rgba(16, 20, 14, 0.92) 0%, rgba(10, 11, 10, 0.92) 100%);
+      font-family: var(--mono);
+      font-size: 11px;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: #e9f5d5;
+      max-width: 100%;
+    }
+    .eye-svg { width: 22px; height: 14px; flex-shrink: 0; }
+
+    .hero h1 {
+      font-size: clamp(32px, 6vw, 74px);
+      font-weight: 500;
+      letter-spacing: -0.045em;
+      line-height: 1.07;
+      color: #ffffff;
+      max-width: 100%;
+    }
+    .headline-line { display: block; overflow: hidden; padding: 0.04em 0.06em 0.1em; }
+    .hero h1 em {
+      font-family: var(--serif);
+      font-style: italic;
+      font-weight: 400;
+      font-size: 1.1em;
+      letter-spacing: -0.02em;
+      color: var(--accent);
+      padding-right: 0.04em;
+    }
+
+    .lede {
+      max-width: 540px;
+      margin-top: 16px;
+      color: #d0d4ca;
+      font-size: clamp(14.5px, 1.3vw, 17px);
+      line-height: 1.55;
+      letter-spacing: -0.012em;
+      text-shadow: 0 2px 14px rgba(0, 0, 0, 0.85);
+    }
+
+    /* Interactive one-line install bar */
+    .install-pill {
+      margin-top: 22px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      width: min(640px, 100%);
+      max-width: 100%;
+      padding: 6px 8px 6px 14px;
+      border-radius: 9px;
+      border: 1px solid rgba(208, 255, 121, 0.32);
+      background: rgba(8, 10, 8, 0.9);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      min-width: 0;
+    }
+    .install-pill code {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: #e4ecda;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+      flex: 1;
+    }
+    .copy-btn {
+      height: 30px;
+      padding: 0 12px;
+      border-radius: 6px;
+      border: 1px solid rgba(208, 255, 121, 0.45);
+      background: rgba(208, 255, 121, 0.12);
+      color: var(--accent);
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      transition: background 0.2s ease, color 0.2s ease;
+    }
+    .copy-btn:hover { background: var(--accent); color: #080a06; }
+
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px;
+      margin-top: 18px;
+    }
+    .hero-actions .btn { height: var(--hero-btn-h); padding: 0 22px; }
+
+    /* Stats footer (Agent Wave) */
+    .stats {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+      padding: 0 64px 32px;
+      color: var(--stat);
+    }
+    .stat {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 13.5px;
+      letter-spacing: -0.012em;
+      white-space: nowrap;
+    }
+    .stat-badge {
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+      display: grid;
+      place-items: center;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+
+    /* Entrance animations (resting opacity 1 so never blank) */
+    .appear {
+      animation-duration: 0.65s;
+      animation-fill-mode: both;
+      animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+      animation-delay: var(--d, 0.04s);
+    }
+    .appear.is-in { animation: none; opacity: 1; transform: none; }
+    .appear--mask { animation-name: in-mask; }
+    .appear--soft { animation-name: in-soft; }
+    .appear--scale { animation-name: in-scale; }
+    @keyframes in-mask { from { opacity: 0; transform: translateY(38%); } to { opacity: 1; transform: none; } }
+    @keyframes in-soft { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+    @keyframes in-scale { from { opacity: 0; transform: scale(0.9); } to { opacity: 1; transform: none; } }
+
+    /* ================= SHARED SECTION SYSTEM ================= */
+    .wrap {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 96px 32px;
+    }
+    .section-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 24px;
+      margin-bottom: 36px;
+      flex-wrap: wrap;
+    }
+    .eyebrow {
+      font-family: var(--mono);
+      font-size: 11px;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 10px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .eyebrow::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent);
+    }
+    .section-title {
+      font-size: clamp(28px, 4vw, 48px);
+      font-weight: 500;
+      letter-spacing: -0.04em;
+      line-height: 1.08;
+      max-width: 18ch;
+    }
+    .section-title em {
+      font-family: var(--serif);
+      font-style: italic;
+      font-weight: 400;
+      color: var(--accent);
+    }
+    .section-sub {
+      color: var(--muted);
+      font-size: 15px;
+      max-width: 44ch;
+      line-height: 1.6;
+    }
+
+    /* ================= INTERACTIVE TECHNIQUE LIBRARY STAGE ================= */
+    .lab-section {
+      background: radial-gradient(80% 50% at 50% 0%, rgba(208, 255, 121, 0.05) 0%, transparent 65%), #050605;
+      border-bottom: 1px solid var(--border-soft);
+    }
+    .lab-grid {
+      display: grid;
+      grid-template-columns: 310px minmax(0, 1fr);
+      gap: 20px;
+      align-items: stretch;
+    }
+
+    .tech-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .tech-btn {
+      width: 100%;
+      text-align: left;
+      padding: 13px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border-soft);
+      background: rgba(255, 255, 255, 0.02);
+      display: grid;
+      grid-template-columns: 28px 1fr;
+      gap: 10px;
+      align-items: start;
+      transition: border-color 0.2s ease, background 0.2s ease, transform 0.15s ease;
+    }
+    .tech-btn:hover {
+      border-color: rgba(255, 255, 255, 0.24);
+      background: rgba(255, 255, 255, 0.04);
+    }
+    .tech-btn[aria-selected="true"] {
+      border-color: rgba(208, 255, 121, 0.65);
+      background: linear-gradient(135deg, rgba(208, 255, 121, 0.12), rgba(20, 24, 18, 0.9));
+    }
+    .tech-num {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--accent);
+      padding-top: 2px;
+    }
+    .tech-name {
+      display: block;
+      font-size: 13.5px;
+      font-weight: 500;
+      letter-spacing: -0.015em;
+      color: #fff;
+    }
+    .tech-role {
+      display: block;
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--muted);
+      margin-top: 3px;
+    }
+
+    .stage-card {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: #0a0b0a;
+      overflow: hidden;
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+      min-height: 540px;
+    }
+    .stage-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border-soft);
+      background: rgba(255, 255, 255, 0.02);
+      flex-wrap: wrap;
+    }
+    .stage-title {
+      font-size: 14px;
+      font-weight: 500;
+      color: #fff;
+    }
+    .stage-spec {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--accent);
+    }
+    .canvas-wrap {
+      position: relative;
+      width: 100%;
+      min-height: 390px;
+      background: #070807;
+      overflow: hidden;
+    }
+    #tech-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      min-height: 390px;
+      cursor: crosshair;
+    }
+    .stage-hint {
+      position: absolute;
+      bottom: 12px;
+      right: 14px;
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: rgba(240, 244, 234, 0.72);
+      background: rgba(0, 0, 0, 0.65);
+      border: 1px solid var(--border-soft);
+      padding: 5px 9px;
+      border-radius: 5px;
+      pointer-events: none;
+    }
+
+    .stage-controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 14px 18px;
+      border-top: 1px solid var(--border-soft);
+      background: #0d0f0d;
+      flex-wrap: wrap;
+    }
+    .ctrl-group {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .ctrl {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .ctrl input[type="range"] {
+      accent-color: var(--accent);
+      width: 100px;
+    }
+    .ctrl input[type="text"] {
+      background: #141714;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      color: #fff;
+      font-family: var(--mono);
+      font-size: 12px;
+      padding: 5px 9px;
+      width: 165px;
+    }
+    .ctrl-btn {
+      padding: 6px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.04);
+      font-family: var(--mono);
+      font-size: 11px;
+      color: #f4f4f0;
+      transition: border-color 0.2s ease, background 0.2s ease;
+    }
+    .ctrl-btn:hover, .ctrl-btn.active {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    /* ================= INTERACTIVE NODE PIPELINE ================= */
+    .pipeline-section {
+      background: #000000;
+      border-bottom: 1px solid var(--border-soft);
+    }
+    .pipe-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .pipe-card {
+      padding: 24px;
+      border-radius: 12px;
+      border: 1px solid var(--border-soft);
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.03), rgba(255, 255, 255, 0.01));
+      text-align: left;
+      transition: border-color 0.25s ease, transform 0.2s ease, background 0.25s ease;
+    }
+    .pipe-card:hover, .pipe-card.active {
+      border-color: rgba(208, 255, 121, 0.55);
+      background: linear-gradient(180deg, rgba(208, 255, 121, 0.08), rgba(14, 16, 13, 0.9));
+      transform: translateY(-2px);
+    }
+    .pipe-step {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--accent);
+      margin-bottom: 12px;
+      display: block;
+    }
+    .pipe-card h3 {
+      font-size: 19px;
+      font-weight: 500;
+      letter-spacing: -0.025em;
+      margin-bottom: 8px;
+      color: #fff;
+    }
+    .pipe-card p {
+      font-size: 14px;
+      color: var(--muted);
+      line-height: 1.55;
+    }
+
+    .sim-terminal {
+      margin-top: 20px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: #080a08;
+      padding: 20px 22px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.7;
+      color: #d6dfd0;
+    }
+    .sim-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 12px;
+      margin-bottom: 12px;
+      border-bottom: 1px solid var(--border-soft);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .sim-live { color: var(--accent); }
+    .sim-line { display: flex; gap: 10px; flex-wrap: wrap; }
+    .sim-key { color: var(--muted); min-width: 130px; }
+    .sim-val { color: #f4f4f0; word-break: break-all; }
+    .sim-accent { color: var(--accent); }
+
+    /* ================= FINAL INSTALL CTA ================= */
+    .cta-section {
+      background: radial-gradient(60% 80% at 50% 100%, rgba(208, 255, 121, 0.1) 0%, transparent 70%), #040504;
+    }
+    .cta-box {
+      border: 1px solid rgba(208, 255, 121, 0.26);
+      border-radius: 16px;
+      padding: 52px 36px;
+      text-align: center;
+      background: rgba(10, 12, 10, 0.85);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    .cta-box h2 {
+      font-size: clamp(30px, 4.4vw, 52px);
+      font-weight: 500;
+      letter-spacing: -0.04em;
+      line-height: 1.08;
+      max-width: 16ch;
+    }
+    .cta-box h2 em { font-family: var(--serif); font-style: italic; font-weight: 400; color: var(--accent); }
+    .cta-box p {
+      color: var(--muted);
+      max-width: 48ch;
+      margin-top: 14px;
+      font-size: 15px;
+    }
+    .cta-links {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      justify-content: center;
+      margin-top: 22px;
+    }
+
+    .site-footer {
+      border-top: 1px solid var(--border-soft);
+      padding: 24px 40px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+      flex-wrap: wrap;
+    }
+
+    /* ================= RESPONSIVE ================= */
+    @media (max-width: 980px) {
+      .lab-grid { grid-template-columns: 1fr; }
+      .tech-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .pipe-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 900px) {
+      :root { --header-x: 16px; --header-y: 14px; }
+      .header { grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; }
+      .header-cta { height: 36px; padding: 0 12px; font-size: 12.5px; }
+      .burger { display: grid; width: 36px; height: 36px; }
+      .menu-backdrop { display: block; }
+      .nav {
+        position: fixed;
+        inset: 0;
+        z-index: 45;
+        flex-direction: column;
+        justify-content: center;
+        padding: 96px 24px 32px;
+        gap: 12px;
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+        transition: opacity 0.25s ease, visibility 0.25s ease;
+      }
+      body.menu-open .nav { opacity: 1; visibility: visible; pointer-events: auto; }
+      body.menu-open { overflow: hidden; }
+      .nav-pill { width: 100%; max-width: 340px; height: 52px; justify-content: center; font-size: 17px; }
+      .badge { font-size: 10px; padding: 6px 11px; gap: 7px; }
+      .stats { flex-direction: column; align-items: center; padding: 0 16px 24px; gap: 12px; }
+      .stat { white-space: normal; text-align: left; font-size: 12.5px; }
+      .wrap { padding: 56px 16px; }
+      .install-pill { width: 100%; max-width: 100%; }
+    }
+    @media (max-width: 560px) {
+      .tech-list { grid-template-columns: 1fr; }
+      .hero-actions { width: 100%; }
+      .hero-actions .btn { width: 100%; }
+      .cta-box { padding: 36px 20px; }
+      .site-footer { padding: 20px 18px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation: none !important; transition: none !important; }
+      .appear { opacity: 1 !important; transform: none !important; }
+    }
+  </style>
+</head>
+<body style="background:#000;color:#f4f4f0">
+  <div class="grain" aria-hidden="true"></div>
+  <div class="menu-backdrop" id="menu-backdrop" aria-hidden="true"></div>
+
+  <!-- ================= HERO ================= -->
+  <div class="hero-shell" id="top">
+    <div class="hero-media" aria-hidden="true">
+      <video autoplay muted loop playsinline preload="auto"
+        src="https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260702_135039_b04d00db-6ee2-4e2a-a7f5-b2dfd3d24fd2.mp4">
+      </video>
+    </div>
+
+    <header class="header">
+      <a class="logo appear appear--scale" style="--d:0.06s" href="#top" aria-label="FieldLog Home">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <circle cx="12" cy="12" r="9.5" stroke="#d0ff79" stroke-width="1.6"/>
+          <circle cx="12" cy="12" r="3.4" fill="#d0ff79"/>
+          <path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3" stroke="#d0ff79" stroke-width="1.3" stroke-linecap="round"/>
+        </svg>
+        FieldLog<span class="logo-suffix">.node</span>
+      </a>
+
+      <nav class="nav" id="site-nav" aria-label="Primary">
+        <a class="nav-pill appear appear--scale" style="--d:0.14s" href="#lab">Technique Lab</a>
+        <a class="nav-pill appear appear--soft" style="--d:0.22s" href="#architecture">Architecture</a>
+        <a class="nav-pill appear appear--scale" style="--d:0.30s" href="#install">Install</a>
+        <a class="nav-pill appear appear--soft" style="--d:0.38s" href="https://github.com/NoJuanNobody/fieldlog-node" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+
+      <a class="btn btn-solid header-cta appear appear--scale" style="--d:0.28s" href="https://github.com/NoJuanNobody/fieldlog-node/releases/download/v0.1.0/FieldLog-v0.1.0-aarch64-apple-darwin.dmg" download>Download .DMG</a>
+
+      <button class="burger appear appear--scale" style="--d:0.28s" id="burger" type="button" aria-controls="site-nav" aria-expanded="false" aria-label="Open menu">
+        <span class="burger-bars"><span></span><span></span><span></span></span>
+      </button>
+    </header>
+
+    <main class="hero">
+      <div class="hero-copy">
+        <div class="badge appear appear--soft" style="--d:0.18s">
+          <svg class="eye-svg" viewBox="0 0 36 22" fill="none" aria-hidden="true">
+            <path d="M2 11C7.2 3.8 13.2 2 18 2s10.8 1.8 16 9c-5.2 7.2-11.2 9-16 9S7.2 18.2 2 11Z" stroke="#d0ff79" stroke-width="1.6"/>
+            <circle id="hero-pupil" cx="18" cy="11" r="4.2" fill="#d0ff79"/>
+            <circle id="hero-glint" cx="19.5" cy="9.5" r="1.3" fill="#050605"/>
+          </svg>
+          <span id="kinetic-ticker">ED25519 SIGNED · ZERO-TEXT RUST NODE</span>
+        </div>
+
+        <h1>
+          <span class="headline-line appear appear--mask" style="--d:0.34s">Speak your <em>field logs</em>.</span>
+          <span class="headline-line appear appear--mask" style="--d:0.48s">Own the whole node.</span>
+        </h1>
+
+        <p class="lede appear appear--soft" style="--d:0.28s">
+          A floating macOS &amp; Rust IoT journal that records crash-safe 5-second SHA-256 video chunks, transcribes locally with Whisper, and talks back with Ollama or cloud AI.
+        </p>
+
+        <div class="install-pill appear appear--soft" style="--d:0.34s">
+          <code id="hero-cmd">curl -fsSL https://raw.githubusercontent.com/NoJuanNobody/fieldlog-node/main/install.sh|bash</code>
+          <button class="copy-btn" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/NoJuanNobody/fieldlog-node/main/install.sh|bash">Copy</button>
+        </div>
+
+        <div class="hero-actions appear appear--soft" style="--d:0.40s">
+          <a class="btn btn-solid" href="https://github.com/NoJuanNobody/fieldlog-node/releases/download/v0.1.0/FieldLog-v0.1.0-aarch64-apple-darwin.dmg" download>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
+            Download DMG (Apple Silicon)
+          </a>
+          <a class="btn btn-ghost" href="https://github.com/NoJuanNobody/fieldlog-node/releases/download/v0.1.0/FieldLog-v0.1.0-x86_64-apple-darwin.dmg" download>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
+            Download DMG (Intel Mac)
+          </a>
+          <a class="btn btn-ghost" href="#lab">Launch 7-Engine Lab</a>
+        </div>
+      </div>
+    </main>
+
+    <footer class="stats">
+      <div class="stat appear appear--soft" style="--d:0.44s">
+        <span class="stat-badge" aria-hidden="true">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        </span>
+        <span>Ed25519 cryptographic node identity</span>
+      </div>
+      <div class="stat appear appear--soft" style="--d:0.48s">
+        <span class="stat-badge" aria-hidden="true">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v20M2 12h20M4.9 4.9l14.2 14.2"/></svg>
+        </span>
+        <span>5s SHA-256 crash-safe Merkle chunks</span>
+      </div>
+      <div class="stat appear appear--soft" style="--d:0.52s">
+        <span class="stat-badge" aria-hidden="true">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+        </span>
+        <span>Whisper STT + Ollama / OpenRouter + Kokoro TTS</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- ================= TECHNIQUE LIBRARY INTERACTIVE LAB ================= -->
+  <section class="lab-section" id="lab">
+    <div class="wrap">
+      <div class="section-head">
+        <div>
+          <div class="eyebrow">Technique Library · 7 Live Procedural Engines</div>
+          <h2 class="section-title">Every layer of FieldLog, <em>rendered live</em>.</h2>
+        </div>
+        <p class="section-sub">
+          Switch across all seven procedural visual engines from the Technique Library. Drag, hover, type custom text, and tune parameters directly on the live canvas.
+        </p>
+      </div>
+
+      <div class="lab-grid">
+        <div class="tech-list" role="tablist" aria-label="Technique Library Engines">
+          <button class="tech-btn" role="tab" aria-selected="true" data-tech="halftone" type="button">
+            <span class="tech-num">01</span>
+            <span><span class="tech-name">Deformed Lattice Halftone</span><span class="tech-role">Acoustic field · Fixed dot screen</span></span>
+          </button>
+          <button class="tech-btn" role="tab" aria-selected="false" data-tech="cartography" type="button">
+            <span class="tech-num">02</span>
+            <span><span class="tech-name">Dynamic Textual Cartography</span><span class="tech-role">Transcript graph · Spanning tree</span></span>
+          </button>
+          <button class="tech-btn" role="tab" aria-selected="false" data-tech="kinetic" type="button">
+            <span class="tech-num">03</span>
+            <span><span class="tech-name">Kinetic Editorial Typography</span><span class="tech-role">Deterministic lock · Spectral sweep</span></span>
+          </button>
+          <button class="tech-btn" role="tab" aria-selected="false" data-tech="spectral" type="button">
+            <span class="tech-num">04</span>
+            <span><span class="tech-name">Spectral Diffusion Typography</span><span class="tech-role">Multi-pass Gaussian pigment halo</span></span>
+          </button>
+          <button class="tech-btn" role="tab" aria-selected="false" data-tech="ghost" type="button">
+            <span class="tech-num">05</span>
+            <span><span class="tech-name">Ghost Spray Typography</span><span class="tech-role">Clustered Poisson ink deposition</span></span>
+          </button>
+          <button class="tech-btn" role="tab" aria-selected="false" data-tech="extruded" type="button">
+            <span class="tech-num">06</span>
+            <span><span class="tech-name">Striped Extruded Typography</span><span class="tech-role">Oblique depth · Periodic bands</span></span>
+          </button>
+          <button class="tech-btn" role="tab" aria-selected="false" data-tech="morphogenic" type="button">
+            <span class="tech-num">07</span>
+            <span><span class="tech-name">Morphogenic Lattice</span><span class="tech-role">4 recipes · Microcell to Pillar Matrix</span></span>
+          </button>
+        </div>
+
+        <div class="stage-card">
+          <div class="stage-top">
+            <span class="stage-title" id="stage-title">01 · Deformed Lattice Halftone</span>
+            <span class="stage-spec" id="stage-spec">specimen.fields.deformed-lattice-halftone</span>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="tech-canvas"></canvas>
+            <div class="stage-hint" id="stage-hint">Move cursor across the field to warp the spline lattice</div>
+          </div>
+          <div class="stage-controls" id="stage-controls"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= ARCHITECTURE & LIVE NODE SIMULATOR ================= -->
+  <section class="pipeline-section" id="architecture">
+    <div class="wrap">
+      <div class="section-head">
+        <div>
+          <div class="eyebrow">Decentralized-Ready Rust Node</div>
+          <h2 class="section-title">Three steps from <em>spoken thought</em> to signed vault.</h2>
+        </div>
+        <p class="section-sub">
+          Click any stage below to simulate a real FieldLog node cycle — watching SHA-256 content addressing, Whisper transcription, and Ed25519 manifest signing happen locally.
+        </p>
+      </div>
+
+      <div class="pipe-grid">
+        <button class="pipe-card active" type="button" data-pipe="capture">
+          <span class="pipe-step">01 / CAPTURE</span>
+          <h3>5-Second Crash-Safe Chunks</h3>
+          <p>Streams video and voice directly into content-addressed SHA-256 blocks so power loss never corrupts a recording.</p>
+        </button>
+        <button class="pipe-card" type="button" data-pipe="voice">
+          <span class="pipe-step">02 / HYBRID VOICE</span>
+          <h3>Whisper + Ollama + Kokoro</h3>
+          <p>Transcribes offline with whisper.cpp, reasons with local qwen2.5:3b or optional OpenRouter/OpenAI fallback, and replies in neural voice.</p>
+        </button>
+        <button class="pipe-card" type="button" data-pipe="sign">
+          <span class="pipe-step">03 / SIGN &amp; SYNC</span>
+          <h3>Ed25519 Merkle Manifests</h3>
+          <p>Every entry is sealed with your node keypair in an append-only log, ready for peer-to-peer or IPFS replication.</p>
+        </button>
+      </div>
+
+      <div class="sim-terminal" aria-live="polite">
+        <div class="sim-bar">
+          <span>FIELDLOG-NODE v0.1.0 · LOCALHOST:8787</span>
+          <span class="sim-live" id="sim-status">● STAGE 01: STREAMING CAS CHUNKS</span>
+        </div>
+        <div id="sim-body"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= INSTALL CTA ================= -->
+  <section class="cta-section" id="install">
+    <div class="wrap">
+      <div class="cta-box">
+        <div class="eyebrow">macOS Intel &amp; Apple Silicon · MIT / Apache-2.0</div>
+        <h2>Run your own node in <em>one line</em>.</h2>
+        <p>
+          Installs the prebuilt FieldLog binary, universal floating macOS desktop app, local Whisper model, and optional cloud API key config.
+        </p>
+        <div class="install-pill" style="margin-top:24px;">
+          <code>curl -fsSL https://raw.githubusercontent.com/NoJuanNobody/fieldlog-node/main/install.sh|bash</code>
+          <button class="copy-btn" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/NoJuanNobody/fieldlog-node/main/install.sh|bash">Copy</button>
+        </div>
+        <div class="cta-links">
+          <a class="btn btn-solid" href="https://github.com/NoJuanNobody/fieldlog-node/releases/download/v0.1.0/FieldLog-v0.1.0-aarch64-apple-darwin.dmg" download>Download FieldLog .DMG (Apple Silicon)</a>
+          <a class="btn btn-ghost" href="https://github.com/NoJuanNobody/fieldlog-node/releases/download/v0.1.0/FieldLog-v0.1.0-x86_64-apple-darwin.dmg" download>Download FieldLog .DMG (Intel Mac)</a>
+          <a class="btn btn-ghost" href="https://github.com/NoJuanNobody/fieldlog-node" target="_blank" rel="noopener">View Source on GitHub</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="site-footer">
+    <span>FIELDLOG NODE · LOCAL-FIRST VOICE &amp; VIDEO JOURNAL</span>
+    <span>RUST + AXUM + WHISPER + ED25519</span>
+  </footer>
+
+  <script>
+  (() => {
+    const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    // 1. Entrance animation safeguard (Agent Wave pattern)
+    const appears = document.querySelectorAll('.appear');
+    appears.forEach(el => el.addEventListener('animationend', () => el.classList.add('is-in'), { once: true }));
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      appears.forEach(el => {
+        const anims = el.getAnimations ? el.getAnimations() : [];
+        if (!anims.some(a => a.playState === 'running' || a.playState === 'finished')) el.classList.add('is-in');
+      });
+    }));
+
+    // 2. Mobile menu
+    const burger = document.getElementById('burger');
+    const backdrop = document.getElementById('menu-backdrop');
+    const navLinks = document.querySelectorAll('#site-nav a');
+    function setMenu(open) {
+      document.body.classList.toggle('menu-open', open);
+      burger.setAttribute('aria-expanded', String(open));
+      burger.setAttribute('aria-label', open ? 'Close menu' : 'Open menu');
+    }
+    burger.addEventListener('click', () => setMenu(!document.body.classList.contains('menu-open')));
+    backdrop.addEventListener('click', () => setMenu(false));
+    navLinks.forEach(a => a.addEventListener('click', () => setMenu(false)));
+    window.addEventListener('keydown', e => { if (e.key === 'Escape') setMenu(false); });
+    window.addEventListener('resize', () => { if (window.innerWidth > 900) setMenu(false); });
+
+    // 3. Copy buttons
+    document.querySelectorAll('[data-copy]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(btn.dataset.copy);
+          const orig = btn.textContent;
+          btn.textContent = 'Copied!';
+          setTimeout(() => { btn.textContent = orig; }, 1600);
+        } catch {
+          btn.textContent = 'Select & Copy';
+        }
+      });
+    });
+
+    // 4. Hero articulated eye tracking + kinetic ticker
+    const pupil = document.getElementById('hero-pupil');
+    const glint = document.getElementById('hero-glint');
+    window.addEventListener('pointermove', e => {
+      if (prefersReduced || !pupil) return;
+      const nx = (e.clientX / window.innerWidth - 0.5) * 2;
+      const ny = (e.clientY / window.innerHeight - 0.5) * 2;
+      const cx = 18 + nx * 4.5;
+      const cy = 11 + ny * 2.5;
+      pupil.setAttribute('cx', cx.toFixed(2));
+      pupil.setAttribute('cy', cy.toFixed(2));
+      glint.setAttribute('cx', (cx + 1.5).toFixed(2));
+      glint.setAttribute('cy', (cy - 1.5).toFixed(2));
+    });
+
+    // 5. Technique Library 7-Engine Interactive Stage
+    const canvas = document.getElementById('tech-canvas');
+    const ctx = canvas.getContext('2d');
+    const stageTitle = document.getElementById('stage-title');
+    const stageSpec = document.getElementById('stage-spec');
+    const stageHint = document.getElementById('stage-hint');
+    const stageControls = document.getElementById('stage-controls');
+
+    let activeTech = 'halftone';
+    let mouse = { x: 0.5, y: 0.5, active: false };
+    let t = 0;
+    let state = {
+      deform: 0.72,
+      pitch: 11,
+      seed: 42,
+      density: 0.55,
+      text: 'FIELDLOG',
+      kineticStart: performance.now(),
+      blur: 18,
+      exposure: 1.25,
+      sprayDensity: 2200,
+      extrudeDepth: 28,
+      stripeFreq: 5,
+      recipe: 'Microcell'
+    };
+
+    const TECH_META = {
+      halftone: {
+        title: '01 · Deformed Lattice Halftone',
+        spec: 'specimen.fields.deformed-lattice-halftone',
+        hint: 'Move cursor across the field to deform the spline lattice'
+      },
+      cartography: {
+        title: '02 · Dynamic Textual Cartography',
+        spec: 'specimen.typography.dynamic-textual-cartography',
+        hint: 'Hover phrases to trace spanning-tree edges · Click Reseed to rebuild topology'
+      },
+      kinetic: {
+        title: '03 · Kinetic Editorial Typography',
+        spec: 'specimen.typography.kinetic-editorial-typography',
+        hint: 'Deterministic hash-scramble lock + warm-to-cool spectral sweep + tracking eye'
+      },
+      spectral: {
+        title: '04 · Spectral Diffusion Typography',
+        spec: 'specimen.typography.spectral-diffusion-typography',
+        hint: 'Multi-pass Gaussian field halo with calibrated warm-cool pigment lookup'
+      },
+      ghost: {
+        title: '05 · Ghost Spray Typography',
+        spec: 'specimen.typography.ghost-spray-typography',
+        hint: 'Clustered Poisson optical pigment deposition (4-particle clusters, 65% cardinal walk)'
+      },
+      extruded: {
+        title: '06 · Striped Extruded Typography',
+        spec: 'specimen.typography.striped-extruded-typography',
+        hint: 'Oblique orthographic extrusion with periodic neon-lime & obsidian depth bands'
+      },
+      morphogenic: {
+        title: '07 · Morphogenic Lattice',
+        spec: 'specimen.typography.morphogenic-lattice',
+        hint: 'Switch between the 4 approved recipes: Microcell, Open Network, Flow Lattice, Pillar Matrix'
+      }
+    };
+
+    function mulberry32(a) {
+      return function() {
+        let s = a += 0x6D2B79F5;
+        s = Math.imul(s ^ (s >>> 15), s | 1);
+        s ^= s + Math.imul(s ^ (s >>> 7), s | 61);
+        return ((s ^ (s >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    function resizeCanvas() {
+      const rect = canvas.parentElement.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.max(300, Math.floor(rect.width * dpr));
+      canvas.height = Math.max(390, Math.floor(rect.height * dpr));
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    window.addEventListener('resize', resizeCanvas);
+    resizeCanvas();
+
+    canvas.addEventListener('pointermove', e => {
+      const r = canvas.getBoundingClientRect();
+      mouse.x = (e.clientX - r.left) / r.width;
+      mouse.y = (e.clientY - r.top) / r.height;
+      mouse.active = true;
+    });
+    canvas.addEventListener('pointerleave', () => { mouse.active = false; });
+
+    function buildControls() {
+      stageControls.innerHTML = '';
+      const left = document.createElement('div');
+      left.className = 'ctrl-group';
+      const right = document.createElement('div');
+      right.className = 'ctrl-group';
+
+      const addSlider = (label, min, max, step, val, onInput) => {
+        const wrap = document.createElement('label');
+        wrap.className = 'ctrl';
+        wrap.innerHTML = `<span>${label}</span><input type="range" min="${min}" max="${max}" step="${step}" value="${val}">`;
+        wrap.querySelector('input').addEventListener('input', e => onInput(parseFloat(e.target.value)));
+        left.appendChild(wrap);
+      };
+      const addText = (label, val, onInput) => {
+        const wrap = document.createElement('label');
+        wrap.className = 'ctrl';
+        wrap.innerHTML = `<span>${label}</span><input type="text" maxlength="16" value="${val}">`;
+        wrap.querySelector('input').addEventListener('input', e => onInput(e.target.value.toUpperCase() || 'FIELDLOG'));
+        left.appendChild(wrap);
+      };
+      const addBtn = (label, onClick, active = false) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'ctrl-btn' + (active ? ' active' : '');
+        b.textContent = label;
+        b.addEventListener('click', () => onClick(b));
+        right.appendChild(b);
+      };
+
+      if (activeTech === 'halftone') {
+        addSlider('Deform', 0.1, 1.6, 0.05, state.deform, v => { state.deform = v; });
+        addSlider('Pitch', 7, 18, 1, state.pitch, v => { state.pitch = v; });
+        addBtn('Reset Field', () => { state.deform = 0.72; state.pitch = 11; buildControls(); });
+      } else if (activeTech === 'cartography') {
+        addSlider('Edge Density', 0.15, 0.95, 0.05, state.density, v => { state.density = v; });
+        addBtn('Reseed Graph', () => { state.seed = Math.floor(Math.random() * 9999); });
+      } else if (activeTech === 'kinetic') {
+        addText('Phrase', state.text, v => { state.text = v; state.kineticStart = performance.now(); });
+        addBtn('Replay Lock', () => { state.kineticStart = performance.now(); });
+      } else if (activeTech === 'spectral') {
+        addText('Word', state.text, v => { state.text = v; });
+        addSlider('Diffusion', 6, 36, 1, state.blur, v => { state.blur = v; });
+        addSlider('Exposure', 0.6, 2.0, 0.05, state.exposure, v => { state.exposure = v; });
+      } else if (activeTech === 'ghost') {
+        addText('Glyphs', state.text, v => { state.text = v; });
+        addSlider('Clusters', 800, 4200, 200, state.sprayDensity, v => { state.sprayDensity = v; });
+        addBtn('Reseed Spray', () => { state.seed = Math.floor(Math.random() * 9999); });
+      } else if (activeTech === 'extruded') {
+        addText('Text', state.text, v => { state.text = v; });
+        addSlider('Depth', 10, 48, 2, state.extrudeDepth, v => { state.extrudeDepth = v; });
+        addSlider('Bands', 2, 10, 1, state.stripeFreq, v => { state.stripeFreq = v; });
+      } else if (activeTech === 'morphogenic') {
+        ['Microcell', 'Open Network', 'Flow Lattice', 'Pillar Matrix'].forEach(r => {
+          addBtn(r, () => { state.recipe = r; buildControls(); }, state.recipe === r);
+        });
+      }
+
+      stageControls.append(left, right);
+    }
+
+    document.querySelectorAll('.tech-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tech-btn').forEach(b => b.setAttribute('aria-selected', 'false'));
+        btn.setAttribute('aria-selected', 'true');
+        activeTech = btn.dataset.tech;
+        const meta = TECH_META[activeTech];
+        stageTitle.textContent = meta.title;
+        stageSpec.textContent = meta.spec;
+        stageHint.textContent = meta.hint;
+        if (activeTech === 'kinetic') state.kineticStart = performance.now();
+        buildControls();
+      });
+    });
+    buildControls();
+
+    // --- 7 Procedural Renderers ---
+    function drawHalftone(w, h) {
+      ctx.fillStyle = '#070907';
+      ctx.fillRect(0, 0, w, h);
+      const pitch = state.pitch;
+      const mx = mouse.active ? mouse.x * w : w * 0.52 + Math.cos(t * 0.7) * w * 0.14;
+      const my = mouse.active ? mouse.y * h : h * 0.48 + Math.sin(t * 0.6) * h * 0.12;
+      const k = state.deform;
+
+      for (let y = pitch / 2; y < h; y += pitch) {
+        for (let x = pitch / 2; x < w; x += pitch) {
+          const dx = (x - mx) / w;
+          const dy = (y - my) / h;
+          const dist = Math.hypot(dx, dy);
+          const warp = Math.exp(-dist * 3.2) * k * 42;
+          const wx = x + Math.sin(y * 0.022 + t * 0.9) * 14 * k + dx * warp * 2.1;
+          const wy = y + Math.cos(x * 0.018 - t * 0.7) * 14 * k + dy * warp * 2.1;
+
+          const gx = Math.abs(Math.sin(wx * 0.068));
+          const gy = Math.abs(Math.sin(wy * 0.068));
+          const ridge = Math.max(Math.pow(1 - gx, 5), Math.pow(1 - gy, 5));
+          const env = 0.25 + 0.75 * Math.exp(-dist * 1.4);
+          const radius = (0.6 + ridge * 3.8 * env) * (pitch / 11);
+
+          ctx.fillStyle = ridge > 0.42
+            ? `rgba(208, 255, 121, ${(0.22 + ridge * 0.78).toFixed(2)})`
+            : `rgba(148, 178, 134, ${(0.08 + ridge * 0.35).toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(x, y, Math.max(0.5, Math.min(pitch * 0.46, radius)), 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+
+    const CARTO_WORDS = [
+      'ED25519 KEYPAIR', 'SHA-256 CHUNKS', 'MERKLE MANIFEST', 'WHISPER STT',
+      'SILERO VAD v5', 'OLLAMA QWEN 3B', 'KOKORO-82M TTS', 'ZERO-TEXT UI',
+      'APPEND-ONLY LOG', 'LOCALHOST:8787', 'FLOATING PANEL', 'P2P SYNC READY'
+    ];
+    function drawCartography(w, h) {
+      ctx.fillStyle = '#070807';
+      ctx.fillRect(0, 0, w, h);
+      const rand = mulberry32(state.seed);
+      const nodes = CARTO_WORDS.map((label, i) => {
+        const col = i < 6 ? 0 : 1;
+        const row = i % 6;
+        const baseX = col === 0 ? w * 0.23 : w * 0.72;
+        const baseY = 58 + row * ((h - 116) / 5);
+        return {
+          label,
+          x: baseX + (rand() - 0.5) * (w * 0.16),
+          y: baseY + (rand() - 0.5) * 18
+        };
+      });
+
+      // Shuffled spanning tree + extra density edges
+      const order = nodes.map((_, i) => i).sort(() => rand() - 0.5);
+      const edges = [];
+      for (let i = 1; i < order.length; i++) edges.push([order[i - 1], order[i]]);
+      for (let i = 0; i < nodes.length; i++) {
+        for (let j = i + 1; j < nodes.length; j++) {
+          if (rand() < state.density * 0.22) edges.push([i, j]);
+        }
+      }
+
+      const mx = mouse.x * w, my = mouse.y * h;
+      let hovered = -1;
+      if (mouse.active) {
+        nodes.forEach((n, i) => { if (Math.hypot(n.x - mx, n.y - my) < 70) hovered = i; });
+      }
+
+      edges.forEach(([a, b]) => {
+        const active = hovered === a || hovered === b;
+        ctx.strokeStyle = active ? 'rgba(208, 255, 121, 0.85)' : 'rgba(208, 255, 121, 0.16)';
+        ctx.lineWidth = active ? 1.5 : 0.85;
+        ctx.beginPath();
+        ctx.moveTo(nodes[a].x, nodes[a].y);
+        ctx.lineTo(nodes[b].x, nodes[b].y);
+        ctx.stroke();
+      });
+
+      ctx.font = '500 12px "JetBrains Mono", monospace';
+      ctx.textBaseline = 'middle';
+      nodes.forEach((n, i) => {
+        const active = i === hovered;
+        const tw = ctx.measureText(n.label).width;
+        ctx.fillStyle = active ? '#d0ff79' : '#111411';
+        ctx.strokeStyle = active ? '#d0ff79' : 'rgba(255,255,255,0.22)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(n.x - tw / 2 - 10, n.y - 13, tw + 20, 26, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = active ? '#060806' : '#e8ece3';
+        ctx.fillText(n.label, n.x - tw / 2, n.y + 0.5);
+      });
+    }
+
+    const GLYPHS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#/:*+';
+    function drawKinetic(w, h) {
+      ctx.fillStyle = '#060706';
+      ctx.fillRect(0, 0, w, h);
+      const elapsed = Math.min(2.6, (performance.now() - state.kineticStart) / 1000);
+      const rows = [state.text, 'VOICE NODE', 'SIGNED LOCAL'];
+      const fontSize = Math.min(54, Math.max(28, w * 0.068));
+
+      // Warm-to-cool spectral sweep
+      const sweepX = ((elapsed * 0.45) % 1.4 - 0.2) * w;
+      const grad = ctx.createLinearGradient(sweepX - 180, 0, sweepX + 180, 0);
+      grad.addColorStop(0, '#ff8d5c');
+      grad.addColorStop(0.5, '#d0ff79');
+      grad.addColorStop(1, '#7ce8ff');
+
+      ctx.font = `600 ${fontSize}px "Inter", sans-serif`;
+      ctx.textBaseline = 'middle';
+      rows.forEach((word, rIdx) => {
+        const y = h * (0.28 + rIdx * 0.24);
+        const lockProgress = Math.max(0, Math.min(1, (elapsed - rIdx * 0.28) / 1.15));
+        const lockedCount = Math.floor(lockProgress * word.length);
+        let out = '';
+        for (let i = 0; i < word.length; i++) {
+          if (word[i] === ' ' || i < lockedCount) out += word[i];
+          else {
+            const hash = Math.abs((i * 31 + rIdx * 97 + Math.floor(elapsed * 24) * 13)) % GLYPHS.length;
+            out += GLYPHS[hash];
+          }
+        }
+        ctx.fillStyle = rIdx === 0 ? grad : 'rgba(244, 244, 240, 0.88)';
+        const x = w * 0.1 + (rIdx === 1 ? w * 0.14 : 0);
+        ctx.fillText(out, x, y);
+      });
+
+      // Articulated Eye + Scan Symbol (Kinetic Editorial specimen signature)
+      const ex = w * 0.82, ey = h * 0.32;
+      ctx.strokeStyle = '#d0ff79';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(ex, ey, 36, 18, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      const px = ex + ((mouse.x - 0.5) * 20);
+      const py = ey + ((mouse.y - 0.5) * 10);
+      ctx.fillStyle = '#d0ff79';
+      ctx.beginPath();
+      ctx.arc(px, py, 8, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.font = '400 11px "JetBrains Mono", monospace';
+      ctx.fillStyle = 'rgba(208, 255, 121, 0.72)';
+      ctx.fillText(`SCAN // T=${elapsed.toFixed(2)}s · LOCKED`, w * 0.1, h * 0.88);
+    }
+
+    function drawSpectral(w, h) {
+      ctx.fillStyle = '#090909';
+      ctx.fillRect(0, 0, w, h);
+      const fs = Math.min(92, Math.max(40, w * 0.115));
+      ctx.font = `700 ${fs}px "Inter", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      const passes = [
+        { blur: state.blur * 1.9, color: `rgba(82, 168, 255, ${0.34 * state.exposure})`, ox: -10, oy: 0 },
+        { blur: state.blur * 1.3, color: `rgba(255, 118, 72, ${0.38 * state.exposure})`, ox: 10, oy: 0 },
+        { blur: state.blur * 0.75, color: `rgba(208, 255, 121, ${0.55 * state.exposure})`, ox: 0, oy: 0 }
+      ];
+      passes.forEach(p => {
+        ctx.save();
+        ctx.filter = `blur(${p.blur}px)`;
+        ctx.fillStyle = p.color;
+        ctx.fillText(state.text, w / 2 + p.ox, h / 2 + p.oy);
+        ctx.restore();
+      });
+
+      ctx.fillStyle = '#090a09';
+      ctx.fillText(state.text, w / 2, h / 2);
+      ctx.strokeStyle = 'rgba(208, 255, 121, 0.5)';
+      ctx.lineWidth = 1;
+      ctx.strokeText(state.text, w / 2, h / 2);
+      ctx.textAlign = 'left';
+    }
+
+    function drawGhost(w, h) {
+      ctx.fillStyle = '#e8e6de';
+      ctx.fillRect(0, 0, w, h);
+      const off = document.createElement('canvas');
+      off.width = Math.floor(w);
+      off.height = Math.floor(h);
+      const octx = off.getContext('2d');
+      const fs = Math.min(96, Math.max(42, w * 0.12));
+      octx.font = `700 ${fs}px "Inter", sans-serif`;
+      octx.textAlign = 'center';
+      octx.textBaseline = 'middle';
+      octx.fillStyle = '#000';
+      octx.fillText(state.text, w / 2, h / 2);
+      const img = octx.getImageData(0, 0, off.width, off.height).data;
+
+      // Soft directional halo
+      ctx.save();
+      ctx.filter = 'blur(12px)';
+      ctx.fillStyle = 'rgba(18, 18, 16, 0.34)';
+      ctx.font = `700 ${fs}px "Inter", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(state.text, w / 2 + 4, h / 2 + 2);
+      ctx.restore();
+
+      // Clustered Poisson deposition (4-particle clusters, 65% cardinal walk)
+      const rand = mulberry32(state.seed);
+      ctx.fillStyle = 'rgba(12, 12, 11, 0.72)';
+      const dirs = [[1,0],[-1,0],[0,1],[0,-1]];
+      for (let i = 0; i < state.sprayDensity; i++) {
+        const px = Math.floor(rand() * off.width);
+        const py = Math.floor(rand() * off.height);
+        const alpha = img[(py * off.width + px) * 4 + 3];
+        if (alpha > 20 || (rand() < 0.04)) {
+          let cx = px + (rand() - 0.5) * (alpha > 20 ? 12 : 2);
+          let cy = py + (rand() - 0.5) * (alpha > 20 ? 12 : 2);
+          for (let c = 0; c < 4; c++) {
+            ctx.fillRect(cx, cy, 1.4, 1.4);
+            if (rand() < 0.65) {
+              const d = dirs[Math.floor(rand() * 4)];
+              cx += d[0] * 1.6;
+              cy += d[1] * 1.6;
+            }
+          }
+        }
+      }
+      ctx.textAlign = 'left';
+    }
+
+    function drawExtruded(w, h) {
+      ctx.fillStyle = '#070807';
+      ctx.fillRect(0, 0, w, h);
+      const fs = Math.min(96, Math.max(42, w * 0.12));
+      ctx.font = `700 ${fs}px "Inter", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      const depth = state.extrudeDepth;
+      const freq = state.stripeFreq;
+      for (let d = depth; d >= 1; d--) {
+        const stripe = Math.sin((d / depth) * Math.PI * freq * 2) > 0;
+        ctx.fillStyle = stripe ? '#d0ff79' : '#111411';
+        ctx.fillText(state.text, w / 2 - d * 1.15, h / 2 + d * 0.9);
+      }
+      ctx.fillStyle = '#d0ff79';
+      ctx.fillText(state.text, w / 2, h / 2);
+      ctx.strokeStyle = '#070807';
+      ctx.lineWidth = 2;
+      ctx.strokeText(state.text, w / 2, h / 2);
+      ctx.textAlign = 'left';
+    }
+
+    function drawMorphogenic(w, h) {
+      ctx.fillStyle = '#060806';
+      ctx.fillRect(0, 0, w, h);
+      const recipe = state.recipe;
+      const cols = recipe === 'Microcell' ? 28 : recipe === 'Open Network' ? 16 : recipe === 'Flow Lattice' ? 22 : 14;
+      const rows = Math.floor(cols * (h / w));
+      const cw = w / cols, ch = h / rows;
+
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const cx = (c + 0.5) * cw;
+          const cy = (r + 0.5) * ch;
+          const nx = (cx - w / 2) / (w * 0.4);
+          const ny = (cy - h / 2) / (h * 0.4);
+          const field = Math.sin(nx * 3.1 + t) * Math.cos(ny * 2.8 - t * 0.7);
+          const mx = mouse.active ? Math.hypot(cx - mouse.x * w, cy - mouse.y * h) : 999;
+          const boost = Math.exp(-mx / 140);
+
+          if (recipe === 'Microcell') {
+            const rad = Math.max(1.5, (cw * 0.34) * (0.45 + 0.55 * Math.abs(field) + boost * 0.5));
+            ctx.strokeStyle = `rgba(208, 255, 121, ${(0.25 + boost * 0.65).toFixed(2)})`;
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.roundRect(cx - rad, cy - rad * 0.6, rad * 2, rad * 1.2, rad * 0.5);
+            ctx.stroke();
+          } else if (recipe === 'Open Network') {
+            ctx.fillStyle = '#d0ff79';
+            ctx.beginPath();
+            ctx.arc(cx, cy, 2.2 + boost * 3.5, 0, Math.PI * 2);
+            ctx.fill();
+            if (c < cols - 1 && field > -0.25) {
+              ctx.strokeStyle = `rgba(208, 255, 121, ${(0.18 + boost * 0.5).toFixed(2)})`;
+              ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + cw, cy); ctx.stroke();
+            }
+            if (r < rows - 1 && field < 0.35) {
+              ctx.strokeStyle = `rgba(208, 255, 121, ${(0.18 + boost * 0.5).toFixed(2)})`;
+              ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx, cy + ch); ctx.stroke();
+            }
+          } else if (recipe === 'Flow Lattice') {
+            const ang = field * Math.PI + boost * 1.4;
+            const len = cw * 0.42;
+            ctx.strokeStyle = `rgba(208, 255, 121, ${(0.3 + Math.abs(field) * 0.6).toFixed(2)})`;
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.moveTo(cx - Math.cos(ang) * len, cy - Math.sin(ang) * len);
+            ctx.lineTo(cx + Math.cos(ang) * len, cy + Math.sin(ang) * len);
+            ctx.stroke();
+          } else {
+            // Pillar Matrix
+            const ph = ch * (0.3 + 0.65 * (0.5 + 0.5 * field + boost * 0.5));
+            ctx.fillStyle = `rgba(208, 255, 121, ${(0.2 + 0.65 * (ph / ch)).toFixed(2)})`;
+            ctx.fillRect(cx - cw * 0.16, cy - ph / 2, cw * 0.32, ph);
+          }
+        }
+      }
+    }
+
+    function renderLoop() {
+      const rect = canvas.parentElement.getBoundingClientRect();
+      const w = rect.width, h = rect.height;
+      if (!prefersReduced) t += 0.016;
+
+      if (activeTech === 'halftone') drawHalftone(w, h);
+      else if (activeTech === 'cartography') drawCartography(w, h);
+      else if (activeTech === 'kinetic') drawKinetic(w, h);
+      else if (activeTech === 'spectral') drawSpectral(w, h);
+      else if (activeTech === 'ghost') drawGhost(w, h);
+      else if (activeTech === 'extruded') drawExtruded(w, h);
+      else if (activeTech === 'morphogenic') drawMorphogenic(w, h);
+
+      requestAnimationFrame(renderLoop);
+    }
+    requestAnimationFrame(renderLoop);
+
+    // 6. Interactive Node Architecture Simulator
+    const simStatus = document.getElementById('sim-status');
+    const simBody = document.getElementById('sim-body');
+    const PIPE_DATA = {
+      capture: {
+        status: '● STAGE 01: STREAMING 5S CAS CHUNKS',
+        rows: [
+          ['chunk_store', 'data/blocks/d1/d7/d1d7da8a4d09d9917845b4083150ecfd03a7f238602136db'],
+          ['chunk_interval', '5.00s crash-safe WebM segment · zero data loss on power cut'],
+          ['merkle_root', 'sha256:9f84b2c1e073a615d2b8c3f14a9902e6b7c5410e19a8d3f2']
+        ]
+      },
+      voice: {
+        status: '● STAGE 02: HYBRID VOICE COMPANION ACTIVE',
+        rows: [
+          ['local_stt', 'whisper-cli · ggml-base.en.bin · 16kHz mono WAV (0 ms cloud upload)'],
+          ['llm_router', 'Ollama qwen2.5:3b (local) → OpenRouter / OpenAI fallback'],
+          ['neural_tts', 'Kokoro-82M (af_heart) · automatic macOS say fallback']
+        ]
+      },
+      sign: {
+        status: '● STAGE 03: ED25519 MANIFEST SEALED',
+        rows: [
+          ['node_identity', 'ed25519:tc_fieldlog_8a4f91c20e7b31d59c4a... (0600 local key)'],
+          ['manifest_file', 'data/manifests/log_20261216_165439_f8d15072.json'],
+          ['replication', 'append-only signed data/log.jsonl · P2P / IPFS sync ready']
+        ]
+      }
+    };
+    function renderPipe(key) {
+      const d = PIPE_DATA[key];
+      simStatus.textContent = d.status;
+      simBody.innerHTML = d.rows.map(([k, v]) =>
+        `<div class="sim-line"><span class="sim-key">${k}</span><span class="sim-val">${v}</span></div>`
+      ).join('');
+    }
+    document.querySelectorAll('.pipe-card').forEach(card => {
+      card.addEventListener('click', () => {
+        document.querySelectorAll('.pipe-card').forEach(c => c.classList.remove('active'));
+        card.classList.add('active');
+        renderPipe(card.dataset.pipe);
+      });
+    });
+    renderPipe('capture');
+  })();
+  </script>
+</body>
+</html>
