@@ -805,9 +805,33 @@
 
     async function ensureCamera() {
       if (mediaStream) return mediaStream;
+      let audioConstraint = { echoCancellation: true, noiseSuppression: true };
+      let videoConstraint = { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } };
+      try {
+        // Avoid macOS Continuity Camera hijacking a nearby iPhone mic/camera when a built-in Mac device exists
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const isContinuity = (d) => /iphone|ipad|continuity/i.test(d.label || '');
+        const isBuiltIn = (d) => /macbook|built-in|facetime|internal/i.test(d.label || '');
+        const mics = devices.filter((d) => d.kind === 'audioinput' && d.deviceId);
+        const cams = devices.filter((d) => d.kind === 'videoinput' && d.deviceId);
+        const savedMic = localStorage.getItem('fieldlog_mic_id');
+        const preferredMic =
+          (savedMic && mics.find((d) => d.deviceId === savedMic)) ||
+          mics.find((d) => isBuiltIn(d) && !isContinuity(d)) ||
+          mics.find((d) => !isContinuity(d));
+        const preferredCam =
+          cams.find((d) => isBuiltIn(d) && !isContinuity(d)) ||
+          cams.find((d) => !isContinuity(d));
+        if (preferredMic && preferredMic.deviceId !== 'default') {
+          audioConstraint = { deviceId: { ideal: preferredMic.deviceId }, echoCancellation: true, noiseSuppression: true };
+        }
+        if (preferredCam) {
+          videoConstraint = { deviceId: { ideal: preferredCam.deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } };
+        }
+      } catch (_) {}
       mediaStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: { echoCancellation: true, noiseSuppression: true }
+        video: videoConstraint,
+        audio: audioConstraint
       });
       preview.srcObject = mediaStream;
       preview.classList.add('ready');
@@ -1112,101 +1136,159 @@
         return;
       }
 
+      let activeStreamAbort = null;
+      let scheduledSources = [];
+
       try {
         const blob = new Blob(voiceChunks, { type: rec.mimeType || 'audio/webm' });
-        const res = await fetch('/api/voice/turn', { method: 'POST', body: blob });
-        if (!res.ok) throw new Error('voice turn failed');
-        if (res.status === 204) {
-          if (voiceSessionActive) startVoiceListening();
-          else setVoiceUI('idle');
-          return;
-        }
-        const wavBuf = await res.arrayBuffer();
-        if (!wavBuf || wavBuf.byteLength === 0) {
-          if (voiceSessionActive) startVoiceListening();
-          else setVoiceUI('idle');
-          return;
-        }
-        if (!voiceSessionActive) {
-          setVoiceUI('idle');
-          return;
-        }
+        activeStreamAbort = new AbortController();
+        const res = await fetch('/api/voice/turn/stream', {
+          method: 'POST',
+          body: blob,
+          signal: activeStreamAbort.signal
+        });
+        if (!res.ok || !res.body) throw new Error('stream voice turn failed');
 
         if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
         if (audioCtx.state === 'suspended') await audioCtx.resume();
 
-        const decoded = await audioCtx.decodeAudioData(wavBuf);
-        const src = audioCtx.createBufferSource();
-        src.buffer = decoded;
-
         aiGainNode = audioCtx.createGain();
         aiGainNode.gain.setValueAtTime(1.0, audioCtx.currentTime);
-        src.connect(aiGainNode);
         aiGainNode.connect(audioCtx.destination);
-        activeAudioSource = src;
 
-        setVoiceUI('speaking');
-
-        // Start Silero VAD v5 neural audio ducking + natural barge-in while AI speaks!
-        fetch('/api/voice/vad/reset', { method: 'POST' }).catch(() => {});
-        const stream = await ensureCamera();
-        const audioOnly = new MediaStream(stream.getAudioTracks());
-        let consecutiveSpeechFrames = 0;
+        let nextPlayTime = 0;
+        let startedSpeaking = false;
+        let streamDone = false;
         let isDucked = false;
         let bargedIn = false;
+        let consecutiveSpeechFrames = 0;
 
-        // Read live ducking profile configured from /dashboard (defaults: floor 0.04, thresh 0.48, frames 2)
         let duckCfg = { floor: 0.04, thresh: 0.48, frames: 2 };
         try {
           Object.assign(duckCfg, JSON.parse(localStorage.getItem('fieldlog_duck_cfg') || '{}'));
         } catch (_) {}
 
-        attachNeuralMicTap(audioOnly, (prob) => {
-          if (!voiceSessionActive || voiceState !== 'speaking' || !aiGainNode) return;
-          const t = audioCtx.currentTime;
-          if (prob >= duckCfg.thresh) {
-            consecutiveSpeechFrames += 1;
-            if (!isDucked) {
-              // Deep, snappy sidechain neural ducking
-              isDucked = true;
-              aiGainNode.gain.cancelScheduledValues(t);
-              aiGainNode.gain.setTargetAtTime(duckCfg.floor, t, 0.022);
-            }
-            if (consecutiveSpeechFrames >= duckCfg.frames && !bargedIn) {
-              // User kept talking: fade AI out and barge right into listening!
-              bargedIn = true;
-              aiGainNode.gain.cancelScheduledValues(t);
-              aiGainNode.gain.setTargetAtTime(0.0, t, 0.02);
-              setTimeout(() => {
-                try { if (activeAudioSource) activeAudioSource.stop(); } catch (_) {}
-              }, 70);
-            }
-          } else {
-            consecutiveSpeechFrames = 0;
-            if (isDucked && !bargedIn) {
-              // Brief sound/cough ended -> smoothly restore AI gain back to 1.0
-              isDucked = false;
-              aiGainNode.gain.cancelScheduledValues(t);
-              aiGainNode.gain.setTargetAtTime(1.0, t, 0.16);
-            }
+        const stopAllScheduled = () => {
+          try { if (activeStreamAbort) activeStreamAbort.abort(); } catch (_) {}
+          for (const s of scheduledSources) {
+            try { s.stop(); } catch (_) {}
           }
-        });
+          scheduledSources = [];
+        };
 
-        src.onended = () => {
+        const finishPlayback = () => {
           stopVad();
           activeAudioSource = null;
           aiGainNode = null;
           if (voiceSessionActive) {
             setTimeout(() => {
               if (voiceSessionActive) startVoiceListenTurn();
-            }, bargedIn ? 60 : 220);
+            }, bargedIn ? 60 : 180);
           } else {
             setVoiceUI('idle');
           }
         };
 
-        src.start();
-      } catch (_) {
+        const beginSpeakingState = async () => {
+          if (startedSpeaking) return;
+          startedSpeaking = true;
+          setVoiceUI('speaking');
+          fetch('/api/voice/vad/reset', { method: 'POST' }).catch(() => {});
+          const stream = await ensureCamera();
+          const audioOnly = new MediaStream(stream.getAudioTracks());
+          attachNeuralMicTap(audioOnly, (prob) => {
+            if (!voiceSessionActive || voiceState !== 'speaking' || !aiGainNode) return;
+            const t = audioCtx.currentTime;
+            if (prob >= duckCfg.thresh) {
+              consecutiveSpeechFrames += 1;
+              if (!isDucked) {
+                isDucked = true;
+                aiGainNode.gain.cancelScheduledValues(t);
+                aiGainNode.gain.setTargetAtTime(duckCfg.floor, t, 0.022);
+              }
+              if (consecutiveSpeechFrames >= duckCfg.frames && !bargedIn) {
+                bargedIn = true;
+                aiGainNode.gain.cancelScheduledValues(t);
+                aiGainNode.gain.setTargetAtTime(0.0, t, 0.02);
+                setTimeout(() => {
+                  stopAllScheduled();
+                  finishPlayback();
+                }, 65);
+              }
+            } else {
+              consecutiveSpeechFrames = 0;
+              if (isDucked && !bargedIn) {
+                isDucked = false;
+                aiGainNode.gain.cancelScheduledValues(t);
+                aiGainNode.gain.setTargetAtTime(1.0, t, 0.16);
+              }
+            }
+          });
+        };
+
+        const schedulePcmChunk = (u8) => {
+          if (bargedIn || !voiceSessionActive || !aiGainNode || u8.byteLength < 2) return;
+          const samples = Math.floor(u8.byteLength / 2);
+          const buf = audioCtx.createBuffer(1, samples, 24000);
+          const ch = buf.getChannelData(0);
+          const view = new DataView(u8.buffer, u8.byteOffset, samples * 2);
+          for (let i = 0; i < samples; i++) {
+            ch[i] = view.getInt16(i * 2, true) / 32768.0;
+          }
+          const src = audioCtx.createBufferSource();
+          src.buffer = buf;
+          src.connect(aiGainNode);
+          const startAt = Math.max(audioCtx.currentTime + 0.015, nextPlayTime);
+          src.start(startAt);
+          nextPlayTime = startAt + buf.duration;
+          activeAudioSource = src;
+          scheduledSources.push(src);
+          src.onended = () => {
+            scheduledSources = scheduledSources.filter((s) => s !== src);
+            if (streamDone && scheduledSources.length === 0 && !bargedIn) {
+              finishPlayback();
+            }
+          };
+        };
+
+        // Incremental binary frame parser: [u8 kind][u32 BE len][payload]
+        const reader = res.body.getReader();
+        let pending = new Uint8Array(0);
+        const concatU8 = (a, b) => {
+          const out = new Uint8Array(a.length + b.length);
+          out.set(a, 0);
+          out.set(b, a.length);
+          return out;
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (bargedIn || !voiceSessionActive) {
+            try { await reader.cancel(); } catch (_) {}
+            break;
+          }
+          pending = concatU8(pending, value);
+          while (pending.length >= 5) {
+            const kind = pending[0];
+            const len = ((pending[1] << 24) >>> 0) + (pending[2] << 16) + (pending[3] << 8) + pending[4];
+            if (pending.length < 5 + len) break;
+            const payload = pending.slice(5, 5 + len);
+            pending = pending.slice(5 + len);
+            if (kind === 2) {
+              await beginSpeakingState();
+              schedulePcmChunk(payload);
+            }
+          }
+        }
+        streamDone = true;
+        if (!startedSpeaking && !bargedIn) {
+          finishPlayback();
+        } else if (scheduledSources.length === 0 && !bargedIn) {
+          finishPlayback();
+        }
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
         stopVad();
         setStatus('error');
         if (voiceSessionActive) {
@@ -1218,6 +1300,53 @@
         }
       }
     }
+
+    // Optional Ultra-Low-Latency OpenAI Realtime WebRTC mode (~400ms TTFA)
+    let realtimePc = null;
+    let realtimeAudioEl = null;
+    window.fieldlogStartRealtime = async function() {
+      if (realtimePc) return { active: true };
+      const r = await fetch('/api/voice/realtime-session', { method: 'POST' });
+      if (!r.ok) throw new Error('Realtime session unavailable (set OPENAI_API_KEY)');
+      const data = await r.json();
+      const ephemeralKey = data?.client_secret?.value;
+      if (!ephemeralKey) throw new Error('Missing ephemeral realtime token');
+
+      const pc = new RTCPeerConnection();
+      realtimePc = pc;
+      realtimeAudioEl = document.createElement('audio');
+      realtimeAudioEl.autoplay = true;
+      pc.ontrack = (e) => { realtimeAudioEl.srcObject = e.streams[0]; };
+
+      const stream = await ensureCamera();
+      stream.getAudioTracks().forEach((track) => pc.addTrack(track, stream));
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      const sdpRes = await fetch('https://api.openai.com/v1/realtime?model=gpt-4o-realtime-preview', {
+        method: 'POST',
+        body: offer.sdp,
+        headers: {
+          Authorization: `Bearer ${ephemeralKey}`,
+          'Content-Type': 'application/sdp'
+        }
+      });
+      if (!sdpRes.ok) throw new Error('Realtime WebRTC SDP handshake failed');
+      await pc.setRemoteDescription({ type: 'answer', sdp: await sdpRes.text() });
+      setVoiceUI('speaking');
+      return { active: true, mode: 'webrtc-realtime' };
+    };
+    window.fieldlogStopRealtime = function() {
+      if (realtimePc) {
+        try { realtimePc.close(); } catch (_) {}
+        realtimePc = null;
+      }
+      if (realtimeAudioEl) {
+        realtimeAudioEl.srcObject = null;
+        realtimeAudioEl = null;
+      }
+      setVoiceUI('idle');
+    };
 
     function stopVoiceSession() {
       voiceSessionActive = false;

@@ -1,5 +1,7 @@
 use anyhow::{anyhow, Context, Result};
+use bytes::{BufMut, Bytes, BytesMut};
 use chrono::Utc;
+use futures_util::StreamExt;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -260,6 +262,24 @@ impl VoiceEngine {
     }
 
     async fn run_stt_only(&self, tmp_dir: &Path, audio_bytes: &[u8]) -> Result<String> {
+        // Fast-path: when OpenAI Whisper is active and browser sent native WAV/WebM/MP4, skip ffmpeg!
+        if self.openai_key.is_some() {
+            if let Some(ext) = Self::detect_whisper_native_ext(audio_bytes) {
+                let native_path = tmp_dir.join(format!("input.{}", ext));
+                tokio::fs::write(&native_path, audio_bytes).await?;
+                if ext == "wav" && !Self::wav_has_speech(&native_path) {
+                    info!("dropping silent/low-energy voice clip before STT");
+                    return Ok(String::new());
+                }
+                match self.transcribe_openai(&native_path, "whisper-1").await {
+                    Ok(raw) => return Ok(self.sanitize_transcript(&raw)),
+                    Err(e) => {
+                        warn!(error = %e, "OpenAI native-format STT failed, falling back to ffmpeg");
+                    }
+                }
+            }
+        }
+
         let raw_in = tmp_dir.join("input.bin");
         let wav_in = tmp_dir.join("input.wav");
         tokio::fs::write(&raw_in, audio_bytes).await?;
@@ -1030,6 +1050,305 @@ impl VoiceEngine {
         }
 
         trimmed.to_string()
+    }
+
+    fn detect_whisper_native_ext(bytes: &[u8]) -> Option<&'static str> {
+        if bytes.len() < 12 {
+            return None;
+        }
+        if &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
+            return Some("wav");
+        }
+        if bytes[0..4] == [0x1a, 0x45, 0xdf, 0xa3] {
+            return Some("webm");
+        }
+        if &bytes[4..8] == b"ftyp" {
+            return Some("mp4");
+        }
+        None
+    }
+
+    fn frame_packet(kind: u8, payload: &[u8]) -> Bytes {
+        let mut buf = BytesMut::with_capacity(5 + payload.len());
+        buf.put_u8(kind);
+        buf.put_u32(payload.len() as u32);
+        buf.put_slice(payload);
+        buf.freeze()
+    }
+
+    /// Ultra-low-latency streaming voice turn:
+    ///   1. Fast-path STT (skips ffmpeg for native WAV/WebM/MP4 when OpenAI is active)
+    ///   2. Streams LLM tokens (OpenAI SSE or Ollama NDJSON)
+    ///   3. Flushes on first sentence boundary -> streams 24kHz 16-bit LE mono PCM audio chunks
+    /// Framed binary protocol: [u8 kind][u32 BE len][payload]
+    ///   kind=1 JSON metadata, kind=2 raw 24kHz PCM16LE audio, kind=3 done JSON
+    pub async fn run_streaming_voice_turn(
+        &self,
+        audio_bytes: &[u8],
+        tx: &tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>,
+    ) -> Result<()> {
+        let transcript = self.transcribe_audio_bytes(audio_bytes).await?;
+        if transcript.trim().is_empty() {
+            let done = serde_json::json!({"type":"empty"}).to_string();
+            let _ = tx.send(Ok(Self::frame_packet(3, done.as_bytes()))).await;
+            return Ok(());
+        }
+
+        let meta = serde_json::json!({"type":"transcript","text":transcript}).to_string();
+        let _ = tx.send(Ok(Self::frame_packet(1, meta.as_bytes()))).await;
+
+        let mut messages = vec![ChatMessage {
+            role: "system".to_string(),
+            content: SYSTEM_PROMPT.to_string(),
+        }];
+        {
+            let hist = self.history.lock().await;
+            for msg in hist.iter() {
+                messages.push(msg.clone());
+            }
+        }
+        messages.push(ChatMessage {
+            role: "user".to_string(),
+            content: transcript.clone(),
+        });
+
+        // Stream LLM tokens -> sentence chunks -> concurrent PCM TTS
+        let (sent_tx, mut sent_rx) = tokio::sync::mpsc::channel::<String>(16);
+        let full_reply = if self.openai_key.is_some() {
+            let llm_fut = self.stream_openai_sentences(&messages, sent_tx);
+            let tts_fut = async {
+                while let Some(sentence) = sent_rx.recv().await {
+                    let delta = serde_json::json!({"type":"sentence","text":sentence}).to_string();
+                    let _ = tx.send(Ok(Self::frame_packet(1, delta.as_bytes()))).await;
+                    if let Err(e) = self.stream_openai_pcm(&sentence, tx).await {
+                        warn!(error = %e, "streaming PCM TTS failed for sentence");
+                    }
+                }
+            };
+            let (llm_res, _) = tokio::join!(llm_fut, tts_fut);
+            llm_res?
+        } else {
+            drop(sent_tx);
+            let reply = self.generate_reply(&transcript).await?;
+            let wav = self.synthesize_reply_wav(&reply).await?;
+            // Strip 44-byte WAV header if present and send as PCM fallback
+            let pcm = if wav.len() > 44 && &wav[0..4] == b"RIFF" {
+                &wav[44..]
+            } else {
+                &wav[..]
+            };
+            for chunk in pcm.chunks(8192) {
+                let _ = tx.send(Ok(Self::frame_packet(2, chunk))).await;
+            }
+            reply
+        };
+
+        {
+            let mut hist = self.history.lock().await;
+            hist.push_back(ChatMessage {
+                role: "user".to_string(),
+                content: transcript.clone(),
+            });
+            hist.push_back(ChatMessage {
+                role: "assistant".to_string(),
+                content: full_reply.clone(),
+            });
+            while hist.len() > 14 {
+                hist.pop_front();
+            }
+        }
+        self.archive_turn(&transcript, &full_reply);
+
+        let done = serde_json::json!({"type":"done","transcript":transcript,"reply":full_reply}).to_string();
+        let _ = tx.send(Ok(Self::frame_packet(3, done.as_bytes()))).await;
+        Ok(())
+    }
+
+    async fn stream_openai_sentences(
+        &self,
+        messages: &[ChatMessage],
+        sent_tx: tokio::sync::mpsc::Sender<String>,
+    ) -> Result<String> {
+        let key = self
+            .openai_key
+            .as_deref()
+            .ok_or_else(|| anyhow!("OPENAI_API_KEY not set"))?;
+
+        #[derive(Serialize)]
+        struct StreamReq<'a> {
+            model: &'a str,
+            messages: &'a [ChatMessage],
+            max_tokens: u32,
+            stream: bool,
+        }
+
+        let resp = self
+            .http
+            .post("https://api.openai.com/v1/chat/completions")
+            .bearer_auth(key)
+            .json(&StreamReq {
+                model: &self.openai_model,
+                messages,
+                max_tokens: 180,
+                stream: true,
+            })
+            .send()
+            .await
+            .context("failed connecting to OpenAI Chat Stream API")?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let err_text = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("OpenAI Chat Stream HTTP {}: {}", status, err_text));
+        }
+
+        let mut stream = resp.bytes_stream();
+        let mut line_buf = String::new();
+        let mut cur_sentence = String::new();
+        let mut full_reply = String::new();
+
+        while let Some(chunk_res) = stream.next().await {
+            let chunk = chunk_res?;
+            line_buf.push_str(&String::from_utf8_lossy(&chunk));
+            while let Some(nl) = line_buf.find('\n') {
+                let line = line_buf[..nl].trim().to_string();
+                line_buf.drain(..=nl);
+                let Some(data) = line.strip_prefix("data: ") else {
+                    continue;
+                };
+                if data == "[DONE]" {
+                    break;
+                }
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(data) {
+                    if let Some(tok) = v
+                        .pointer("/choices/0/delta/content")
+                        .and_then(|c| c.as_str())
+                    {
+                        full_reply.push_str(tok);
+                        cur_sentence.push_str(tok);
+
+                        let trimmed = cur_sentence.trim();
+                        let word_count = trimmed.split_whitespace().count();
+                        let ends_sentence = trimmed.ends_with('.')
+                            || trimmed.ends_with('!')
+                            || trimmed.ends_with('?')
+                            || (word_count >= 14 && (trimmed.ends_with(',') || trimmed.ends_with(';')));
+
+                        if ends_sentence && !trimmed.is_empty() {
+                            let _ = sent_tx.send(trimmed.to_string()).await;
+                            cur_sentence.clear();
+                        }
+                    }
+                }
+            }
+        }
+
+        let rem = cur_sentence.trim().to_string();
+        if !rem.is_empty() {
+            let _ = sent_tx.send(rem).await;
+        }
+        Ok(full_reply.trim().to_string())
+    }
+
+    async fn stream_openai_pcm(
+        &self,
+        text: &str,
+        tx: &tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>,
+    ) -> Result<()> {
+        let key = self
+            .openai_key
+            .as_deref()
+            .ok_or_else(|| anyhow!("OPENAI_API_KEY not set"))?;
+
+        #[derive(Serialize)]
+        struct TtsReq<'a> {
+            model: &'a str,
+            voice: &'a str,
+            input: &'a str,
+            response_format: &'a str,
+        }
+
+        let resp = self
+            .http
+            .post("https://api.openai.com/v1/audio/speech")
+            .bearer_auth(key)
+            .json(&TtsReq {
+                model: "gpt-4o-mini-tts",
+                voice: &self.openai_tts_voice,
+                input: text,
+                response_format: "pcm",
+            })
+            .send()
+            .await
+            .context("failed connecting to OpenAI PCM TTS API")?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let err_text = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("OpenAI PCM TTS HTTP {}: {}", status, err_text));
+        }
+
+        let mut stream = resp.bytes_stream();
+        let mut leftover: Option<u8> = None;
+        while let Some(chunk_res) = stream.next().await {
+            let chunk = chunk_res?;
+            if chunk.is_empty() {
+                continue;
+            }
+            // Ensure every PCM16LE frame has an even byte count
+            let mut merged = BytesMut::with_capacity(chunk.len() + 1);
+            if let Some(b) = leftover.take() {
+                merged.put_u8(b);
+            }
+            merged.put_slice(&chunk);
+            if merged.len() % 2 == 1 {
+                leftover = Some(merged.split_off(merged.len() - 1)[0]);
+            }
+            if !merged.is_empty() {
+                if tx.send(Ok(Self::frame_packet(2, &merged))).await.is_err() {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Mint a short-lived ephemeral OpenAI Realtime WebRTC session token
+    /// so the browser can connect directly over WebRTC (~400ms TTFA) without seeing OPENAI_API_KEY.
+    pub async fn create_realtime_session(&self) -> Result<serde_json::Value> {
+        let key = self
+            .openai_key
+            .as_deref()
+            .ok_or_else(|| anyhow!("OPENAI_API_KEY not configured on server"))?;
+
+        let body = serde_json::json!({
+            "model": "gpt-4o-realtime-preview",
+            "voice": self.openai_tts_voice,
+            "instructions": SYSTEM_PROMPT,
+            "turn_detection": {
+                "type": "server_vad",
+                "threshold": 0.5,
+                "prefix_padding_ms": 250,
+                "silence_duration_ms": 450
+            }
+        });
+
+        let resp = self
+            .http
+            .post("https://api.openai.com/v1/realtime/sessions")
+            .bearer_auth(key)
+            .json(&body)
+            .send()
+            .await
+            .context("failed connecting to OpenAI Realtime Sessions API")?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let err_text = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("OpenAI Realtime HTTP {}: {}", status, err_text));
+        }
+        let json: serde_json::Value = resp.json().await?;
+        Ok(json)
     }
 }
 

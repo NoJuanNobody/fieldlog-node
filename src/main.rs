@@ -196,6 +196,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/signal/poll/{node_id}", get(signal_poll))
         .route("/api/peers", get(list_peers).post(add_peer))
         .route("/api/voice/turn", post(voice_turn))
+        .route("/api/voice/turn/stream", post(voice_turn_stream))
+        .route("/api/voice/realtime-session", post(voice_realtime_session))
         .route("/api/voice/reset", post(voice_reset))
         .route("/api/voice/vad", post(voice_vad))
         .route("/api/voice/vad/reset", post(voice_vad_reset))
@@ -888,6 +890,47 @@ async fn voice_turn(
         .body(Body::from(wav))
         .map_err(internal_err)?;
     Ok(resp)
+}
+
+async fn voice_turn_stream(
+    State(state): State<Arc<AppState>>,
+    body: Bytes,
+) -> Result<Response, (StatusCode, String)> {
+    if body.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "empty audio".to_string()));
+    }
+
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(32);
+    let state_clone = Arc::clone(&state);
+    tokio::spawn(async move {
+        if let Err(e) = state_clone.voice.run_streaming_voice_turn(&body, &tx).await {
+            tracing::warn!(error = %e, "streaming voice turn failed");
+        }
+    });
+
+    let byte_stream = stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    });
+
+    let resp = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header("X-FieldLog-Audio-Format", "pcm_s16le_24000_mono")
+        .body(Body::from_stream(byte_stream))
+        .map_err(internal_err)?;
+    Ok(resp)
+}
+
+async fn voice_realtime_session(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let session = state
+        .voice
+        .create_realtime_session()
+        .await
+        .map_err(internal_err)?;
+    Ok(Json(session))
 }
 
 async fn voice_reset(State(state): State<Arc<AppState>>) -> StatusCode {
