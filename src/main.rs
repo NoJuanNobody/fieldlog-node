@@ -91,6 +91,8 @@ struct AgentRunReq {
 struct CreateEntryReq {
     #[serde(default = "default_mime")]
     mime_type: String,
+    #[serde(default)]
+    audio_mode: Option<String>,
 }
 
 fn default_mime() -> String {
@@ -179,6 +181,7 @@ async fn main() -> anyhow::Result<()> {
 
     let app = Router::new()
         .route("/", get(serve_ui))
+        .route("/favicon.ico", get(serve_favicon))
         .route("/dashboard", get(serve_dashboard))
         .route("/transcriptions", get(serve_transcriptions))
         .route("/invite", get(serve_invite))
@@ -198,6 +201,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/entries/{id}/finalize", post(finalize_entry))
         .route("/api/entries/{id}/transcribe", post(transcribe_entry))
         .route("/api/entries/{id}/stream", get(stream_entry))
+        .route("/api/entries/{id}/export.mp4", get(export_entry_mp4))
         .route("/api/blocks/{sha256}", get(get_block))
         .route("/api/sync/log", get(sync_log))
         .route("/api/transcripts", get(list_transcripts))
@@ -228,6 +232,16 @@ async fn serve_ui() -> Html<&'static str> {
     Html(INDEX_HTML)
 }
 
+async fn serve_favicon() -> Response {
+    const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#070908"/><circle cx="16" cy="16" r="7" fill="#10b981"/></svg>"##;
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "image/svg+xml")
+        .header(header::CACHE_CONTROL, "public, max-age=86400")
+        .body(Body::from(SVG))
+        .unwrap()
+}
+
 async fn serve_dashboard() -> Html<&'static str> {
     Html(DASHBOARD_HTML)
 }
@@ -236,8 +250,18 @@ async fn serve_transcriptions() -> Html<&'static str> {
     Html(TRANSCRIPTIONS_HTML)
 }
 
+fn resolve_brand_path(rel: &str) -> PathBuf {
+    let cwd_brand = PathBuf::from("brand").join(rel);
+    if cwd_brand.exists() {
+        return cwd_brand;
+    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("brand")
+        .join(rel)
+}
+
 async fn serve_epk() -> Result<Html<String>, (StatusCode, String)> {
-    let epk_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("brand/epk/index.html");
+    let epk_path = resolve_brand_path("epk/index.html");
     let html = tokio::fs::read_to_string(&epk_path)
         .await
         .map_err(not_found_err)?;
@@ -250,9 +274,7 @@ async fn serve_brand_asset(
     if rel.contains("..") {
         return Err((StatusCode::BAD_REQUEST, "invalid path".to_string()));
     }
-    let full = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("brand")
-        .join(&rel);
+    let full = resolve_brand_path(&rel);
     let bytes = tokio::fs::read(&full).await.map_err(not_found_err)?;
     let ct = if rel.ends_with(".jpg") || rel.ends_with(".jpeg") {
         "image/jpeg"
@@ -414,7 +436,7 @@ async fn create_entry(
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
     let manifest = state
         .store
-        .create_entry(req.mime_type)
+        .create_entry(req.mime_type, req.audio_mode)
         .await
         .map_err(internal_err)?;
     Ok((StatusCode::CREATED, Json(manifest)))
@@ -496,9 +518,10 @@ fn spawn_entry_transcription(state: Arc<AppState>, entry_id: String, model: Opti
                 paths.push(p);
             }
         }
+        let dual_channel = manifest.audio_mode.as_deref() == Some("mic+headphones");
         match state
             .voice
-            .transcribe_video_chunks(&paths, model.as_deref())
+            .transcribe_video_chunks(&paths, model.as_deref(), dual_channel)
             .await
         {
             Ok(text) => {
@@ -648,6 +671,86 @@ async fn stream_entry(
     }
 
     let resp = builder.body(body).map_err(internal_err)?;
+    Ok(resp)
+}
+
+/// Export an entry as a YouTube-ready H.264/AAC MP4 clip with +faststart.
+async fn export_entry_mp4(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, (StatusCode, String)> {
+    let manifest = state.store.get_entry(&id).await.map_err(not_found_err)?;
+    if manifest.chunks.is_empty() {
+        return Err((StatusCode::NOT_FOUND, "entry has no media chunks".to_string()));
+    }
+
+    let tmp_dir = env::temp_dir().join(format!("fieldlog_mp4_{}", uuid::Uuid::new_v4()));
+    tokio::fs::create_dir_all(&tmp_dir)
+        .await
+        .map_err(internal_err)?;
+    let raw_in = tmp_dir.join("input.webm");
+    let mp4_out = tmp_dir.join("clip.mp4");
+
+    let mut f = tokio::fs::File::create(&raw_in).await.map_err(internal_err)?;
+    for chunk in &manifest.chunks {
+        let p = state.store.block_path(&chunk.sha256).map_err(internal_err)?;
+        let bytes = tokio::fs::read(&p).await.map_err(internal_err)?;
+        tokio::io::AsyncWriteExt::write_all(&mut f, &bytes)
+            .await
+            .map_err(internal_err)?;
+    }
+    drop(f);
+
+    let ffmpeg_bin = env::var("FFMPEG_BIN").unwrap_or_else(|_| "ffmpeg".to_string());
+    let out = tokio::process::Command::new(&ffmpeg_bin)
+        .args([
+            "-y",
+            "-i",
+            raw_in.to_str().unwrap(),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-ac",
+            "2",
+            "-movflags",
+            "+faststart",
+            mp4_out.to_str().unwrap(),
+        ])
+        .output()
+        .await
+        .map_err(internal_err)?;
+
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).to_string();
+        let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("ffmpeg mp4 export failed: {}", err),
+        ));
+    }
+
+    let mp4_bytes = tokio::fs::read(&mp4_out).await.map_err(internal_err)?;
+    let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+
+    let resp = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "video/mp4")
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{}-youtube.mp4\"", id),
+        )
+        .header(header::CONTENT_LENGTH, mp4_bytes.len().to_string())
+        .body(Body::from(mp4_bytes))
+        .map_err(internal_err)?;
     Ok(resp)
 }
 
@@ -909,9 +1012,16 @@ async fn voice_turn(
     Ok(resp)
 }
 
+#[derive(Deserialize, Default)]
+struct VoiceQuery {
+    #[serde(default)]
+    voice: Option<String>,
+}
+
 async fn voice_turn_stream(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    Query(q): Query<VoiceQuery>,
     body: Bytes,
 ) -> Result<Response, (StatusCode, String)> {
     state.auth.require_auth(&headers)?;
@@ -921,8 +1031,13 @@ async fn voice_turn_stream(
 
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(32);
     let state_clone = Arc::clone(&state);
+    let voice_opt = q.voice;
     tokio::spawn(async move {
-        if let Err(e) = state_clone.voice.run_streaming_voice_turn(&body, &tx).await {
+        if let Err(e) = state_clone
+            .voice
+            .run_streaming_voice_turn(&body, voice_opt.as_deref(), &tx)
+            .await
+        {
             tracing::warn!(error = %e, "streaming voice turn failed");
         }
     });
@@ -944,11 +1059,12 @@ async fn voice_turn_stream(
 async fn voice_realtime_session(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    Query(q): Query<VoiceQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     state.auth.require_auth(&headers)?;
     let session = state
         .voice
-        .create_realtime_session()
+        .create_realtime_session(q.voice.as_deref())
         .await
         .map_err(internal_err)?;
     Ok(Json(session))

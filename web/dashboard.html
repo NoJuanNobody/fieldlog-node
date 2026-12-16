@@ -904,6 +904,22 @@
           </div>
         </div>
         <div class="slider-item">
+          <label>AI Voice Persona <span id="val-voice-name">coral</span></label>
+          <select id="cfg-voice-name" style="width:100%;padding:6px 8px;border-radius:8px;border:1px solid var(--border);background:var(--surface-2);color:var(--emerald);font-size:12px;font-weight:600;cursor:pointer;">
+            <option value="coral">Coral · Friendly</option>
+            <option value="verse">Verse · Dynamic</option>
+            <option value="ash">Ash · Warm Male</option>
+            <option value="ballad">Ballad · Expressive</option>
+            <option value="sage">Sage · Calm</option>
+            <option value="alloy">Alloy · Balanced</option>
+            <option value="echo">Echo · Deep Crisp</option>
+            <option value="onyx">Onyx · Studio Deep</option>
+            <option value="nova">Nova · Energetic</option>
+            <option value="shimmer">Shimmer · Soft</option>
+            <option value="fable">Fable · Narrative</option>
+          </select>
+        </div>
+        <div class="slider-item">
           <label>Duck Gain Floor <span id="val-floor">0.04</span></label>
           <input id="cfg-floor" type="range" min="0.00" max="0.40" step="0.01" value="0.04" />
         </div>
@@ -1014,6 +1030,18 @@
       return def;
     }
     const mixerState = loadMixerCfg();
+    if (!mixerState.voiceName) mixerState.voiceName = 'coral';
+    const elVoiceSelect = document.getElementById('cfg-voice-name');
+    const elVoiceNameVal = document.getElementById('val-voice-name');
+    if (elVoiceSelect) {
+      elVoiceSelect.value = mixerState.voiceName;
+      elVoiceNameVal.textContent = mixerState.voiceName;
+      elVoiceSelect.addEventListener('change', () => {
+        mixerState.voiceName = elVoiceSelect.value;
+        elVoiceNameVal.textContent = mixerState.voiceName;
+        try { localStorage.setItem(MIXER_KEY, JSON.stringify(mixerState)); } catch (_) {}
+      });
+    }
     const dashKnobEl = document.getElementById('dash-voice-knob');
     const dashKnobArc = document.getElementById('dash-knob-arc');
     const dashKnobDial = document.getElementById('dash-knob-dial');

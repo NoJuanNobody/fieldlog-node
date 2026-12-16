@@ -19,6 +19,9 @@ The user is speaking to you out loud as they record thoughts and field notes. \
 Respond naturally like an attentive friend in 1 to 3 short, spoken sentences. \
 Never use markdown, bullet points, asterisks, emojis, or formatting — only plain spoken words.";
 
+const SPEECH_ISOLATION_AF: &str =
+    "highpass=f=100,lowpass=f=7600,afftdn=nf=-24:tn=1,speechnorm=e=12.5:r=0.0001:l=1";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: String,
@@ -36,6 +39,7 @@ pub struct VoiceCapabilities {
     pub ollama_url: String,
     pub ollama_model: String,
     pub openrouter_configured: bool,
+    pub music_separation_enabled: bool,
 }
 
 pub struct VoiceEngine {
@@ -56,6 +60,10 @@ pub struct VoiceEngine {
     kokoro_bin: String,
     kokoro_voice: String,
     ffmpeg_bin: String,
+    music_separation_enabled: bool,
+    isolate_python: String,
+    isolate_script: PathBuf,
+    silero_model: PathBuf,
 }
 
 impl VoiceEngine {
@@ -88,6 +96,30 @@ impl VoiceEngine {
         let kokoro_voice = env::var("KOKORO_VOICE").unwrap_or_else(|_| "af_heart".to_string());
         let ffmpeg_bin = env::var("FFMPEG_BIN").unwrap_or_else(|_| "ffmpeg".to_string());
 
+        let home = env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        let music_separation_enabled = env::var("FIELDLOG_SEPARATE_MUSIC")
+            .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
+            .unwrap_or(true);
+        let isolate_python = env::var("FIELDLOG_VAD_PYTHON").unwrap_or_else(|_| {
+            let say_venv = format!("{}/.local/share/say/venv/bin/python", home);
+            if PathBuf::from(&say_venv).exists() {
+                say_venv
+            } else {
+                "python3".to_string()
+            }
+        });
+        let isolate_script = env::var("FIELDLOG_ISOLATE_SCRIPT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| {
+                PathBuf::from(format!(
+                    "{}/dev/fieldlog-node/scripts/speech_isolate.py",
+                    home
+                ))
+            });
+        let silero_model = env::var("SILERO_VAD_MODEL")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from(format!("{}/.cache/fieldlog/silero_vad.onnx", home)));
+
         Self {
             http: Client::builder()
                 .timeout(std::time::Duration::from_secs(60))
@@ -109,6 +141,10 @@ impl VoiceEngine {
             kokoro_bin,
             kokoro_voice,
             ffmpeg_bin,
+            music_separation_enabled,
+            isolate_python,
+            isolate_script,
+            silero_model,
         }
     }
 
@@ -149,6 +185,7 @@ impl VoiceEngine {
             ollama_url: self.ollama_url.clone(),
             ollama_model: self.ollama_model.clone(),
             openrouter_configured: self.openrouter_key.is_some(),
+            music_separation_enabled: self.music_separation_enabled,
         }
     }
 
@@ -158,10 +195,12 @@ impl VoiceEngine {
 
     /// Transcribe a full (potentially multi-hour) video field log from its content-addressed chunk files.
     /// Splits audio into 5-minute 16kHz mono WAV segments so long recordings stay under API/RAM limits.
+    /// When `dual_channel` is true, Left = Mic and Right = Headphones/System Audio, each isolated from music independently.
     pub async fn transcribe_video_chunks(
         &self,
         chunk_paths: &[PathBuf],
         stt_model: Option<&str>,
+        dual_channel: bool,
     ) -> Result<String> {
         if chunk_paths.is_empty() {
             return Ok(String::new());
@@ -169,10 +208,155 @@ impl VoiceEngine {
         let tmp_dir = env::temp_dir().join(format!("fieldlog_tx_{}", Uuid::new_v4()));
         tokio::fs::create_dir_all(&tmp_dir).await?;
         let res = self
-            .run_video_transcription(&tmp_dir, chunk_paths, stt_model)
+            .run_video_transcription(&tmp_dir, chunk_paths, stt_model, dual_channel)
             .await;
         let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
         res
+    }
+
+    /// Run neural Silero VAD v5 speech isolation to strip ducked/background music before Whisper STT.
+    /// Returns Ok(Some(isolated_path)) if speech >= 0.25s was detected, Ok(None) if pure music/silence.
+    async fn isolate_speech_for_stt(
+        &self,
+        input_wav: &Path,
+        output_wav: &Path,
+        threshold: f32,
+    ) -> Option<PathBuf> {
+        if !self.music_separation_enabled
+            || !self.isolate_script.exists()
+            || !self.silero_model.exists()
+        {
+            return if Self::wav_has_speech(input_wav) {
+                Some(input_wav.to_path_buf())
+            } else {
+                None
+            };
+        }
+
+        let out = Command::new(&self.isolate_python)
+            .arg(&self.isolate_script)
+            .arg(input_wav)
+            .arg(output_wav)
+            .arg("--threshold")
+            .arg(format!("{:.2}", threshold))
+            .env("SILERO_VAD_MODEL", &self.silero_model)
+            .output()
+            .await;
+
+        match out {
+            Ok(o) if o.status.success() && output_wav.exists() => {
+                let stdout = String::from_utf8_lossy(&o.stdout);
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(stdout.trim()) {
+                    let speech_sec = v.get("speech_sec").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                    let stripped = v
+                        .get("music_stripped_sec")
+                        .and_then(|x| x.as_f64())
+                        .unwrap_or(0.0);
+                    info!(
+                        speech_sec,
+                        music_stripped_sec = stripped,
+                        threshold,
+                        "isolated foreground speech from background/ducked music"
+                    );
+                    if speech_sec < 0.25 {
+                        return None;
+                    }
+                }
+                Some(output_wav.to_path_buf())
+            }
+            Ok(o) => {
+                warn!(
+                    stderr = %String::from_utf8_lossy(&o.stderr),
+                    "speech_isolate.py failed, falling back to vocal-filtered WAV"
+                );
+                if Self::wav_has_speech(input_wav) {
+                    Some(input_wav.to_path_buf())
+                } else {
+                    None
+                }
+            }
+            Err(e) => {
+                warn!(error = %e, "could not spawn speech_isolate.py, using vocal-filtered WAV");
+                if Self::wav_has_speech(input_wav) {
+                    Some(input_wav.to_path_buf())
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    async fn transcribe_segment_file(&self, wav_path: &Path, openai_stt: &str) -> Result<String> {
+        let text = if self.openai_key.is_some() && openai_stt != "local" {
+            match self.transcribe_openai(wav_path, openai_stt).await {
+                Ok(t) => t,
+                Err(e) => {
+                    warn!(error = %e, model = %openai_stt, "OpenAI segment STT failed, falling back to local whisper-cli");
+                    self.transcribe_whisper(wav_path).await?
+                }
+            }
+        } else {
+            self.transcribe_whisper(wav_path).await?
+        };
+        Ok(self.sanitize_transcript(&text))
+    }
+
+    fn collect_sorted_segments(tmp_dir: &Path, prefix: &str) -> Result<Vec<PathBuf>> {
+        let mut segments: Vec<PathBuf> = std::fs::read_dir(tmp_dir)?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.starts_with(prefix) && n.ends_with(".wav"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        segments.sort();
+        Ok(segments)
+    }
+
+    async fn extract_channel_segments(
+        &self,
+        combined: &Path,
+        pattern: &Path,
+        channel_pan: Option<&str>,
+    ) -> Result<()> {
+        let af = match (channel_pan, self.music_separation_enabled) {
+            (Some(pan), true) => format!("{},{}", pan, SPEECH_ISOLATION_AF),
+            (Some(pan), false) => pan.to_string(),
+            (None, true) => SPEECH_ISOLATION_AF.to_string(),
+            (None, false) => String::new(),
+        };
+
+        let mut cmd = Command::new(&self.ffmpeg_bin);
+        cmd.args(["-y", "-i", combined.to_str().unwrap(), "-vn"]);
+        if !af.is_empty() {
+            cmd.args(["-af", &af]);
+        }
+        cmd.args([
+            "-ar",
+            "16000",
+            "-ac",
+            "1",
+            "-c:a",
+            "pcm_s16le",
+            "-f",
+            "segment",
+            "-segment_time",
+            "300",
+            pattern.to_str().unwrap(),
+        ]);
+
+        let ff_out = cmd
+            .output()
+            .await
+            .context("failed to execute ffmpeg for video transcription")?;
+
+        if !ff_out.status.success() {
+            let err = String::from_utf8_lossy(&ff_out.stderr);
+            return Err(anyhow!("ffmpeg audio extract failed: {}", err));
+        }
+        Ok(())
     }
 
     async fn run_video_transcription(
@@ -180,6 +364,7 @@ impl VoiceEngine {
         tmp_dir: &Path,
         chunk_paths: &[PathBuf],
         stt_model: Option<&str>,
+        dual_channel: bool,
     ) -> Result<String> {
         let combined = tmp_dir.join("combined.webm");
         let mut out_file = tokio::fs::File::create(&combined).await?;
@@ -189,61 +374,77 @@ impl VoiceEngine {
         }
         drop(out_file);
 
-        // Extract audio into 5-minute 16kHz mono PCM WAV segments (<= 9.6 MB each, safe for OpenAI 25MB cap & IoT RAM)
-        let seg_pattern = tmp_dir.join("seg_%04d.wav");
-        let ff_out = Command::new(&self.ffmpeg_bin)
-            .args([
-                "-y",
-                "-i",
-                combined.to_str().unwrap(),
-                "-vn",
-                "-ar",
-                "16000",
-                "-ac",
-                "1",
-                "-c:a",
-                "pcm_s16le",
-                "-f",
-                "segment",
-                "-segment_time",
-                "300",
-                seg_pattern.to_str().unwrap(),
-            ])
-            .output()
-            .await
-            .context("failed to execute ffmpeg for video transcription")?;
-
-        if !ff_out.status.success() {
-            let err = String::from_utf8_lossy(&ff_out.stderr);
-            return Err(anyhow!("ffmpeg audio extract failed: {}", err));
-        }
-
-        let mut segments: Vec<PathBuf> = std::fs::read_dir(tmp_dir)?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .map(|n| n.starts_with("seg_") && n.ends_with(".wav"))
-                    .unwrap_or(false)
-            })
-            .collect();
-        segments.sort();
-
         let openai_stt = stt_model.unwrap_or("whisper-1");
-        let mut parts = Vec::with_capacity(segments.len());
-        for seg in segments {
-            let text = if self.openai_key.is_some() && openai_stt != "local" {
-                match self.transcribe_openai(&seg, openai_stt).await {
-                    Ok(t) => t,
-                    Err(e) => {
-                        warn!(error = %e, model = %openai_stt, "OpenAI segment STT failed, falling back to local whisper-cli");
-                        self.transcribe_whisper(&seg).await?
+
+        if dual_channel {
+            // Dual-channel stereo: Left (FL) = Mic, Right (FR) = Headphones / System Audio
+            let mic_pattern = tmp_dir.join("mic_%04d.wav");
+            let sys_pattern = tmp_dir.join("sys_%04d.wav");
+            let mic_ok = self
+                .extract_channel_segments(&combined, &mic_pattern, Some("pan=mono|c0=FL"))
+                .await
+                .is_ok();
+            let sys_ok = self
+                .extract_channel_segments(&combined, &sys_pattern, Some("pan=mono|c0=FR"))
+                .await
+                .is_ok();
+
+            if mic_ok && sys_ok {
+                let mic_segs = Self::collect_sorted_segments(tmp_dir, "mic_")?;
+                let sys_segs = Self::collect_sorted_segments(tmp_dir, "sys_")?;
+                let max_len = mic_segs.len().max(sys_segs.len());
+                let mut mic_parts: Vec<String> = Vec::new();
+                let mut sys_parts: Vec<String> = Vec::new();
+
+                for idx in 0..max_len {
+                    if let Some(m_seg) = mic_segs.get(idx) {
+                        let iso = tmp_dir.join(format!("iso_mic_{:04}.wav", idx));
+                        if let Some(clean) = self.isolate_speech_for_stt(m_seg, &iso, 0.42).await {
+                            let tx = self.transcribe_segment_file(&clean, openai_stt).await?;
+                            if !tx.trim().is_empty() {
+                                mic_parts.push(tx.trim().to_string());
+                            }
+                        }
+                    }
+                    if let Some(s_seg) = sys_segs.get(idx) {
+                        let iso = tmp_dir.join(format!("iso_sys_{:04}.wav", idx));
+                        // Slightly stricter threshold on headphones channel to aggressively reject ducked music beds
+                        if let Some(clean) = self.isolate_speech_for_stt(s_seg, &iso, 0.50).await {
+                            let tx = self.transcribe_segment_file(&clean, openai_stt).await?;
+                            if !tx.trim().is_empty() {
+                                sys_parts.push(tx.trim().to_string());
+                            }
+                        }
                     }
                 }
-            } else {
-                self.transcribe_whisper(&seg).await?
+
+                let mic_joined = mic_parts.join("\n\n");
+                let sys_joined = sys_parts.join("\n\n");
+                return match (mic_joined.is_empty(), sys_joined.is_empty()) {
+                    (false, false) => Ok(format!(
+                        "[Mic]\n{}\n\n[Headphones]\n{}",
+                        mic_joined, sys_joined
+                    )),
+                    (false, true) => Ok(mic_joined),
+                    (true, false) => Ok(format!("[Headphones]\n{}", sys_joined)),
+                    (true, true) => Ok(String::new()),
+                };
+            }
+        }
+
+        // Single-channel (or fallback if stereo split unavailable): vocal-band + music isolation
+        let seg_pattern = tmp_dir.join("seg_%04d.wav");
+        self.extract_channel_segments(&combined, &seg_pattern, None)
+            .await?;
+
+        let segments = Self::collect_sorted_segments(tmp_dir, "seg_")?;
+        let mut parts = Vec::with_capacity(segments.len());
+        for (idx, seg) in segments.into_iter().enumerate() {
+            let iso = tmp_dir.join(format!("iso_seg_{:04}.wav", idx));
+            let Some(clean) = self.isolate_speech_for_stt(&seg, &iso, 0.45).await else {
+                continue;
             };
-            let text = self.sanitize_transcript(&text);
+            let text = self.transcribe_segment_file(&clean, openai_stt).await?;
             if !text.trim().is_empty() {
                 parts.push(text.trim().to_string());
             }
@@ -262,7 +463,8 @@ impl VoiceEngine {
     }
 
     async fn run_stt_only(&self, tmp_dir: &Path, audio_bytes: &[u8]) -> Result<String> {
-        // Fast-path: when OpenAI Whisper is active and browser sent native WAV/WebM/MP4, skip ffmpeg!
+        // Ultra-fast path for live voice turns: send native WAV/WebM/MP4 directly to OpenAI STT,
+        // skipping ffmpeg + Python Silero subprocess startup (saves 1.5-3.0s per turn).
         if self.openai_key.is_some() {
             if let Some(ext) = Self::detect_whisper_native_ext(audio_bytes) {
                 let native_path = tmp_dir.join(format!("input.{}", ext));
@@ -282,13 +484,16 @@ impl VoiceEngine {
 
         let raw_in = tmp_dir.join("input.bin");
         let wav_in = tmp_dir.join("input.wav");
+        let wav_iso = tmp_dir.join("input_iso.wav");
         tokio::fs::write(&raw_in, audio_bytes).await?;
 
-        let ff_status = Command::new(&self.ffmpeg_bin)
+        let mut ff_cmd = Command::new(&self.ffmpeg_bin);
+        ff_cmd.args(["-y", "-i", raw_in.to_str().unwrap()]);
+        if self.music_separation_enabled {
+            ff_cmd.args(["-af", SPEECH_ISOLATION_AF]);
+        }
+        let ff_status = ff_cmd
             .args([
-                "-y",
-                "-i",
-                raw_in.to_str().unwrap(),
                 "-ar",
                 "16000",
                 "-ac",
@@ -306,21 +511,21 @@ impl VoiceEngine {
             return Err(anyhow!("ffmpeg transcode failed: {}", err));
         }
 
-        if !Self::wav_has_speech(&wav_in) {
-            info!("dropping silent/low-energy voice clip before STT");
+        let Some(stt_target) = self.isolate_speech_for_stt(&wav_in, &wav_iso, 0.42).await else {
+            info!("dropping music-only/silent voice clip before STT");
             return Ok(String::new());
-        }
+        };
 
         let raw = if self.openai_key.is_some() {
-            match self.transcribe_openai(&wav_in, "whisper-1").await {
+            match self.transcribe_openai(&stt_target, "whisper-1").await {
                 Ok(t) => t,
                 Err(e) => {
                     warn!(error = %e, "OpenAI STT failed, falling back to local whisper-cli");
-                    self.transcribe_whisper(&wav_in).await?
+                    self.transcribe_whisper(&stt_target).await?
                 }
             }
         } else {
-            self.transcribe_whisper(&wav_in).await?
+            self.transcribe_whisper(&stt_target).await?
         };
         Ok(self.sanitize_transcript(&raw))
     }
@@ -1076,15 +1281,40 @@ impl VoiceEngine {
         buf.freeze()
     }
 
+    pub fn resolve_openai_voice<'a>(&'a self, requested: Option<&'a str>) -> &'a str {
+        const VALID: &[&str] = &[
+            "alloy", "ash", "ballad", "coral", "echo", "fable", "onyx", "nova", "sage", "shimmer", "verse",
+        ];
+        if let Some(v) = requested.map(|s| s.trim()) {
+            if let Some(&matched) = VALID.iter().find(|&&x| x.eq_ignore_ascii_case(v)) {
+                return matched;
+            }
+        }
+        &self.openai_tts_voice
+    }
+
+    pub fn resolve_kokoro_voice<'a>(&'a self, requested: Option<&'a str>) -> &'a str {
+        const VALID: &[&str] = &[
+            "af_heart", "af_bella", "af_nova", "af_sky", "am_adam", "am_michael", "bf_emma", "bm_george",
+        ];
+        if let Some(v) = requested.map(|s| s.trim()) {
+            if let Some(&matched) = VALID.iter().find(|&&x| x.eq_ignore_ascii_case(v)) {
+                return matched;
+            }
+        }
+        &self.kokoro_voice
+    }
+
     /// Ultra-low-latency streaming voice turn:
-    ///   1. Fast-path STT (skips ffmpeg for native WAV/WebM/MP4 when OpenAI is active)
+    ///   1. Fast-path STT (skips ffmpeg & Python subprocess for native WAV/WebM/MP4 when OpenAI is active)
     ///   2. Streams LLM tokens (OpenAI SSE or Ollama NDJSON)
-    ///   3. Flushes on first sentence boundary -> streams 24kHz 16-bit LE mono PCM audio chunks
+    ///   3. Flushes on first clause/sentence boundary -> streams 24kHz 16-bit LE mono PCM audio chunks
     /// Framed binary protocol: [u8 kind][u32 BE len][payload]
     ///   kind=1 JSON metadata, kind=2 raw 24kHz PCM16LE audio, kind=3 done JSON
     pub async fn run_streaming_voice_turn(
         &self,
         audio_bytes: &[u8],
+        voice_override: Option<&str>,
         tx: &tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>,
     ) -> Result<()> {
         let transcript = self.transcribe_audio_bytes(audio_bytes).await?;
@@ -1120,7 +1350,7 @@ impl VoiceEngine {
                 while let Some(sentence) = sent_rx.recv().await {
                     let delta = serde_json::json!({"type":"sentence","text":sentence}).to_string();
                     let _ = tx.send(Ok(Self::frame_packet(1, delta.as_bytes()))).await;
-                    if let Err(e) = self.stream_openai_pcm(&sentence, tx).await {
+                    if let Err(e) = self.stream_openai_pcm(&sentence, voice_override, tx).await {
                         warn!(error = %e, "streaming PCM TTS failed for sentence");
                     }
                 }
@@ -1131,7 +1361,6 @@ impl VoiceEngine {
             drop(sent_tx);
             let reply = self.generate_reply(&transcript).await?;
             let wav = self.synthesize_reply_wav(&reply).await?;
-            // Strip 44-byte WAV header if present and send as PCM fallback
             let pcm = if wav.len() > 44 && &wav[0..4] == b"RIFF" {
                 &wav[44..]
             } else {
@@ -1189,7 +1418,7 @@ impl VoiceEngine {
             .json(&StreamReq {
                 model: &self.openai_model,
                 messages,
-                max_tokens: 180,
+                max_tokens: 130,
                 stream: true,
             })
             .send()
@@ -1232,7 +1461,11 @@ impl VoiceEngine {
                         let ends_sentence = trimmed.ends_with('.')
                             || trimmed.ends_with('!')
                             || trimmed.ends_with('?')
-                            || (word_count >= 14 && (trimmed.ends_with(',') || trimmed.ends_with(';')));
+                            || (word_count >= 6
+                                && (trimmed.ends_with(',')
+                                    || trimmed.ends_with(';')
+                                    || trimmed.ends_with(':')
+                                    || trimmed.ends_with('—')));
 
                         if ends_sentence && !trimmed.is_empty() {
                             let _ = sent_tx.send(trimmed.to_string()).await;
@@ -1253,6 +1486,7 @@ impl VoiceEngine {
     async fn stream_openai_pcm(
         &self,
         text: &str,
+        voice_override: Option<&str>,
         tx: &tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>,
     ) -> Result<()> {
         let key = self
@@ -1268,13 +1502,14 @@ impl VoiceEngine {
             response_format: &'a str,
         }
 
+        let voice_name = self.resolve_openai_voice(voice_override);
         let resp = self
             .http
             .post("https://api.openai.com/v1/audio/speech")
             .bearer_auth(key)
             .json(&TtsReq {
                 model: "gpt-4o-mini-tts",
-                voice: &self.openai_tts_voice,
+                voice: voice_name,
                 input: text,
                 response_format: "pcm",
             })
@@ -1314,13 +1549,14 @@ impl VoiceEngine {
     }
 
     /// Mint a short-lived ephemeral OpenAI Realtime WebRTC session token
-    /// so the browser can connect directly over WebRTC (~400ms TTFA) without seeing OPENAI_API_KEY.
-    pub async fn create_realtime_session(&self) -> Result<serde_json::Value> {
+    /// so the browser can connect directly over WebRTC (~350ms TTFA) without seeing OPENAI_API_KEY.
+    pub async fn create_realtime_session(&self, voice_override: Option<&str>) -> Result<serde_json::Value> {
         let key = self
             .openai_key
             .as_deref()
             .ok_or_else(|| anyhow!("OPENAI_API_KEY not configured on server"))?;
 
+        let voice_name = self.resolve_openai_voice(voice_override);
         let body = serde_json::json!({
             "session": {
                 "type": "realtime",
@@ -1328,7 +1564,7 @@ impl VoiceEngine {
                 "instructions": SYSTEM_PROMPT,
                 "audio": {
                     "output": {
-                        "voice": self.openai_tts_voice
+                        "voice": voice_name
                     }
                 }
             }

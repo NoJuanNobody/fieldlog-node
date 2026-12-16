@@ -273,6 +273,32 @@
       color: #8b9e93;
     }
 
+    .voice-select-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 8px;
+      margin-bottom: 8px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      font-size: 11px;
+      color: #cbd5e1;
+    }
+
+    .voice-select {
+      background: #0d1411;
+      color: #34d399;
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      border-radius: 6px;
+      padding: 3px 6px;
+      font-size: 11px;
+      font-weight: 600;
+      outline: none;
+      cursor: pointer;
+    }
+
     .rotary-knob {
       width: 52px;
       height: 52px;
@@ -1151,7 +1177,7 @@
     let liveMusicDuckNode = null;
     let duckMeterRaf = null;
 
-    let mixerCfg = { micGain: 1.7, voiceBoost: 1.7, sysGain: 1.0, musicGain: 0.35, musicEnabled: true, autoDuckMusic: true };
+    let mixerCfg = { micGain: 1.7, voiceBoost: 1.7, voiceName: 'coral', fastRealtime: true, sysGain: 1.0, musicGain: 0.35, musicEnabled: true, autoDuckMusic: true };
     try {
       const savedMixer = JSON.parse(localStorage.getItem('fieldlog_mixer_cfg') || '{}');
       Object.assign(mixerCfg, savedMixer);
@@ -1159,7 +1185,27 @@
         mixerCfg.voiceBoost = 1.7;
         if (savedMixer.micGain === undefined || savedMixer.micGain === 1.0) mixerCfg.micGain = 1.7;
       }
+      if (!mixerCfg.voiceName) mixerCfg.voiceName = 'coral';
+      if (mixerCfg.fastRealtime === undefined) mixerCfg.fastRealtime = true;
     } catch (_) {}
+
+    const VOICE_OPTIONS = [
+      ['coral', 'Coral · Friendly'],
+      ['verse', 'Verse · Dynamic'],
+      ['ash', 'Ash · Warm Male'],
+      ['ballad', 'Ballad · Expressive'],
+      ['sage', 'Sage · Calm'],
+      ['alloy', 'Alloy · Balanced'],
+      ['echo', 'Echo · Deep Crisp'],
+      ['onyx', 'Onyx · Studio Deep'],
+      ['nova', 'Nova · Energetic'],
+      ['shimmer', 'Shimmer · Soft'],
+      ['fable', 'Fable · Narrative'],
+    ];
+
+    function getSelectedVoice() {
+      return mixerCfg.voiceName || 'coral';
+    }
 
     let realtimeGainNode = null;
 
@@ -1292,6 +1338,28 @@
       }, { passive: false });
       knobEl.addEventListener('dblclick', () => setVoiceBoost(1.7));
       mixerList.appendChild(knobPanel);
+
+      // Voice Persona Picker (11 OpenAI voices) + Realtime Fast Mode toggle
+      const voiceRow = document.createElement('div');
+      voiceRow.className = 'voice-select-row';
+      const vOptsHtml = VOICE_OPTIONS.map(([id, label]) =>
+        `<option value="${id}" ${getSelectedVoice() === id ? 'selected' : ''}>${label}</option>`
+      ).join('');
+      voiceRow.innerHTML = `<span>🗣️ AI Voice</span><select class="voice-select">${vOptsHtml}</select>`;
+      voiceRow.querySelector('select').addEventListener('change', (ev) => {
+        mixerCfg.voiceName = ev.target.value;
+        saveMixerCfg();
+      });
+      mixerList.appendChild(voiceRow);
+
+      const rtRow = document.createElement('label');
+      rtRow.className = 'mixer-row';
+      rtRow.innerHTML = `<span>⚡ Ultra-Fast Realtime Voice</span><input type="checkbox" ${mixerCfg.fastRealtime !== false ? 'checked' : ''} />`;
+      rtRow.querySelector('input').addEventListener('change', (ev) => {
+        mixerCfg.fastRealtime = ev.target.checked;
+        saveMixerCfg();
+      });
+      mixerList.appendChild(rtRow);
 
       // Bus Volume Sliders (Mics, System/Calls, Music Apps)
       const addSlider = (label, key, maxVal) => {
@@ -2171,7 +2239,8 @@
       try {
         const blob = new Blob(voiceChunks, { type: rec.mimeType || 'audio/webm' });
         activeStreamAbort = new AbortController();
-        const res = await fetch('/api/voice/turn/stream', {
+        const vParam = encodeURIComponent(getSelectedVoice());
+        const res = await fetch(`/api/voice/turn/stream?voice=${vParam}`, {
           method: 'POST',
           body: blob,
           signal: activeStreamAbort.signal
@@ -2342,7 +2411,8 @@
     let realtimeAudioEl = null;
     window.fieldlogStartRealtime = async function() {
       if (realtimePc) return { active: true };
-      const r = await fetch('/api/voice/realtime-session', { method: 'POST' });
+      const vParam = encodeURIComponent(getSelectedVoice());
+      const r = await fetch(`/api/voice/realtime-session?voice=${vParam}`, { method: 'POST' });
       if (!r.ok) throw new Error('Realtime session unavailable (set OPENAI_API_KEY)');
       const data = await r.json();
       const ephemeralKey = data?.value || data?.client_secret?.value;
@@ -2418,11 +2488,26 @@
     }
 
     async function toggleVoice() {
+      if (realtimePc) {
+        window.fieldlogStopRealtime();
+        chime(340, 0.09, 0.05);
+        return;
+      }
       if (voiceSessionActive) {
         stopVoiceSession();
       } else {
-        voiceSessionActive = true;
         chime(600, 0.08, 0.05);
+        // Ultra-fast path: try OpenAI Realtime WebRTC (~350ms latency) first when enabled
+        if (mixerCfg.fastRealtime !== false) {
+          try {
+            setVoiceUI('thinking');
+            await window.fieldlogStartRealtime();
+            return;
+          } catch (_) {
+            // Fall through seamlessly to fast streaming PCM pipeline / local Ollama
+          }
+        }
+        voiceSessionActive = true;
         await startVoiceListenTurn();
       }
     }
