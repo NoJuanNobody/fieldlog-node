@@ -1,0 +1,104 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>FieldLog · Voice Lab</title>
+<style>
+*{box-sizing:border-box}body{margin:5vh auto;background:#f5f4ed;color:#192e29;font:16px/1.5 system-ui;width:min(94%,1000px)}h1{font:normal clamp(36px,5vw,64px) Georgia;margin:12px 0}h2{font:normal 31px Georgia;margin:10px 0}small,b{font:600 12px monospace;letter-spacing:1px}section,article{border:1px solid #c9d2ca;border-radius:18px;padding:22px;background:white}main{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:16px 0}article{min-width:0;background:#deece5}article+article{background:#fae8cd}textarea{font:inherit;width:100%;border:0;border-bottom:1px solid #ccc;resize:vertical;margin-bottom:10px}button{padding:11px 18px;border-radius:30px;border:0;font:600 15px system-ui;background:#193e34;color:white;cursor:pointer;margin:4px 0}button:disabled{opacity:.45}button:hover{background:#38634a}#record{background:#eaece6;color:#193e34}audio{width:100%;height:38px}p{margin:8px 0 14px}output{display:block;font:600 19px monospace;margin:18px 0}footer{color:#52645d;font-size:14px}#msg{margin-left:10px}a{color:inherit}@media(max-width:650px){main{grid-template-columns:1fr}}
+</style>
+<small>FIELDLOG &nbsp; / &nbsp; VOICE LAB</small>
+<h1>One prompt, two voices</h1>
+<section><textarea aria-label="Shared prompt" maxlength=600 rows=2>Turn this field note into a next step. The west sensor went offline twice after the rain. Morgan is available tomorrow.</textarea>
+<audio id=clip controls hidden></audio>
+<button id=record>Record instead · 20s</button> <button id=both>Run both</button> <span id=msg></span>
+<p>Record locally or type above. Running a trial sends the input to OpenAI using FieldLog’s key and incurs API charges.</p></section>
+<main></main>
+<section><small>FACTORY REVIEW · RECORDED PAIRS ONLY</small>
+<p>Play both replies. Did B complete the task? Rate B’s voice from 1 (poor) to 5 (excellent).</p>
+<select id="pass" aria-label="Task completion"><option value="">Task result</option><option value="yes">Passed</option><option value="no">Failed</option></select>
+<select id="rating" aria-label="Voice quality"><option value="">Quality</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select>
+<button id="score">Save score</button> <button id="download">Export JSON</button>
+<p id="count"></p><small>Scores stay in this browser. Export before switching devices.</small></section>
+<footer>Each trial starts fresh. Timing includes connection and full audio generation. This isolated comparison has no FieldLog history, tools or background listening. Live sessions can cost more. Estimates use <a href="https://platform.openai.com/docs/pricing" target="_blank" rel="noreferrer">standard rates</a> without cache discounts. Transcription is estimated by duration. Replay is free.</footer>
+<script>
+const q=s=>document.querySelector(s), token=location.hash.slice(1),msg=q('#msg'),rec=q('#record'),box=q('textarea'),clip=q('#clip')
+let audio='',recorder,timer
+for(const [id,title,detail] of [['a','Realtime','GPT-Realtime · native audio reply'],['b','Economy','Mini transcription · GPT-4o mini · Kokoro']]){
+ const card=document.createElement('article')
+ card.id=id
+ card.innerHTML='<small>VERSION '+id.toUpperCase()+'</small><h2>'+title+'</h2><p>'+detail+'</p><button>Run '+id.toUpperCase()+'</button><output>Ready</output><p class="reply"></p><audio controls hidden></audio><div></div>'
+ q('main').append(card);card.querySelector('button').onclick=()=>run([id])
+}
+let pair=null
+const records=JSON.parse(localStorage.getItem('fieldlog-trials-v1')||'[]')
+function count(){q('#count').textContent=records.length+' / 20 scored comparisons'}
+count()
+q('#score').onclick=()=>{
+ if(!pair||!q('#rating').value||!q('#pass').value){q('#count').textContent='Record and run both, then choose both ratings.';return}
+ records.push({...pair,quality:Number(q('#rating').value),passed:q('#pass').value==='yes'})
+ localStorage.setItem('fieldlog-trials-v1',JSON.stringify(records));pair=null;count()
+}
+q('#download').onclick=()=>{
+ const a=document.createElement('a')
+ a.href=URL.createObjectURL(new Blob([JSON.stringify(records,null,2)],{type:'application/json'}))
+ a.download='voice-trials.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+}
+function reset(){
+ pair=null
+ audio='';msg.textContent=''
+ for(const a of document.querySelectorAll('audio')){a.pause();if(a.src.startsWith('blob:'))URL.revokeObjectURL(a.src);a.removeAttribute('src');a.hidden=true}
+ for(const e of document.querySelectorAll('output'))e.textContent='Ready'
+ for(const e of document.querySelectorAll('.reply,article div'))e.textContent=''
+}
+box.oninput=reset
+function lock(v){for(const b of document.querySelectorAll('button,textarea'))b.disabled=v}
+rec.onclick=async()=>{
+ if(recorder?.state==='recording'){recorder.stop();return}
+ lock(true);let stream
+ try{
+ stream=await navigator.mediaDevices.getUserMedia({audio:true})
+ const chunks=[]
+ recorder=new MediaRecorder(stream)
+ recorder.ondataavailable=e=>chunks.push(e.data)
+ recorder.onstop=async()=>{
+ clearTimeout(timer);stream.getTracks().forEach(t=>t.stop());rec.disabled=true
+ try{
+ const blob=new Blob(chunks,{type:recorder.mimeType})
+ const ctx=new OfflineAudioContext(1,1,24000)
+ const decoded=await ctx.decodeAudioData(await blob.arrayBuffer())
+ const samples=decoded.getChannelData(0).slice(0,480000)
+ const pcm=Int16Array.from(samples,x=>Math.max(-1,Math.min(x,1))*32767)
+ const bytes=new Uint8Array(pcm.buffer)
+ let s=''
+ for(let i=0;i<bytes.length;i+=8192)s+=String.fromCharCode(...bytes.subarray(i,i+8192))
+ reset();box.value='';box.placeholder='Using recorded clip. Type here to replace it.'
+ audio=btoa(s);clip.src=URL.createObjectURL(blob);clip.hidden=false;msg.textContent=(samples.length/24000).toFixed(1)+'s recorded'
+ }catch(e){msg.textContent=e.message}finally{rec.textContent='Record instead · 20s';lock(false)}
+ }
+ recorder.start();rec.disabled=false;rec.textContent='Stop recording';timer=setTimeout(()=>{if(recorder.state==='recording')recorder.stop()},20000)
+ }catch(e){stream?.getTracks().forEach(t=>t.stop());lock(false);msg.textContent=e.message}
+}
+window.onpagehide=()=>recorder?.stream.getTracks().forEach(t=>t.stop())
+async function run(ids){
+ if(!audio&&!box.value.trim()){msg.textContent='Enter a prompt';return}
+ lock(true);msg.textContent='';const costs=[],sample={id:crypto.randomUUID()}
+ pair=null;q('#rating').value='';q('#pass').value=''
+ try{
+ for(const id of ids){
+ const el=s=>q('#'+id+' '+s),out=el('output'),player=el('audio')
+ player.pause();player.hidden=true;el('.reply').textContent='';el('div').textContent=''
+ out.textContent='Generating…'
+ const start=performance.now()
+ try{
+ const r=await fetch('/'+id,{method:'POST',headers:{Authorization:token},body:JSON.stringify({audio,text:box.value})})
+ if(!r.ok)throw Error(await r.text())
+ const d=await r.json()
+ out.textContent='~$'+d.cost.toFixed(5)+' · '+((performance.now()-start)/1000).toFixed(1)+'s'
+ el('.reply').textContent=d.text
+ el('div').textContent=d.warning||(audio&&d.prompt?'Heard “'+d.prompt+'”':'')
+ if(d.audio){player.src='data:audio/wav;base64,'+d.audio;player.hidden=false;costs.push(d.cost)
+ sample[id+'_usd']=d.cost;sample[id+'_ms']=performance.now()-start
+ if(audio&&costs.length===2)pair=sample}
+ }catch(e){out.textContent=e.message}
+ }
+ if(costs.length===2&&costs[0]>0)msg.textContent='B costs '+(100*costs[1]/costs[0]).toFixed(1)+'% of A on this trial'
+ }finally{lock(false)}
+}
+q('#both').onclick=()=>run(['a','b'])
+</script>

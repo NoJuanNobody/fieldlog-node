@@ -39,6 +39,9 @@ pub struct EntryManifest {
     pub transcript: Option<String>,
     #[serde(default)]
     pub transcript_status: Option<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_mode: Option<String>,
     pub manifest_hash: String,
     pub signature: String,
 }
@@ -250,7 +253,11 @@ impl CasStore {
     }
 
     /// Create a new video field-log entry ready to receive streaming chunks.
-    pub async fn create_entry(&self, mime_type: String) -> Result<EntryManifest> {
+    pub async fn create_entry(
+        &self,
+        mime_type: String,
+        audio_mode: Option<String>,
+    ) -> Result<EntryManifest> {
         let _guard = self.write_lock.lock().await;
         let now = Utc::now();
         let prev_hash = self.read_last_log_event()?.map(|e| e.manifest_hash);
@@ -275,6 +282,7 @@ impl CasStore {
             poster_sha256: None,
             transcript: None,
             transcript_status: None,
+            audio_mode,
             manifest_hash: String::new(),
             signature: String::new(),
         };
@@ -423,7 +431,10 @@ mod tests {
         let identity = NodeIdentity::load_or_create(&tmp_dir.join("identity.key")).unwrap();
         let store = CasStore::open(&tmp_dir, identity).unwrap();
 
-        let entry = store.create_entry("video/webm".to_string()).await.unwrap();
+        let entry = store
+            .create_entry("video/webm".to_string(), Some("mic+headphones".to_string()))
+            .await
+            .unwrap();
         assert!(!entry.finalized);
 
         let (m1, c1) = store
