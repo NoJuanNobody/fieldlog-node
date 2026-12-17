@@ -1,0 +1,584 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 05e1550..886e7bc 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -354,9 +354,9 @@ checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
+ 
+ [[package]]
+ name = "form_urlencoded"
+-version = "1.2.2"
++version = "1.2.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
++checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
+ dependencies = [
+  "percent-encoding",
+ ]
+@@ -1207,9 +1207,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "serde_json"
+-version = "1.0.154"
++version = "1.0.157"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
++checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
+ dependencies = [
+  "itoa",
+  "memchr",
+@@ -1603,9 +1603,9 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
+ 
+ [[package]]
+ name = "url"
+-version = "2.5.8"
++version = "2.5.9"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
++checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
+ dependencies = [
+  "form_urlencoded",
+  "idna",
+diff --git a/src/agent.rs b/src/agent.rs
+index fb4683c..374237a 100644
+--- a/src/agent.rs
++++ b/src/agent.rs
+@@ -278,7 +278,15 @@ impl AgentHarness {
+         Ok(resolved)
+     }
+ 
++    fn desktop_allowed(name: &str) -> bool {
++        name == "list_field_logs"
++    }
++
+     async fn execute_tool(&self, name: &str, args: &Value) -> Result<String> {
++        if !Self::desktop_allowed(name) {
++            tracing::warn!("policy denied agent tool");
++            return Err(anyhow!("Tool unavailable in desktop review profile"));
++        }
+         match name {
+             "list_dir" => {
+                 let path = self.resolve_safe_path(args["path"].as_str().unwrap_or("."))?;
+@@ -619,6 +627,14 @@ impl AgentHarness {
+     }
+ 
+     fn tool_definitions() -> Value {
++        let mut schema = Self::complete_schema();
++        if let Some(tools) = schema.as_array_mut() {
++            tools.retain(|s| Self::desktop_allowed(s["function"]["name"].as_str().unwrap_or("")));
++        }
++        schema
++    }
++
++    fn complete_schema() -> Value {
+         json!([
+             {
+                 "type": "function",
+@@ -752,3 +768,13 @@ impl AgentHarness {
+         ])
+     }
+ }
++
++#[test]
++fn desktop_policy_rejects_privileged_requests() {
++    let schema = AgentHarness::tool_definitions();
++    assert_eq!(schema.as_array().unwrap().len(), 1);
++    assert_eq!(schema[0]["function"]["name"], "list_field_logs");
++    for name in ["run_command", "write_file", "fetch_url", "unknown"] {
++        assert!(!AgentHarness::desktop_allowed(name));
++    }
++}
+diff --git a/src/auth.rs b/src/auth.rs
+index a7d3a86..d008d14 100644
+--- a/src/auth.rs
++++ b/src/auth.rs
+@@ -20,7 +20,7 @@ pub struct AuthGate {
+ }
+ 
+ impl AuthGate {
+-    pub fn from_env(data_dir: &Path, fallback_seed: &[u8]) -> Self {
++    pub fn from_env(data_dir: &Path, _fallback_seed: &[u8]) -> Self {
+         let mut allowlist: HashSet<String> = env::var("FIELDLOG_ALLOWLIST")
+             .unwrap_or_default()
+             .split(',')
+@@ -47,12 +47,7 @@ impl AuthGate {
+             .ok()
+             .filter(|s| !s.trim().is_empty())
+             .map(|s| s.into_bytes())
+-            .unwrap_or_else(|| {
+-                let mut h = Sha256::new();
+-                h.update(b"fieldlog-auth-v1:");
+-                h.update(fallback_seed);
+-                h.finalize().to_vec()
+-            });
++            .unwrap_or_else(|| rand::random::<[u8;32]>().to_vec());
+ 
+         Self {
+             allowlist: Arc::new(RwLock::new(allowlist)),
+@@ -108,11 +103,8 @@ impl AuthGate {
+         if !self.allowlist.read().unwrap().contains(&norm) {
+             return false;
+         }
+-        if let Some(expected) = &self.invite_code {
+-            constant_time_eq(passcode.trim().as_bytes(), expected.as_bytes())
+-        } else {
+-            true
+-        }
++        if !self.verify_invite_code(passcode) { return false; }
++        true
+     }
+ 
+     pub fn issue_session_cookie(&self, email: &str, secure: bool) -> String {
+@@ -193,3 +185,16 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+     }
+     diff == 0
+ }
++
++#[test]
++fn desktop_login_requires_membership_and_code() {
++    let gate = AuthGate {
++        allowlist: Arc::new(RwLock::new(HashSet::from(["demo@example.invalid".to_string()]))),
++        allowlist_file: PathBuf::new(),
++        invite_code: Some("fixture".into()),
++        secret: vec![1;32],
++    };
++    assert!(!gate.verify_credentials("demo@example.invalid",""));
++    assert!(!gate.verify_credentials("other@example.invalid","fixture"));
++    assert!(gate.verify_credentials("demo@example.invalid","fixture"));
++}
+diff --git a/src/guard.rs b/src/guard.rs
+new file mode 100644
+index 0000000..44e5a8d
+--- /dev/null
++++ b/src/guard.rs
+@@ -0,0 +1,54 @@
++// Desktop release profile. Loopback is a single-user trust boundary.
++use axum::{
++    extract::Request,
++    http::{HeaderMap, StatusCode},
++    middleware::Next,
++    response::Response,
++};
++pub fn trusted(h: &HeaderMap, port: u16) -> bool {
++    let Ok(host) = h.get("host").map(|v| v.to_str()).unwrap_or(Ok("")) else {
++        return false;
++    };
++    if !["localhost", "127.0.0.1", "[::1]"]
++        .iter()
++        .any(|name| host == format!("{name}:{port}"))
++    {
++        return false;
++    }
++    if h.get_all("origin").iter().count() > 1 {
++        return false;
++    }
++    match h.get("origin") {
++        Some(origin) => origin.as_bytes() == format!("http://{host}").as_bytes(),
++        None => true,
++    }
++}
++pub async fn guard(req: Request, next: Next, port: u16) -> Result<Response, StatusCode> {
++    if !trusted(req.headers(), port) {
++        tracing::warn!("policy denied untrusted browser origin or host");
++        return Err(StatusCode::FORBIDDEN);
++    }
++    let mut response = next.run(req).await;
++    response
++        .headers_mut()
++        .insert("x-frame-options", "DENY".parse().unwrap());
++    response
++        .headers_mut()
++        .insert("x-content-type-options", "nosniff".parse().unwrap());
++    Ok(response)
++}
++#[test]
++fn browser_boundary() {
++    let mut h = HeaderMap::new();
++    assert!(!trusted(&h, 8787));
++    h.insert("host", "localhost:8787".parse().unwrap());
++    assert!(trusted(&h, 8787));
++    for o in ["null", "https://foreign.invalid", "http://localhost:8080"] {
++        h.insert("origin", o.parse().unwrap());
++        assert!(!trusted(&h, 8787));
++    }
++    h.insert("origin", "http://localhost:8787".parse().unwrap());
++    assert!(trusted(&h, 8787));
++    h.insert("host", "foreign.invalid:8787".parse().unwrap());
++    assert!(!trusted(&h, 8787));
++}
+diff --git a/src/main.rs b/src/main.rs
+index 6b01ba8..f083baa 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,3 +1,5 @@
++mod guard;
++mod tiers;
+ mod agent;
+ mod auth;
+ mod identity;
+@@ -25,7 +27,7 @@ use std::net::SocketAddr;
+ use std::path::PathBuf;
+ use std::sync::Arc;
+ use store::CasStore;
+-use tower_http::cors::CorsLayer;
++
+ use tracing::info;
+ use vad::NeuralVad;
+ use voice::{VoiceCapabilities, VoiceEngine};
+@@ -139,11 +141,12 @@ async fn main() -> anyhow::Result<()> {
+     let bind_addr: SocketAddr = env::var("FIELDLOG_BIND")
+         .unwrap_or_else(|_| {
+             env::var("PORT")
+-                .map(|p| format!("0.0.0.0:{}", p.trim()))
+-                .unwrap_or_else(|_| "0.0.0.0:8787".into())
++                .map(|p| format!("127.0.0.1:{}", p.trim()))
++                .unwrap_or_else(|_| "127.0.0.1:8787".into())
+         })
+         .parse()?;
+ 
++    anyhow::ensure!(bind_addr.ip().is_loopback() && bind_addr.port() > 0, "desktop build needs a loopback address and fixed port");
+     let identity = NodeIdentity::load_or_create(&data_dir.join("identity.key"))?;
+     let auth = AuthGate::from_env(&data_dir, identity.node_id().as_bytes());
+     let default_signal_url = env::var("FIELDLOG_SIGNAL_URL")
+@@ -214,13 +217,14 @@ async fn main() -> anyhow::Result<()> {
+         .route("/api/peers", get(list_peers).post(add_peer))
+         .route("/api/voice/turn", post(voice_turn))
+         .route("/api/voice/turn/stream", post(voice_turn_stream))
++        .route("/api/voice/receipt", post(voice_receipt).layer(DefaultBodyLimit::max(1024)))
+         .route("/api/voice/realtime-session", post(voice_realtime_session))
+         .route("/api/voice/reset", post(voice_reset))
+         .route("/api/voice/vad", post(voice_vad))
+         .route("/api/voice/vad/reset", post(voice_vad_reset))
+         // Allow up to 64 MiB per individual video chunk (long recordings split into many chunks)
+         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+-        .layer(CorsLayer::permissive())
++        .layer(axum::middleware::from_fn(move |req, next| guard::guard(req, next, bind_addr.port())))
+         .with_state(state);
+ 
+     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
+@@ -1024,7 +1028,11 @@ async fn voice_turn_stream(
+     Query(q): Query<VoiceQuery>,
+     body: Bytes,
+ ) -> Result<Response, (StatusCode, String)> {
+-    state.auth.require_auth(&headers)?;
++    let user = state.auth.require_auth(&headers)?;
++    let economy = match tiers::limit() {
++        Some(cap) => tiers::read(state.store.data_dir(), &user, None).map_err(internal_err)?.economy(Some(cap)),
++        None => false,
++    };
+     if body.is_empty() {
+         return Err((StatusCode::BAD_REQUEST, "empty audio".to_string()));
+     }
+@@ -1035,7 +1043,7 @@ async fn voice_turn_stream(
+     tokio::spawn(async move {
+         if let Err(e) = state_clone
+             .voice
+-            .run_streaming_voice_turn(&body, voice_opt.as_deref(), &tx)
++            .run_streaming_voice_turn(&body, voice_opt.as_deref(), economy, &tx)
+             .await
+         {
+             tracing::warn!(error = %e, "streaming voice turn failed");
+@@ -1056,12 +1064,30 @@ async fn voice_turn_stream(
+     Ok(resp)
+ }
+ 
++async fn voice_receipt(
++    State(state): State<Arc<AppState>>,
++    headers: HeaderMap,
++    Json(event): Json<tiers::Receipt>,
++) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
++    let user = state.auth.require_auth(&headers)?;
++    let cap = tiers::limit();
++    if cap.is_none() { return Ok(Json(serde_json::json!({"economy":false}))); }
++    let day = tiers::read(state.store.data_dir(), &user, Some(event)).map_err(internal_err)?;
++    Ok(Json(serde_json::json!({"economy":day.economy(cap),"micros":day.micros})))
++}
++
+ async fn voice_realtime_session(
+     State(state): State<Arc<AppState>>,
+     headers: HeaderMap,
+     Query(q): Query<VoiceQuery>,
+ ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+-    state.auth.require_auth(&headers)?;
++    let user = state.auth.require_auth(&headers)?;
++    if let Some(cap) = tiers::limit() {
++        let day = tiers::read(state.store.data_dir(), &user, None).map_err(internal_err)?;
++        if day.economy(Some(cap)) {
++            return Ok(Json(serde_json::json!({"economy":true})));
++        }
++    }
+     let session = state
+         .voice
+         .create_realtime_session(q.voice.as_deref())
+diff --git a/src/tiers.rs b/src/tiers.rs
+new file mode 100644
+index 0000000..e48d6e4
+--- /dev/null
++++ b/src/tiers.rs
+@@ -0,0 +1,109 @@
++// One writer per FieldLog data directory. No prompts, keys or email addresses on disk.
++use serde::{Deserialize, Serialize};
++use sha2::{Digest, Sha256};
++use std::{path::Path, sync::Mutex};
++static LOCK: Mutex<()> = Mutex::new(());
++#[derive(Default, Serialize, Deserialize)]
++pub struct Day {
++    pub micros: u64,
++    pub responses: u64,
++    ids: Vec<String>,
++}
++#[derive(Deserialize)]
++pub struct Receipt {
++    id: String,
++    ti: u32,
++    ai: u32,
++    to: u32,
++    ao: u32,
++}
++impl Receipt {
++    fn price(&self) -> u64 {
++        4 * self.ti as u64 + 32 * self.ai as u64 + 16 * self.to as u64 + 64 * self.ao as u64
++    }
++}
++pub fn limit() -> Option<u64> {
++    std::env::var("FIELDLOG_RT_DAILY_CENTS")
++        .ok()
++        .and_then(|v| v.parse::<u64>().ok())
++        .map(|x| x.saturating_mul(10000))
++}
++pub fn read(dir: &Path, user: &str, event: Option<Receipt>) -> anyhow::Result<Day> {
++    let date = chrono::Utc::now().date_naive().to_string();
++    ledger(dir, user, &date, event)
++}
++fn ledger(dir: &Path, user: &str, date: &str, event: Option<Receipt>) -> anyhow::Result<Day> {
++    let _guard = LOCK
++        .lock()
++        .map_err(|_| anyhow::anyhow!("meter lock failed"))?;
++    let file = dir.join(format!(
++        "voice-{}-{}.json",
++        date,
++        hex::encode(Sha256::digest(user.to_lowercase()))
++    ));
++    let mut day: Day = match std::fs::read(&file) {
++        Ok(b) => serde_json::from_slice(&b)?,
++        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Day::default(),
++        Err(e) => return Err(e.into()),
++    };
++    if let Some(e) = event {
++        anyhow::ensure!(
++            !e.id.is_empty() && e.id.len() <= 128 && e.price() < 100_000_000,
++            "invalid receipt"
++        );
++        if !day.ids.contains(&e.id) {
++            day.micros = day.micros.saturating_add(e.price());
++            day.responses += 1;
++            day.ids.push(e.id);
++            if day.ids.len() > 1024 {
++                day.ids.remove(0);
++            }
++            let tmp = file.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
++            std::fs::write(&tmp, serde_json::to_vec(&day)?)?;
++            std::fs::rename(tmp, file)?;
++        }
++    }
++    Ok(day)
++}
++impl Day {
++    pub fn economy(&self, cap: Option<u64>) -> bool {
++        cap.is_some_and(|v| self.micros >= v)
++    }
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn routing_boundaries() {
++        let d = Day::default();
++        assert!(!d.economy(None));
++        assert!(d.economy(Some(0)));
++        assert!(!d.economy(Some(1)));
++    }
++    #[test]
++    fn persistence_and_isolation() {
++        let p = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
++        std::fs::create_dir(&p).unwrap();
++        for _ in 0..2 {
++            let d = ledger(
++                &p,
++                "Alice",
++                "1",
++                Some(Receipt {
++                    id: "r".into(),
++                    ti: 1,
++                    ai: 1,
++                    to: 1,
++                    ao: 1,
++                }),
++            )
++            .unwrap();
++            assert_eq!(d.micros, 116);
++            assert_eq!(d.responses, 1);
++        }
++        assert!(ledger(&p, "alice", "1", None).unwrap().economy(Some(116)));
++        assert_eq!(ledger(&p, "alice", "2", None).unwrap().micros, 0);
++        assert_eq!(ledger(&p, "bob", "1", None).unwrap().micros, 0);
++        std::fs::remove_dir_all(p).unwrap();
++    }
++}
+diff --git a/src/voice.rs b/src/voice.rs
+index dbea3fd..35caca3 100644
+--- a/src/voice.rs
++++ b/src/voice.rs
+@@ -540,6 +540,10 @@ impl VoiceEngine {
+                 }
+             }
+         }
++        self.local_reply_wav(reply_text).await
++    }
++
++    async fn local_reply_wav(&self, reply_text: &str) -> Result<Vec<u8>> {
+         let tmp_dir = env::temp_dir().join(format!("fieldlog_tts_{}", Uuid::new_v4()));
+         tokio::fs::create_dir_all(&tmp_dir).await?;
+         let wav_out = tmp_dir.join("reply.wav");
+@@ -1315,6 +1319,7 @@ impl VoiceEngine {
+         &self,
+         audio_bytes: &[u8],
+         voice_override: Option<&str>,
++        local_only: bool,
+         tx: &tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>,
+     ) -> Result<()> {
+         let transcript = self.transcribe_audio_bytes(audio_bytes).await?;
+@@ -1344,7 +1349,7 @@ impl VoiceEngine {
+ 
+         // Stream LLM tokens -> sentence chunks -> concurrent PCM TTS
+         let (sent_tx, mut sent_rx) = tokio::sync::mpsc::channel::<String>(16);
+-        let full_reply = if self.openai_key.is_some() {
++        let full_reply = if !local_only && self.openai_key.is_some() {
+             let llm_fut = self.stream_openai_sentences(&messages, sent_tx);
+             let tts_fut = async {
+                 while let Some(sentence) = sent_rx.recv().await {
+@@ -1360,7 +1365,7 @@ impl VoiceEngine {
+         } else {
+             drop(sent_tx);
+             let reply = self.generate_reply(&transcript).await?;
+-            let wav = self.synthesize_reply_wav(&reply).await?;
++            let wav = self.local_reply_wav(&reply).await?;
+             let pcm = if wav.len() > 44 && &wav[0..4] == b"RIFF" {
+                 &wav[44..]
+             } else {
+diff --git a/web/index.html b/web/index.html
+index 2edfa0e..e0d69ce 100644
+--- a/web/index.html
++++ b/web/index.html
+@@ -2407,6 +2407,7 @@
+     }
+ 
+     // Optional Ultra-Low-Latency OpenAI Realtime WebRTC mode (~400ms TTFA)
++    let idleDeadline, budgetSwitch;
+     let realtimePc = null;
+     let realtimeAudioEl = null;
+     window.fieldlogStartRealtime = async function() {
+@@ -2415,11 +2416,59 @@
+       const r = await fetch(`/api/voice/realtime-session?voice=${vParam}`, { method: 'POST' });
+       if (!r.ok) throw new Error('Realtime session unavailable (set OPENAI_API_KEY)');
+       const data = await r.json();
++      if (data.economy) {
++        btnVoice.title = 'Economy · local speech';
++        voiceSessionActive = true;
++        await startVoiceListenTurn();
++        return {active:true, mode:'economy'};
++      }
+       const ephemeralKey = data?.value || data?.client_secret?.value;
+       if (!ephemeralKey) throw new Error('Missing ephemeral realtime token');
+ 
+       const pc = new RTCPeerConnection();
+       realtimePc = pc;
++      let playingOutput = false;
++      const armIdle = () => {
++        clearTimeout(idleDeadline);
++        idleDeadline = setTimeout(() => {
++          if (pc === realtimePc) window.fieldlogStopRealtime();
++        }, 60000);
++      };
++      armIdle();
++      const dc = pc.createDataChannel('oai-events');
++      dc.onmessage = ev => {
++        let msg;
++        try { msg = JSON.parse(ev.data); } catch (_) { return; }
++        const type = msg.type || '';
++        if (pc !== realtimePc) return;
++        if (['input_audio_buffer.speech_started','response.output_audio.delta','response.done','output_audio_buffer.stopped'].includes(type)) armIdle();
++        if (type === 'output_audio_buffer.started') playingOutput = true;
++        if (['output_audio_buffer.stopped','output_audio_buffer.cleared'].includes(type)) playingOutput = false;
++        if (type === 'response.done' && msg.response?.usage && msg.response.id) {
++          const u = msg.response.usage;
++          const i = u.input_token_details || {}, o = u.output_token_details || {};
++          const receipt = {id: msg.response.id, ti:i.text_tokens||0, ai:i.audio_tokens||0,
++                           to:o.text_tokens||0, ao:o.audio_tokens||0};
++          fetch('/api/voice/receipt', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(receipt)})
++            .then(r => { if (!r.ok) throw Error(); return r.json(); })
++            .then(d => {
++              if (!d.economy || pc !== realtimePc || budgetSwitch) return;
++              btnVoice.title = 'Switching to Economy · local speech';
++              budgetSwitch = setTimeout(async function switchWhenQuiet() {
++                if (pc !== realtimePc) return;
++                if (playingOutput) {
++                  budgetSwitch = setTimeout(switchWhenQuiet, 300);
++                  return;
++                }
++                window.fieldlogStopRealtime();
++                voiceSessionActive = true;
++                try { await startVoiceListenTurn(); } catch (_) { stopVoiceSession(); }
++              }, 500);
++            }).catch(() => { if (pc === realtimePc) btnVoice.title = 'Voice meter unavailable'; });
++        }
++
++      };
++
+       realtimeAudioEl = document.createElement('audio');
+       realtimeAudioEl.autoplay = true;
+       pc.ontrack = async (e) => {
+@@ -2461,6 +2510,9 @@
+       return { active: true, mode: 'webrtc-realtime' };
+     };
+     window.fieldlogStopRealtime = function() {
++      clearTimeout(idleDeadline);
++      clearTimeout(budgetSwitch);
++      budgetSwitch = null;
+       if (realtimePc) {
+         try { realtimePc.close(); } catch (_) {}
+         realtimePc = null;
+@@ -2936,9 +2988,9 @@
+           <form id="fl-auth-form" style="width:min(340px,100%);background:#0e120f;border:1px solid rgba(208,255,121,0.28);border-radius:16px;padding:24px;display:flex;flex-direction:column;gap:12px;box-shadow:0 24px 64px rgba(0,0,0,0.7);">
+             <div style="font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:#d0ff79;font-family:ui-monospace,monospace;">FieldLog · Quick Sign-In</div>
+             <div style="font-size:20px;font-weight:600;letter-spacing:-0.02em;">Enter your email</div>
+-            <div style="font-size:12.5px;color:#9aa396;line-height:1.45;">Approved emails sign in instantly — no passcode required.</div>
++            <div style="font-size:12.5px;color:#9aa396;line-height:1.45;">Enter your approved email and access code.</div>
+             <input id="fl-email" type="email" required placeholder="you@email.com" autocomplete="email" style="background:#070908;border:1px solid rgba(255,255,255,0.16);border-radius:8px;padding:11px 12px;color:#fff;font-size:14px;outline:none;">
+-            <input id="fl-code" type="password" placeholder="Invite code (only if not yet allowlisted)" autocomplete="current-password" style="display:none;background:#070908;border:1px solid rgba(255,255,255,0.16);border-radius:8px;padding:11px 12px;color:#fff;font-size:14px;outline:none;">
++            <input id="fl-code" type="password" required placeholder="Access code" autocomplete="current-password" style="background:#070908;border:1px solid rgba(255,255,255,0.16);border-radius:8px;padding:11px 12px;color:#fff;font-size:14px;outline:none;">
+             <div id="fl-auth-err" style="font-size:12px;color:#ff7b72;min-height:16px;"></div>
+             <button type="submit" style="background:#d0ff79;color:#080a06;border:0;border-radius:8px;padding:11px 14px;font-weight:600;font-size:14px;cursor:pointer;">Continue</button>
+           </form>
+@@ -2962,7 +3014,7 @@
+             return true;
+           }
+           codeEl.style.display = 'block';
+-          errEl.textContent = passcode ? 'Invalid invite code' : 'Email not on allowlist yet — enter invite code to unlock';
++          errEl.textContent = 'Check your email and access code.';
+           return false;
+         }
+ 
+@@ -2971,11 +3023,11 @@
+           await doLogin(emailEl.value.trim(), codeEl.value);
+         });
+ 
+-        // One-click magic link support: /?email=creativistart@gmail.com
++        // Prefill only.
+         const prefill = new URLSearchParams(window.location.search).get('email');
+         if (prefill && prefill.includes('@')) {
+           emailEl.value = prefill.trim();
+-          await doLogin(emailEl.value, '');
++
+         }
+       } catch (_) {}
+     })();

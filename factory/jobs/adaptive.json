@@ -1,0 +1,25 @@
+{
+  "enabled": true,
+  "source": "..",
+  "patch": "adaptive.patch",
+  "adaptive": true,
+  "allow": [
+    "src/tiers.rs",
+    "src/agent.rs",
+    "src/main.rs",
+    "src/voice.rs",
+    "web/index.html",
+    "Cargo.lock",
+    "src/guard.rs",
+    "src/auth.rs"
+  ],
+  "tests": [
+    "tiers::tests::routing_boundaries",
+    "tiers::tests::persistence_and_isolation",
+    "guard::browser_boundary",
+    "agent::desktop_policy_rejects_privileged_requests",
+    "auth::desktop_login_requires_membership_and_code"
+  ],
+  "reviewed_patch": "40fab14c7aa93d38e78ffec363847ec4dc627a0cf237e713aa388bd00c14a25f",
+  "reviewed_base": "66097883418b41f4310624914fa7afcdb6f2049699ea44256a51b786621668fd"
+}
