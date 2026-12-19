@@ -2681,7 +2681,9 @@ mod tests {
         tokio::fs::create_dir_all(&tmp).await.unwrap();
         let id = crate::identity::NodeIdentity::load_or_create(&tmp.join("identity.key")).unwrap();
         let store = Arc::new(CasStore::open(&tmp, id).unwrap());
-        let harness = AgentHarness::from_env(&tmp, store);
+        let shell = Arc::new(ShellManager::new(tmp.clone()));
+        let continuity = Arc::new(ContinuityStore::new(&tmp));
+        let harness = AgentHarness::from_env(&tmp, store, shell, continuity);
 
         let fact = harness
             .upsert_memory("fav_stack", "Rust + Axum + WebRTC", vec!["dev".into()])

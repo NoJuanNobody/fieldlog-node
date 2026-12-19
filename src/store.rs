@@ -435,7 +435,11 @@ mod tests {
         let store = CasStore::open(&tmp_dir, identity).unwrap();
 
         let entry = store
-            .create_entry("video/webm".to_string(), Some("mic+headphones".to_string()))
+            .create_entry(
+                "video/webm".to_string(),
+                Some("mic+headphones".to_string()),
+                vec!["mic".to_string()],
+            )
             .await
             .unwrap();
         assert!(!entry.finalized);
