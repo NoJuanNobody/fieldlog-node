@@ -1012,18 +1012,14 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
     }
 
     private func showPanelNearStatusItem() {
-        if let btn = statusItem.button, let btnWin = btn.window {
-            let btnFrame = btnWin.frame
-            let w = window.frame.width
-            let h = window.frame.height
-            let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-            var x = btnFrame.midX - w / 2
-            x = max(screenFrame.minX + 12, min(x, screenFrame.maxX - w - 12))
-            let y = max(screenFrame.minY + 12, btnFrame.minY - h - 8)
-            window.setFrameOrigin(NSPoint(x: x, y: y))
-        } else {
-            window.center()
-        }
+        let w = window.frame.width
+        let h = window.frame.height
+        let screenFrame = (window.screen ?? NSScreen.main)?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        // Always anchor FieldLog cleanly to the top-right corner on launch/restart
+        let x = max(screenFrame.minX + 12, screenFrame.maxX - w - 12)
+        let y = max(screenFrame.minY + 12, screenFrame.maxY - h - 12)
+        window.setFrameOrigin(NSPoint(x: x, y: y))
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -1117,10 +1113,13 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         // Shared WKWebViewConfiguration so allowlist auth cookie works across BOTH panes
         let sharedStore = WKWebsiteDataStore.default()
         let tokenJson = (try? String(data: JSONSerialization.data(withJSONObject: [localAuthToken]), encoding: .utf8)) ?? "[\"\"]"
+        let mediaAlreadyAuthorized = AVCaptureDevice.authorizationStatus(for: .video) == .authorized
+            && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         let localBridgeScript = WKUserScript(
             source: """
             window.__fieldlogLocalBase = 'fieldlog-local://local';
             window.__fieldlogLocalToken = (\(tokenJson))[0];
+            window.__fieldlogMediaAuthorized = \(mediaAlreadyAuthorized ? "true" : "false");
             (function() {
               const origFetch = window.fetch.bind(window);
               window.fetch = function(input, init) {

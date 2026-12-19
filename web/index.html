@@ -1105,6 +1105,7 @@
     <div class="mixer-title">
       <span>Audio &amp; Video Sources</span>
       <div style="display:flex;align-items:center;gap:6px;">
+        <a href="/audio" title="Open Modular Audio Routing & Adaptive Volume Studio" style="background:rgba(16,185,129,0.18);border:1px solid rgba(16,185,129,0.45);color:#6ee7b7;border-radius:6px;padding:1px 7px;font-size:11px;text-decoration:none;font-weight:600;">Routing →</a>
         <button id="btn-refresh-devices" type="button" title="Rescan cameras and microphones" style="background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.14);color:#e6f2ec;border-radius:6px;padding:1px 6px;font-size:11px;cursor:pointer;">↻</button>
         <span id="mixer-count">0 active</span>
       </div>
@@ -1545,7 +1546,11 @@
     if (btnRefreshDevices) {
       btnRefreshDevices.addEventListener('click', (e) => {
         e.stopPropagation();
-        refreshAudioInputDevices();
+        if (!mediaStream || (detectedVideoInputs.length === 0 && detectedAudioInputs.length === 0)) {
+          ensureCamera().then(() => refreshAudioInputDevices()).catch(() => refreshAudioInputDevices());
+        } else {
+          refreshAudioInputDevices();
+        }
       });
     }
     if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
@@ -2166,7 +2171,11 @@
       btnHeadphones.addEventListener('click', (ev) => {
         ev.stopPropagation();
         chime(560, 0.05, 0.04);
-        refreshAudioInputDevices().catch(() => {});
+        if (!mediaStream || (detectedVideoInputs.length === 0 && detectedAudioInputs.length === 0)) {
+          ensureCamera().then(() => refreshAudioInputDevices()).catch(() => refreshAudioInputDevices());
+        } else {
+          refreshAudioInputDevices().catch(() => {});
+        }
         if (mixerPopover) mixerPopover.classList.toggle('open');
       });
       document.addEventListener('click', (ev) => {
@@ -4580,7 +4589,10 @@
       scheduleHide(1500);
     })();
 
-    // Boot node health check (NEVER auto-request camera/mic on first launch!)
+    // Boot node health check (only warm up camera & enumerate sources on boot if macOS already granted permission)
+    if (window.__fieldlogMediaAuthorized === true) {
+      ensureCamera().then(() => refreshAudioInputDevices()).catch(() => {});
+    }
     localApiFetch('/api/node/info')
       .then((r) => r.ok ? r.json() : Promise.reject())
       .then((info) => {
@@ -4687,6 +4699,42 @@
           emailEl.value = prefill.trim();
           await doLogin(emailEl.value, '');
         }
+      } catch (_) {}
+    })();
+
+    // In-App Update Checker & Popup Modal
+    (async function checkFieldLogUpdates() {
+      try {
+        const res = await fetch('/api/app/update/check', { cache: 'no-store' });
+        if (!res.ok) return;
+        const info = await res.json();
+        if (!info || !info.update_available) return;
+
+        const overlay = document.createElement('div');
+        overlay.id = 'fl-update-modal';
+        overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(4,8,6,0.78);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:16px;';
+        const notesHtml = (info.release_notes || []).map((n) => `<li style="margin:3px 0;">${String(n).replace(/</g,'&lt;')}</li>`).join('');
+        overlay.innerHTML = `
+          <div style="width:min(380px,92vw);background:#101613;border:1px solid #10b981;border-radius:14px;padding:18px;color:#e6f2eb;box-shadow:0 20px 50px rgba(0,0,0,0.65);font-family:-apple-system,BlinkMacSystemFont,sans-serif;">
+            <div style="font-size:10px;font-weight:700;letter-spacing:0.6px;color:#34d399;margin-bottom:6px;">UPDATE AVAILABLE</div>
+            <div style="font-size:16px;font-weight:700;margin-bottom:6px;">Update FieldLog to v${info.latest_version}?</div>
+            <div style="font-size:12px;color:#8aa395;margin-bottom:10px;">Currently running v${info.current_version}. Would you like to update and restart now?</div>
+            ${notesHtml ? `<ul style="margin:0 0 14px;padding-left:18px;font-size:12px;color:#cfe4d8;">${notesHtml}</ul>` : ''}
+            <div style="display:flex;justify-content:flex-end;gap:8px;">
+              <button id="fl-upd-later" type="button" style="background:transparent;border:1px solid #25332b;color:#cfe4d8;border-radius:8px;padding:7px 12px;font-size:12px;cursor:pointer;">Later</button>
+              <button id="fl-upd-now" type="button" style="background:#10b981;border:1px solid #10b981;color:#052014;border-radius:8px;padding:7px 12px;font-size:12px;font-weight:700;cursor:pointer;">Update &amp; Restart</button>
+            </div>
+          </div>`;
+        document.body.appendChild(overlay);
+        overlay.querySelector('#fl-upd-later').onclick = () => overlay.remove();
+        overlay.querySelector('#fl-upd-now').onclick = async (ev) => {
+          ev.target.disabled = true;
+          ev.target.textContent = 'Updating...';
+          try {
+            await fetch('/api/app/update/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+          } catch (_) {}
+          overlay.remove();
+        };
       } catch (_) {}
     })();
   </script>

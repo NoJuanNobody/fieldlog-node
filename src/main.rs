@@ -1,4 +1,5 @@
 mod agent;
+mod audio_routing;
 mod auth;
 mod continuity;
 mod identity;
@@ -11,6 +12,10 @@ mod vad;
 mod voice;
 
 use agent::{AgentHarness, ToolTrace};
+use audio_routing::{
+    build_node, check_fieldlog_update, new_shared_audio_router, SharedAudioRouter, VirtualBus,
+    SUPPORTED_CHANNELS, SUPPORTED_SAMPLE_RATES,
+};
 use auth::AuthGate;
 use continuity::ContinuityStore;
 use axum::{
@@ -21,7 +26,7 @@ use axum::{
         sse::{Event, KeepAlive, Sse},
         Html, IntoResponse, Response,
     },
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
     Json, Router,
 };
 use futures_util::{stream, StreamExt};
@@ -54,6 +59,7 @@ const XTERM_CSS: &str = include_str!("../web/vendor/xterm.min.css");
 const XTERM_FIT_JS: &str = include_str!("../web/vendor/addon-fit.min.js");
 const INVITE_HTML: &str = include_str!("../web/invite.html");
 const PAIR_HTML: &str = include_str!("../web/pair.html");
+const AUDIO_HTML: &str = include_str!("../web/audio.html");
 
 struct AppState {
     store: Arc<CasStore>,
@@ -70,6 +76,7 @@ struct AppState {
     local_token: Option<String>,
     public_url: String,
     is_cloud_server: bool,
+    audio_router: SharedAudioRouter,
 }
 
 impl AppState {
@@ -411,6 +418,7 @@ async fn main() -> anyhow::Result<()> {
         local_token,
         public_url: public_url.clone(),
         is_cloud_server,
+        audio_router: new_shared_audio_router(),
     });
 
     // Local Mac node: spawn single authoritative background signal poller (eliminates duplicate-pane mailbox stealing)
@@ -433,6 +441,7 @@ async fn main() -> anyhow::Result<()> {
                 Method::GET,
                 Method::POST,
                 Method::PUT,
+                Method::PATCH,
                 Method::DELETE,
                 Method::OPTIONS,
             ])
@@ -444,6 +453,19 @@ async fn main() -> anyhow::Result<()> {
         .route("/favicon.ico", get(serve_favicon))
         .route("/signal-bloom.png", get(serve_favicon))
         .route("/dashboard", get(serve_dashboard))
+        .route("/audio", get(serve_audio_studio))
+        .route("/api/audio/state", get(audio_get_state))
+        .route("/api/audio/presets/load", post(audio_load_preset))
+        .route("/api/audio/nodes", post(audio_add_node))
+        .route("/api/audio/nodes/{id}", patch(audio_patch_node).delete(audio_delete_node))
+        .route("/api/audio/connections", post(audio_add_connection))
+        .route("/api/audio/connections/{id}", delete(audio_delete_connection))
+        .route("/api/audio/buses", post(audio_create_bus))
+        .route("/api/audio/buses/{id}", delete(audio_delete_bus))
+        .route("/api/audio/adaptive/context", post(audio_update_adaptive))
+        .route("/api/audio/adaptive/override", post(audio_adaptive_override))
+        .route("/api/app/update/check", get(app_update_check))
+        .route("/api/app/update/apply", post(app_update_apply))
         .route("/transcriptions", get(serve_transcriptions))
         .route("/harness", get(serve_harness))
         .route("/vendor/xterm.min.js", get(serve_xterm_js))
@@ -2944,4 +2966,280 @@ fn internal_err<E: std::fmt::Display>(err: E) -> (StatusCode, String) {
 
 fn not_found_err<E: std::fmt::Display>(err: E) -> (StatusCode, String) {
     (StatusCode::NOT_FOUND, err.to_string())
+}
+
+async fn serve_audio_studio() -> Html<&'static str> {
+    Html(AUDIO_HTML)
+}
+
+async fn audio_get_state(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let guard = state.audio_router.read().unwrap();
+    Json(guard.to_json())
+}
+
+async fn audio_load_preset(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<serde_json::Value>,
+) -> Json<serde_json::Value> {
+    let preset = body
+        .get("preset_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("fieldlog_voice_music");
+    let mut guard = state.audio_router.write().unwrap();
+    guard.load_preset(preset);
+    Json(guard.to_json())
+}
+
+async fn audio_add_node(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, String)> {
+    let node_type = body
+        .get("node_type")
+        .and_then(|v| v.as_str())
+        .ok_or((StatusCode::BAD_REQUEST, "missing node_type".to_string()))?;
+    let node_id = body
+        .get("node_id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("{}_{}", node_type, &uuid::Uuid::new_v4().to_string()[..6]));
+    let label = body.get("label").and_then(|v| v.as_str());
+    let params = body.get("params").and_then(|v| v.as_object()).cloned();
+    let x = body.get("x").and_then(|v| v.as_f64()).unwrap_or(180.0);
+    let y = body.get("y").and_then(|v| v.as_f64()).unwrap_or(140.0);
+
+    let node = build_node(&node_id, node_type, label, params, x, y)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let mut guard = state.audio_router.write().unwrap();
+    guard.nodes.push(node.clone());
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "node": node, "state": guard.to_json() })),
+    ))
+}
+
+async fn audio_patch_node(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let mut guard = state.audio_router.write().unwrap();
+    let node = guard
+        .nodes
+        .iter_mut()
+        .find(|n| n.node_id == id)
+        .ok_or((StatusCode::NOT_FOUND, format!("node '{id}' not found")))?;
+    if let Some(lbl) = body.get("label").and_then(|v| v.as_str()) {
+        node.label = lbl.to_string();
+    }
+    if let Some(byp) = body.get("bypassed").and_then(|v| v.as_bool()) {
+        node.bypassed = byp;
+    }
+    if let Some(pos) = body.get("position").and_then(|v| v.as_object()) {
+        if let Some(x) = pos.get("x").and_then(|v| v.as_f64()) {
+            node.position.x = x;
+        }
+        if let Some(y) = pos.get("y").and_then(|v| v.as_f64()) {
+            node.position.y = y;
+        }
+    }
+    if let Some(params) = body.get("params").and_then(|v| v.as_object()) {
+        for (k, v) in params {
+            node.params.insert(k.clone(), v.clone());
+        }
+    }
+    let updated = node.clone();
+    Ok(Json(
+        serde_json::json!({ "node": updated, "state": guard.to_json() }),
+    ))
+}
+
+async fn audio_delete_node(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Json<serde_json::Value> {
+    let mut guard = state.audio_router.write().unwrap();
+    let before = guard.nodes.len();
+    guard.nodes.retain(|n| n.node_id != id);
+    guard
+        .connections
+        .retain(|c| c.source_node != id && c.target_node != id);
+    Json(serde_json::json!({ "removed": guard.nodes.len() < before, "state": guard.to_json() }))
+}
+
+async fn audio_add_connection(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, String)> {
+    let sn = body
+        .get("source_node")
+        .and_then(|v| v.as_str())
+        .ok_or((StatusCode::BAD_REQUEST, "missing source_node".to_string()))?;
+    let sp = body
+        .get("source_port")
+        .and_then(|v| v.as_str())
+        .ok_or((StatusCode::BAD_REQUEST, "missing source_port".to_string()))?;
+    let tn = body
+        .get("target_node")
+        .and_then(|v| v.as_str())
+        .ok_or((StatusCode::BAD_REQUEST, "missing target_node".to_string()))?;
+    let tp = body
+        .get("target_port")
+        .and_then(|v| v.as_str())
+        .ok_or((StatusCode::BAD_REQUEST, "missing target_port".to_string()))?;
+
+    let mut guard = state.audio_router.write().unwrap();
+    let conn = guard
+        .connect(sn, sp, tn, tp)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "connection": conn, "state": guard.to_json() })),
+    ))
+}
+
+async fn audio_delete_connection(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Json<serde_json::Value> {
+    let mut guard = state.audio_router.write().unwrap();
+    let before = guard.connections.len();
+    guard.connections.retain(|c| c.connection_id != id);
+    Json(serde_json::json!({ "removed": guard.connections.len() < before, "state": guard.to_json() }))
+}
+
+async fn audio_create_bus(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, String)> {
+    let channels = body.get("channels").and_then(|v| v.as_u64()).unwrap_or(2) as u32;
+    let sample_rate = body
+        .get("sample_rate")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(48000) as u32;
+    if !SUPPORTED_CHANNELS.contains(&channels) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("unsupported channels {channels}"),
+        ));
+    }
+    if !SUPPORTED_SAMPLE_RATES.contains(&sample_rate) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("unsupported sample_rate {sample_rate}"),
+        ));
+    }
+    let bus_id = body
+        .get("bus_id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("vbus_{}", &uuid::Uuid::new_v4().to_string()[..6]));
+    let name = body
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("BlackHole {channels}ch ({}kHz)", sample_rate / 1000));
+    let bus = VirtualBus {
+        bus_id,
+        name,
+        channels,
+        sample_rate,
+        ring_capacity_frames: 16384,
+        latency_ms: 0.0,
+        rms_db: -48.0,
+        clients: Vec::new(),
+    };
+    let mut guard = state.audio_router.write().unwrap();
+    guard.buses.push(bus.clone());
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "bus": bus, "state": guard.to_json() })),
+    ))
+}
+
+async fn audio_delete_bus(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Json<serde_json::Value> {
+    let mut guard = state.audio_router.write().unwrap();
+    let before = guard.buses.len();
+    guard.buses.retain(|b| b.bus_id != id);
+    Json(serde_json::json!({ "removed": guard.buses.len() < before, "state": guard.to_json() }))
+}
+
+async fn audio_update_adaptive(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<serde_json::Value>,
+) -> Json<serde_json::Value> {
+    let mut guard = state.audio_router.write().unwrap();
+    if let Some(v) = body.get("ambient_spl_db").and_then(|x| x.as_f64()) {
+        guard.context.ambient_spl_db = v.clamp(20.0, 120.0);
+    }
+    if let Some(v) = body.get("speed_kmh").and_then(|x| x.as_f64()) {
+        guard.context.speed_kmh = v.max(0.0);
+    }
+    if let Some(v) = body.get("weather_noise_index").and_then(|x| x.as_f64()) {
+        guard.context.weather_noise_index = v.clamp(0.0, 1.0);
+    }
+    if let Some(v) = body.get("traffic_density").and_then(|x| x.as_f64()) {
+        guard.context.traffic_density = v.clamp(0.0, 1.0);
+    }
+    if let Some(v) = body.get("activity").and_then(|x| x.as_str()) {
+        guard.context.activity = v.to_string();
+    }
+    if let Some(v) = body.get("guidance_active").and_then(|x| x.as_bool()) {
+        guard.context.guidance_active = v;
+    }
+    if let Some(v) = body.get("guidance_priority").and_then(|x| x.as_f64()) {
+        guard.context.guidance_priority = v.clamp(0.0, 1.0);
+    }
+    if let Some(v) = body.get("calendar_in_meeting").and_then(|x| x.as_bool()) {
+        guard.context.calendar_in_meeting = v;
+    }
+    let decision = guard.evaluate_adaptive();
+    Json(serde_json::json!({ "decision": decision, "state": guard.to_json() }))
+}
+
+async fn audio_adaptive_override(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let pref = body
+        .get("preferred_gain_db")
+        .and_then(|v| v.as_f64())
+        .ok_or((StatusCode::BAD_REQUEST, "missing preferred_gain_db".to_string()))?;
+    let mut guard = state.audio_router.write().unwrap();
+    let res = guard.record_user_override(pref);
+    Ok(Json(
+        serde_json::json!({ "override": res, "state": guard.to_json() }),
+    ))
+}
+
+async fn app_update_check() -> Json<serde_json::Value> {
+    let info = check_fieldlog_update(env!("CARGO_PKG_VERSION")).await;
+    Json(info)
+}
+
+async fn app_update_apply() -> Json<serde_json::Value> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    let refresh_script = format!("{home}/.agents/skills/fieldlog-refresh/scripts/refresh_fieldlog.sh");
+    let launched = if std::path::Path::new(&refresh_script).is_file() {
+        std::process::Command::new("bash")
+            .args(["-c", &format!("sleep 0.5 && bash '{refresh_script}' --all >/tmp/fieldlog-update.log 2>&1 &")])
+            .spawn()
+            .is_ok()
+    } else {
+        std::process::Command::new("bash")
+            .args(["-c", "sleep 0.5 && curl -fsSL https://raw.githubusercontent.com/NoJuanNobody/fieldlog-node/main/install.sh | bash >/tmp/fieldlog-update.log 2>&1 &"])
+            .spawn()
+            .is_ok()
+    };
+    Json(serde_json::json!({
+        "started": launched,
+        "message": if launched {
+            "FieldLog update & restart initiated. The app will reopen in the top-right corner shortly."
+        } else {
+            "Could not launch background updater script."
+        }
+    }))
 }
