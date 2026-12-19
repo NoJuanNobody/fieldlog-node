@@ -3779,82 +3779,94 @@
     }
 
     async function startOutgoingCall(peerId, relayOverride) {
-      if (activePc) endActiveCall(true);
-      if (relayOverride !== undefined && relayOverride !== null) {
-        signalRelayUrl = relayOverride;
+      try {
+        if (activePc) endActiveCall(true);
+        const storedRelay = (localStorage.getItem('fieldlog_signal_relay') || '').trim();
+        if (relayOverride !== undefined && relayOverride !== null) {
+          signalRelayUrl = relayOverride;
+        } else if (storedRelay) {
+          signalRelayUrl = storedRelay;
+        }
+        const cleanPeer = peerId.replace(/^fl:/, '').trim();
+        if (!cleanPeer) return;
+        callBar.classList.add('open');
+        btnCallAccept.style.display = 'none';
+        setCallStatus('Calling ' + cleanPeer.slice(0, 8) + '…');
+
+        const stream = await ensureCamera();
+        activePeerId = cleanPeer;
+        activeCallId = 'call_' + Date.now();
+        pendingRemoteIce = [];
+        activePc = createPeerConnection(activePeerId, activeCallId);
+        stream.getTracks().forEach((t) => activePc.addTrack(t, stream));
+
+        const offer = await activePc.createOffer();
+        await activePc.setLocalDescription(offer);
+
+        const resp = await fetch('/api/signal/sign', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            to_id: activePeerId,
+            call_id: activeCallId,
+            kind: 'offer',
+            payload: offer,
+            relay_url: signalRelayUrl || null
+          })
+        });
+        if (!resp.ok) {
+          const msg = await resp.text().catch(() => resp.statusText);
+          setCallStatus('Signal failed: ' + (msg || resp.status), true);
+          return;
+        }
+        setCallStatus('Ringing ' + cleanPeer.slice(0, 8) + '…');
+        chime(580, 0.12, 0.06);
+      } catch (err) {
+        callBar.classList.add('open');
+        setCallStatus('Call error: ' + (err?.message || err), true);
       }
-      const cleanPeer = peerId.replace(/^fl:/, '').trim();
-      if (!cleanPeer) return;
-      callBar.classList.add('open');
-      btnCallAccept.style.display = 'none';
-      setCallStatus('Calling ' + cleanPeer.slice(0, 8) + '…');
-
-      const stream = await ensureCamera();
-      activePeerId = cleanPeer;
-      activeCallId = 'call_' + Date.now();
-      pendingRemoteIce = [];
-      activePc = createPeerConnection(activePeerId, activeCallId);
-      stream.getTracks().forEach((t) => activePc.addTrack(t, stream));
-
-      const offer = await activePc.createOffer();
-      await activePc.setLocalDescription(offer);
-
-      const resp = await fetch('/api/signal/sign', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          to_id: activePeerId,
-          call_id: activeCallId,
-          kind: 'offer',
-          payload: offer,
-          relay_url: signalRelayUrl || null
-        })
-      });
-      if (!resp.ok) {
-        const msg = await resp.text().catch(() => resp.statusText);
-        setCallStatus('Signal failed: ' + (msg || resp.status), true);
-        return;
-      }
-      setCallStatus('Ringing ' + cleanPeer.slice(0, 8) + '…');
-      chime(580, 0.12, 0.06);
     }
     window.fieldlogStartCall = (peerId, relay) => startOutgoingCall(peerId, relay);
 
     async function acceptIncomingCall() {
       if (!pendingIncomingOffer) return;
-      const env = pendingIncomingOffer;
-      pendingIncomingOffer = null;
-      btnCallAccept.style.display = 'none';
-      setCallStatus('Answering…');
+      try {
+        const env = pendingIncomingOffer;
+        pendingIncomingOffer = null;
+        btnCallAccept.style.display = 'none';
+        setCallStatus('Answering…');
 
-      const stream = await ensureCamera();
-      activePeerId = env.from_id;
-      activeCallId = env.call_id;
-      activePc = createPeerConnection(activePeerId, activeCallId);
-      stream.getTracks().forEach((t) => activePc.addTrack(t, stream));
+        const stream = await ensureCamera();
+        activePeerId = env.from_id;
+        activeCallId = env.call_id;
+        activePc = createPeerConnection(activePeerId, activeCallId);
+        stream.getTracks().forEach((t) => activePc.addTrack(t, stream));
 
-      await activePc.setRemoteDescription(new RTCSessionDescription(env.payload));
-      await flushPendingRemoteIce(activePc, activeCallId);
-      const answer = await activePc.createAnswer();
-      await activePc.setLocalDescription(answer);
+        await activePc.setRemoteDescription(new RTCSessionDescription(env.payload));
+        await flushPendingRemoteIce(activePc, activeCallId);
+        const answer = await activePc.createAnswer();
+        await activePc.setLocalDescription(answer);
 
-      const resp = await fetch('/api/signal/sign', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          to_id: activePeerId,
-          call_id: activeCallId,
-          kind: 'answer',
-          payload: answer,
-          relay_url: signalRelayUrl || null
-        })
-      });
-      if (!resp.ok) {
-        setCallStatus('Answer signal failed', true);
-        return;
+        const resp = await fetch('/api/signal/sign', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            to_id: activePeerId,
+            call_id: activeCallId,
+            kind: 'answer',
+            payload: answer,
+            relay_url: signalRelayUrl || null
+          })
+        });
+        if (!resp.ok) {
+          setCallStatus('Answer signal failed', true);
+          return;
+        }
+        setCallStatus('Connecting…');
+        chime(660, 0.1, 0.06);
+      } catch (err) {
+        setCallStatus('Accept error: ' + (err?.message || err), true);
       }
-      setCallStatus('Connecting…');
-      chime(660, 0.1, 0.06);
     }
 
     function endActiveCall(notifyPeer = true) {
@@ -3894,7 +3906,9 @@
     async function pollSignals() {
       if (!myNodeId) return;
       try {
-        const q = signalRelayUrl ? `?relay=${encodeURIComponent(signalRelayUrl)}` : '';
+        const storedRelay = (localStorage.getItem('fieldlog_signal_relay') || '').trim();
+        const effectiveRelay = storedRelay || signalRelayUrl;
+        const q = effectiveRelay ? `?relay=${encodeURIComponent(effectiveRelay)}` : '';
         const res = await fetch(`/api/signal/poll/${myNodeId}${q}`);
         if (!res.ok) return;
         const envs = await res.json();

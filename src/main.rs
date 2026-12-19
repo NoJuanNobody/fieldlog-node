@@ -105,6 +105,12 @@ struct PollQuery {
 }
 
 #[derive(Deserialize)]
+struct SetRelayReq {
+    #[serde(default)]
+    relay_url: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct AddPeerReq {
     node_id: String,
     #[serde(default)]
@@ -323,6 +329,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/signal/sign", post(signal_sign_and_send))
         .route("/api/signal/send", post(signal_receive))
         .route("/api/signal/poll/{node_id}", get(signal_poll))
+        .route("/api/signal/relay", post(signal_set_relay))
         .route("/api/peers", get(list_peers).post(add_peer))
         .route("/api/voice/turn", post(voice_turn))
         .route("/api/voice/turn/stream", post(voice_turn_stream))
@@ -1161,6 +1168,7 @@ async fn signal_sign_and_send(
 
     if let Some(relay_base) = relay {
         let url = format!("{}/api/signal/send", relay_base.trim_end_matches('/'));
+        info!(kind = %env.kind, to = %env.to_id, relay = %url, "forwarding signed signal to remote relay");
         let resp = state
             .http
             .post(&url)
@@ -1169,16 +1177,30 @@ async fn signal_sign_and_send(
             .await
             .map_err(internal_err)?;
         if !resp.status().is_success() {
+            tracing::warn!(status = %resp.status(), relay = %url, "remote signal relay rejected envelope");
             return Err((
                 StatusCode::BAD_GATEWAY,
                 format!("remote signal relay returned {}", resp.status()),
             ));
         }
     } else {
+        info!(kind = %env.kind, to = %env.to_id, "enqueuing signed signal in local mailbox");
         state.signal.enqueue(env.clone()).await;
     }
 
     Ok(Json(env))
+}
+
+async fn signal_set_relay(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<SetRelayReq>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let updated = state
+        .signal
+        .set_default_signal_url(req.relay_url)
+        .map_err(internal_err)?;
+    info!(relay = ?updated, "updated default signal relay URL");
+    Ok(Json(serde_json::json!({ "ok": true, "signal_url": updated })))
 }
 
 /// Blind signaling relay endpoint: verifies Ed25519 signature against `from_id` and queues for `to_id`.

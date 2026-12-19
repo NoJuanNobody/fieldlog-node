@@ -6,6 +6,7 @@ use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -35,7 +36,8 @@ pub struct PeerContact {
 
 pub struct SignalHub {
     identity: NodeIdentity,
-    default_signal_url: Option<String>,
+    default_signal_url: RwLock<Option<String>>,
+    relay_path: PathBuf,
     /// In-memory mailbox per destination node_id (bounded ring buffer)
     mailboxes: Mutex<HashMap<String, VecDeque<SignalEnvelope>>>,
     peers_path: PathBuf,
@@ -44,9 +46,15 @@ pub struct SignalHub {
 
 impl SignalHub {
     pub fn new(data_dir: &Path, identity: NodeIdentity, default_signal_url: Option<String>) -> Self {
+        let relay_path = data_dir.join("signal_relay.txt");
+        let persisted = fs::read_to_string(&relay_path)
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty());
         Self {
             identity,
-            default_signal_url,
+            default_signal_url: RwLock::new(persisted.or(default_signal_url)),
+            relay_path,
             mailboxes: Mutex::new(HashMap::new()),
             peers_path: data_dir.join("peers.json"),
             peers_lock: Mutex::new(()),
@@ -54,7 +62,22 @@ impl SignalHub {
     }
 
     pub fn default_signal_url(&self) -> Option<String> {
-        self.default_signal_url.clone()
+        self.default_signal_url.read().ok().and_then(|g| g.clone())
+    }
+
+    pub fn set_default_signal_url(&self, url: Option<String>) -> Result<Option<String>> {
+        let cleaned = url
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(ref u) = cleaned {
+            fs::write(&self.relay_path, u)?;
+        } else {
+            let _ = fs::remove_file(&self.relay_path);
+        }
+        if let Ok(mut g) = self.default_signal_url.write() {
+            *g = cleaned.clone();
+        }
+        Ok(cleaned)
     }
 
     /// Create and Ed25519-sign an outgoing signaling envelope from this node.

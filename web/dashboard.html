@@ -2015,7 +2015,7 @@
     }
     updateRelayStatus();
 
-    function saveSignalRelay() {
+    async function saveSignalRelay() {
       const raw = elRelay.value.trim().replace(/\/+$/, '');
       if (raw && !/^https?:\/\//i.test(raw)) {
         updateRelayStatus('Invalid URL — must start with http:// or https://', true);
@@ -2023,6 +2023,17 @@
       }
       elRelay.value = raw;
       localStorage.setItem('fieldlog_signal_relay', raw);
+      try {
+        const r = await fetch('/api/signal/relay', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ relay_url: raw || null })
+        });
+        if (r.ok) {
+          const data = await r.json();
+          defaultSignalUrl = data.signal_url || '';
+        }
+      } catch (_) {}
       if (btnSaveRelay) {
         btnSaveRelay.textContent = '✓ Signal Set';
         btnSaveRelay.style.borderColor = '#10b981';
@@ -2034,7 +2045,7 @@
         }, 1800);
       }
       const confirmMsg = raw
-        ? `✓ Signal relay set to ${raw}`
+        ? `✓ Signal relay set to ${raw} (persisted on node)`
         : `✓ Signal relay reset to node default${defaultSignalUrl ? ` (${defaultSignalUrl})` : ''}`;
       updateRelayStatus(confirmMsg, false);
       setTimeout(() => updateRelayStatus(), 3000);
