@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPO="${FIELDLOG_REPO:-NoJuanNobody/fieldlog-node}"
-FALLBACK_VERSION="v0.1.3"
+FALLBACK_VERSION="v0.1.4"
 INSTALL_BIN_DIR="$HOME/.local/bin"
 CONFIG_DIR="$HOME/.config/fieldlog"
 ENV_FILE="$CONFIG_DIR/env"

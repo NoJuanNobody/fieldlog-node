@@ -3682,6 +3682,7 @@
     let activePc = null;
     let activeCallId = null;
     let activePeerId = null;
+    let remoteCallStream = null;
     let pendingIncomingOffer = null;
     let pendingRemoteIce = [];
     let disconnectGraceTimer = null;
@@ -3720,8 +3721,10 @@
           callMicSource.connect(callAudioDest);
         }
         attachRealtimeToCallMix();
+        const videoTracks = camStream.getVideoTracks().filter((t) => t.readyState === 'live');
+        videoTracks.forEach((t) => { t.enabled = true; });
         const mixed = new MediaStream([
-          ...camStream.getVideoTracks(),
+          ...videoTracks,
           ...callAudioDest.stream.getAudioTracks()
         ]);
         return mixed;
@@ -3800,14 +3803,50 @@
         }
       };
 
-      pc.ontrack = (ev) => {
-        if (ev.streams && ev.streams[0]) {
-          remoteVideo.srcObject = ev.streams[0];
-          remoteVideo.classList.add('active');
-          remoteVideo.play().catch(() => {});
-          preview.classList.add('pip');
-          setCallStatus('Connected');
+      remoteCallStream = new MediaStream();
+      remoteVideo.srcObject = remoteCallStream;
+      remoteVideo.muted = false;
+      remoteVideo.volume = 1.0;
+
+      const kickRemotePlay = () => {
+        if (!remoteVideo.srcObject) return;
+        const p = remoteVideo.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch(() => {
+            // Fallback for strict autoplay policies: start muted then unmute on next tap
+            remoteVideo.muted = true;
+            remoteVideo.play().catch(() => {});
+          });
         }
+      };
+
+      remoteVideo.onloadedmetadata = kickRemotePlay;
+
+      pc.ontrack = (ev) => {
+        if (!remoteCallStream) {
+          remoteCallStream = new MediaStream();
+          remoteVideo.srcObject = remoteCallStream;
+        }
+        const incomingTracks = (ev.streams && ev.streams[0])
+          ? ev.streams[0].getTracks()
+          : (ev.track ? [ev.track] : []);
+        for (const t of incomingTracks) {
+          if (!remoteCallStream.getTrackById(t.id)) {
+            remoteCallStream.addTrack(t);
+          }
+          t.onunmute = () => {
+            remoteVideo.classList.add('active');
+            preview.classList.add('pip');
+            kickRemotePlay();
+          };
+        }
+        if (ev.track && !remoteCallStream.getTrackById(ev.track.id)) {
+          remoteCallStream.addTrack(ev.track);
+        }
+        remoteVideo.classList.add('active');
+        preview.classList.add('pip');
+        kickRemotePlay();
+        setCallStatus('Connected');
       };
 
       pc.oniceconnectionstatechange = () => {
@@ -3958,8 +3997,10 @@
       teardownCallAudioMix();
       activeCallId = null;
       activePeerId = null;
+      remoteCallStream = null;
       pendingIncomingOffer = null;
       pendingRemoteIce = [];
+      remoteVideo.onloadedmetadata = null;
       remoteVideo.srcObject = null;
       remoteVideo.classList.remove('active');
       preview.classList.remove('pip');
