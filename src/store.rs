@@ -39,7 +39,7 @@ pub struct EntryManifest {
     pub transcript: Option<String>,
     #[serde(default)]
     pub transcript_status: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_mode: Option<String>,
     #[serde(default)]
     pub audio_sources: Vec<String>,

@@ -1,0 +1,1 @@
+{"name":"fieldlog-voice-lab","private":true,"type":"module","scripts":{"start":"node server.mjs"},"dependencies":{"ws":"^8.23.3"},"devDependencies":{"playwright":"^1.66.0"}}
