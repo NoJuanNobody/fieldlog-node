@@ -1,16 +1,31 @@
+use crate::proc_supervisor::{ProcessCategory, ProcessSupervisor};
 use anyhow::{anyhow, Result};
 use std::env;
 use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
 use tracing::{info, warn};
 
 struct VadWorker {
-    _child: Child,
+    supervisor_id: String,
+    child: Child,
     stdin: ChildStdin,
     stdout: ChildStdout,
+}
+
+impl Drop for VadWorker {
+    fn drop(&mut self) {
+        if !self.supervisor_id.is_empty() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let id = std::mem::take(&mut self.supervisor_id);
+                handle.spawn(async move {
+                    ProcessSupervisor::global().mark_exited(&id, None).await;
+                });
+            }
+        }
+    }
 }
 
 /// Manages the tiny local Silero VAD v5 (~2.1 MB ONNX) sidecar for sub-millisecond
@@ -74,7 +89,8 @@ impl NeuralVad {
     }
 
     fn spawn_worker(&self) -> Result<VadWorker> {
-        let mut child = Command::new(&self.python_bin)
+        let (supervisor_id, mut child) = ProcessSupervisor::global()
+            .command(ProcessCategory::Vad, "silero-vad-worker", &self.python_bin)
             .arg(&self.script_path)
             .env("SILERO_VAD_MODEL", &self.model_path)
             .stdin(Stdio::piped())
@@ -86,7 +102,8 @@ impl NeuralVad {
         let stdin = child.stdin.take().ok_or_else(|| anyhow!("missing vad stdin"))?;
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("missing vad stdout"))?;
         Ok(VadWorker {
-            _child: child,
+            supervisor_id,
+            child,
             stdin,
             stdout,
         })
@@ -122,7 +139,12 @@ impl NeuralVad {
                 }
             }
             // Worker died; reset so next frame respawns cleanly
-            *guard = None;
+            if let Some(mut dead) = guard.take() {
+                let code = dead.child.try_wait().ok().flatten().and_then(|s| s.code());
+                let id = std::mem::take(&mut dead.supervisor_id);
+                drop(dead);
+                ProcessSupervisor::global().mark_exited(&id, code).await;
+            }
         }
 
         Self::fallback_energy_prob(pcm_bytes)
@@ -130,14 +152,21 @@ impl NeuralVad {
 
     pub async fn reset(&self) {
         let mut guard = self.worker.lock().await;
-        if let Some(w) = guard.as_mut() {
+        let failed = if let Some(w) = guard.as_mut() {
             let zero = 0u32.to_le_bytes();
             let mut out = [0u8; 4];
-            if w.stdin.write_all(&zero).await.is_err()
+            w.stdin.write_all(&zero).await.is_err()
                 || w.stdin.flush().await.is_err()
                 || w.stdout.read_exact(&mut out).await.is_err()
-            {
-                *guard = None;
+        } else {
+            false
+        };
+        if failed {
+            if let Some(mut dead) = guard.take() {
+                let code = dead.child.try_wait().ok().flatten().and_then(|s| s.code());
+                let id = std::mem::take(&mut dead.supervisor_id);
+                drop(dead);
+                ProcessSupervisor::global().mark_exited(&id, code).await;
             }
         }
     }
