@@ -2,6 +2,7 @@ mod agent;
 mod auth;
 mod continuity;
 mod identity;
+mod proc_supervisor;
 mod shell;
 mod signal;
 mod skydive;
