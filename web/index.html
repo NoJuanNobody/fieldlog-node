@@ -3519,9 +3519,11 @@
 
     async function fetchFederatedEntries() {
       const primary = await fetch('/api/entries').then((r) => r.ok ? r.json() : []).catch(() => []);
-      const merged = (Array.isArray(primary) ? primary : []).map((e) => ({ ...e, __base: '' }));
+      const primarySource = isCloudOrigin() ? 'Cloud' : 'This Mac';
+      const merged = (Array.isArray(primary) ? primary : []).map((e) => ({ ...e, __base: '', __source: primarySource }));
       const seen = new Set(merged.map((e) => e.entry_id));
-      if (isCloudOrigin()) {
+      // Only federate local entries into Cloud view if user explicitly enabled Cloud sync merge
+      if (isCloudOrigin() && localStorage.getItem('fieldlog_cloud_sync_merge') === '1') {
         try {
           const ctrl = new AbortController();
           const t = setTimeout(() => ctrl.abort(), 1500);
@@ -3533,7 +3535,7 @@
               for (const e of localEntries) {
                 if (!seen.has(e.entry_id)) {
                   seen.add(e.entry_id);
-                  merged.push({ ...e, __base: LOCAL_NODE_BASE });
+                  merged.push({ ...e, __base: LOCAL_NODE_BASE, __source: 'This Mac' });
                 }
               }
             }
@@ -3776,20 +3778,177 @@
       pendingRemoteIce = keep;
     }
 
-    function createPeerConnection(peerId, callId) {
+    // --- LOCAL NODE IDENTITY & CALLING BRIDGE (always binds to local Mac 127.0.0.1:8787) ---
+    function localApiBase() {
+      return isCloudOrigin() ? LOCAL_NODE_BASE : '';
+    }
+    function localApiFetch(path, init) {
+      return fetch(localApiBase() + path, init);
+    }
+
+    let knownPeersMap = new Map();
+    let ringTimeoutTimer = null;
+    let ringNoAckTimer = null;
+    let ringOfflineHintTimer = null;
+    let mediaFlowTimer = null;
+    let callClockTimer = null;
+    let callStartedAtMs = 0;
+    let iceRestartTimer = null;
+    let activePeerName = '';
+    let activeAudioOnly = false;
+    let activeMediaFlowing = false;
+
+    function peerDisplayName(peerId, fallbackName) {
+      if (fallbackName) return fallbackName;
+      const p = knownPeersMap.get((peerId || '').toLowerCase());
+      if (p && p.display_name) return p.display_name;
+      return (peerId || '').slice(0, 8) + '…';
+    }
+
+    async function refreshKnownPeers() {
+      try {
+        const r = await localApiFetch('/api/peers');
+        if (!r.ok) return;
+        const list = await r.json();
+        knownPeersMap.clear();
+        if (Array.isArray(list)) {
+          for (const p of list) {
+            if (p && p.node_id) knownPeersMap.set(p.node_id.toLowerCase(), p);
+          }
+        }
+      } catch (_) {}
+    }
+
+    function clearCallTimers() {
+      if (ringTimeoutTimer) { clearTimeout(ringTimeoutTimer); ringTimeoutTimer = null; }
+      if (ringNoAckTimer) { clearTimeout(ringNoAckTimer); ringNoAckTimer = null; }
+      if (ringOfflineHintTimer) { clearTimeout(ringOfflineHintTimer); ringOfflineHintTimer = null; }
+      if (mediaFlowTimer) { clearInterval(mediaFlowTimer); mediaFlowTimer = null; }
+      if (callClockTimer) { clearInterval(callClockTimer); callClockTimer = null; }
+      if (iceRestartTimer) { clearTimeout(iceRestartTimer); iceRestartTimer = null; }
+      if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
+    }
+
+    function formatCallDuration(ms) {
+      const secs = Math.max(0, Math.floor(ms / 1000));
+      const m = String(Math.floor(secs / 60)).padStart(2, '0');
+      const s = String(secs % 60).padStart(2, '0');
+      return `${m}:${s}`;
+    }
+
+    function startMediaFlowCheck(pc) {
+      if (mediaFlowTimer) clearInterval(mediaFlowTimer);
+      activeMediaFlowing = false;
+      mediaFlowTimer = setInterval(async () => {
+        if (!pc || activePc !== pc) {
+          clearInterval(mediaFlowTimer);
+          mediaFlowTimer = null;
+          return;
+        }
+        try {
+          const stats = await pc.getStats();
+          let inboundBytes = 0;
+          stats.forEach((report) => {
+            if (report.type === 'inbound-rtp' && typeof report.bytesReceived === 'number') {
+              inboundBytes += report.bytesReceived;
+            }
+          });
+          if (pc.connectionState === 'connected' && inboundBytes > 0 && !activeMediaFlowing) {
+            activeMediaFlowing = true;
+            callStartedAtMs = Date.now();
+            clearInterval(mediaFlowTimer);
+            mediaFlowTimer = null;
+            setCallStatus(`Connected · 00:00`);
+            if (callClockTimer) clearInterval(callClockTimer);
+            callClockTimer = setInterval(() => {
+              if (!activePc || !activeMediaFlowing) return;
+              setCallStatus(`Connected · ${formatCallDuration(Date.now() - callStartedAtMs)}`);
+            }, 1000);
+          }
+        } catch (_) {}
+      }, 600);
+    }
+
+    async function fetchIceServers() {
+      const fallback = [
+        { urls: 'stun:stun.cloudflare.com:3478' },
+        { urls: 'stun:stun.l.google.com:19302' }
+      ];
+      try {
+        const r = await localApiFetch('/api/local/turn', { method: 'POST' });
+        if (r.ok) {
+          const data = await r.json();
+          if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+            return data.iceServers;
+          }
+        }
+      } catch (_) {}
+      return fallback;
+    }
+
+    async function acquireCallStream(audioOnly = false) {
+      if (audioOnly) {
+        return await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      }
+      return await ensureCamera();
+    }
+
+    function showMediaPermissionRecovery(onRetry, onAudioOnly) {
+      let box = document.getElementById('fl-perm-recovery');
+      if (!box) {
+        box = document.createElement('div');
+        box.id = 'fl-perm-recovery';
+        box.style.cssText = 'position:fixed;bottom:78px;left:50%;transform:translateX(-50%);z-index:1200;width:min(360px,92vw);background:#15181c;border:1px solid rgba(248,113,113,0.4);border-radius:14px;padding:14px 16px;color:#f3f4f6;font:13px/1.45 -apple-system,BlinkMacSystemFont,sans-serif;box-shadow:0 16px 40px rgba(0,0,0,0.6);';
+        document.body.appendChild(box);
+      }
+      box.innerHTML = `
+        <div style="font-weight:600;margin-bottom:6px;color:#fecaca;">Camera or microphone access is off</div>
+        <div style="color:#9ca3af;margin-bottom:12px;">Allow FieldLog in macOS Privacy settings to make calls.</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="fl-perm-settings" style="flex:1;padding:8px 10px;border-radius:8px;border:none;background:#34d399;color:#06281e;font-weight:600;cursor:pointer;">Open System Settings</button>
+          <button id="fl-perm-retry" style="padding:8px 10px;border-radius:8px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.06);color:#fff;cursor:pointer;">Try again</button>
+          ${onAudioOnly ? '<button id="fl-perm-audio" style="width:100%;padding:7px 10px;border-radius:8px;border:1px solid rgba(255,255,255,0.14);background:transparent;color:#d1d5db;cursor:pointer;">Continue with audio only</button>' : ''}
+        </div>
+      `;
+      box.style.display = 'block';
+      box.querySelector('#fl-perm-settings').onclick = () => {
+        if (window.webkit?.messageHandlers?.openPrivacySettings) {
+          window.webkit.messageHandlers.openPrivacySettings.postMessage('camera');
+        }
+      };
+      box.querySelector('#fl-perm-retry').onclick = () => {
+        box.style.display = 'none';
+        onRetry();
+      };
+      const audioBtn = box.querySelector('#fl-perm-audio');
+      if (audioBtn && onAudioOnly) {
+        audioBtn.onclick = () => {
+          box.style.display = 'none';
+          onAudioOnly();
+        };
+      }
+    }
+
+    function setLocalActiveCall(callId) {
+      localApiFetch('/api/call/active', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ call_id: callId || null })
+      }).catch(() => {});
+    }
+
+    function createPeerConnection(peerId, callId, iceServers) {
       const pc = new RTCPeerConnection({
         iceCandidatePoolSize: 4,
-        iceServers: [
-          { urls: 'stun:stun.l.google.com:19302' },
-          { urls: 'stun:stun1.l.google.com:19302' },
-          { urls: 'stun:stun2.l.google.com:19302' },
-          { urls: 'stun:stun.cloudflare.com:3478' }
+        iceServers: iceServers || [
+          { urls: 'stun:stun.cloudflare.com:3478' },
+          { urls: 'stun:stun.l.google.com:19302' }
         ]
       });
 
       pc.onicecandidate = (ev) => {
         if (ev.candidate) {
-          fetch('/api/signal/sign', {
+          localApiFetch('/api/signal/sign', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -3813,7 +3972,6 @@
         const p = remoteVideo.play();
         if (p && typeof p.catch === 'function') {
           p.catch(() => {
-            // Fallback for strict autoplay policies: start muted then unmute on next tap
             remoteVideo.muted = true;
             remoteVideo.play().catch(() => {});
           });
@@ -3846,17 +4004,56 @@
         remoteVideo.classList.add('active');
         preview.classList.add('pip');
         kickRemotePlay();
-        setCallStatus('Connected');
+        if (!activeMediaFlowing) setCallStatus('Connecting…');
       };
 
       pc.oniceconnectionstatechange = () => {
         const s = pc.iceConnectionState;
-        if (s === 'checking') setCallStatus('Connecting (ICE)…');
-        else if (s === 'connected' || s === 'completed') {
+        if (s === 'checking') {
+          if (!activeMediaFlowing) setCallStatus('Connecting…');
+        } else if (s === 'connected' || s === 'completed') {
           if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
-          setCallStatus('Connected');
+          if (iceRestartTimer) { clearTimeout(iceRestartTimer); iceRestartTimer = null; }
+          startMediaFlowCheck(pc);
+        } else if (s === 'disconnected') {
+          setCallStatus('Reconnecting…');
+          if (!iceRestartTimer) {
+            iceRestartTimer = setTimeout(async () => {
+              iceRestartTimer = null;
+              if (activePc !== pc || pc.iceConnectionState !== 'disconnected') return;
+              try {
+                const restartOffer = await pc.createOffer({ iceRestart: true });
+                await pc.setLocalDescription(restartOffer);
+                await localApiFetch('/api/signal/sign', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    to_id: peerId,
+                    call_id: callId,
+                    kind: 'offer',
+                    payload: restartOffer,
+                    relay_url: signalRelayUrl || null
+                  })
+                });
+              } catch (_) {}
+            }, 5000);
+          }
+          if (!disconnectGraceTimer) {
+            disconnectGraceTimer = setTimeout(() => {
+              disconnectGraceTimer = null;
+              if (activePc === pc && (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed')) {
+                endActiveCall(true, 'Call disconnected');
+              }
+            }, 15000);
+          }
         } else if (s === 'failed') {
-          setCallStatus('ICE failed (NAT/firewall)', true);
+          setCallStatus('Connection failed', true);
+          if (!disconnectGraceTimer) {
+            disconnectGraceTimer = setTimeout(() => {
+              disconnectGraceTimer = null;
+              if (activePc === pc) endActiveCall(false, 'Connection failed');
+            }, 4000);
+          }
         }
       };
 
@@ -3864,17 +4061,7 @@
         const st = pc.connectionState;
         if (st === 'connected') {
           if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
-          setCallStatus('Connected');
-        } else if (st === 'disconnected') {
-          setCallStatus('Reconnecting…');
-          if (!disconnectGraceTimer) {
-            disconnectGraceTimer = setTimeout(() => {
-              disconnectGraceTimer = null;
-              if (activePc === pc && pc.connectionState === 'disconnected') {
-                endActiveCall(false);
-              }
-            }, 8000);
-          }
+          startMediaFlowCheck(pc);
         } else if (st === 'failed' || st === 'closed') {
           endActiveCall(false);
         }
@@ -3882,33 +4069,50 @@
       return pc;
     }
 
-    async function startOutgoingCall(peerId, relayOverride) {
+    async function startOutgoingCall(peerId, relayOverride, audioOnly = false) {
       try {
         if (activePc) endActiveCall(true);
-        const storedRelay = (localStorage.getItem('fieldlog_signal_relay') || '').trim();
-        if (relayOverride !== undefined && relayOverride !== null) {
-          signalRelayUrl = relayOverride;
-        } else if (storedRelay) {
-          signalRelayUrl = storedRelay;
+        if (relayOverride !== undefined && relayOverride !== null && String(relayOverride).trim()) {
+          signalRelayUrl = String(relayOverride).trim();
         }
-        const cleanPeer = peerId.replace(/^fl:/, '').trim();
+        const cleanPeer = String(peerId || '').replace(/^fl:/, '').trim().toLowerCase();
         if (!cleanPeer) return;
+        if (myNodeId && cleanPeer === myNodeId.toLowerCase()) {
+          callBar.classList.add('open');
+          setCallStatus("That's your own Mac.", true);
+          return;
+        }
+        activeAudioOnly = !!audioOnly;
+        activePeerName = peerDisplayName(cleanPeer);
         callBar.classList.add('open');
         btnCallAccept.style.display = 'none';
-        setCallStatus('Calling ' + cleanPeer.slice(0, 8) + '…');
+        setCallStatus('Calling ' + activePeerName + '…');
 
-        const stream = await ensureCamera();
+        let stream;
+        try {
+          stream = await acquireCallStream(activeAudioOnly);
+        } catch (mediaErr) {
+          setCallStatus('Camera/mic permission needed', true);
+          showMediaPermissionRecovery(
+            () => startOutgoingCall(cleanPeer, relayOverride, activeAudioOnly),
+            activeAudioOnly ? null : () => startOutgoingCall(cleanPeer, relayOverride, true)
+          );
+          return;
+        }
+
         const outgoingStream = await buildCallOutgoingStream(stream);
+        const iceServers = await fetchIceServers();
         activePeerId = cleanPeer;
         activeCallId = 'call_' + Date.now();
         pendingRemoteIce = [];
-        activePc = createPeerConnection(activePeerId, activeCallId);
+        setLocalActiveCall(activeCallId);
+        activePc = createPeerConnection(activePeerId, activeCallId, iceServers);
         outgoingStream.getTracks().forEach((t) => activePc.addTrack(t, outgoingStream));
 
         const offer = await activePc.createOffer();
         await activePc.setLocalDescription(offer);
 
-        const resp = await fetch('/api/signal/sign', {
+        const resp = await localApiFetch('/api/signal/sign', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -3921,31 +4125,71 @@
         });
         if (!resp.ok) {
           const msg = await resp.text().catch(() => resp.statusText);
-          setCallStatus('Signal failed: ' + (msg || resp.status), true);
+          endActiveCall(false, msg || ('Signal failed: ' + resp.status));
           return;
         }
-        setCallStatus('Ringing ' + cleanPeer.slice(0, 8) + '…');
-        chime(580, 0.12, 0.06);
+        // Honest state 1: Sent (do NOT show "Ringing" until signed `ringing` ACK arrives!)
+        setCallStatus('Calling ' + activePeerName + '…');
+
+        const thisCallId = activeCallId;
+        ringNoAckTimer = setTimeout(() => {
+          if (activeCallId === thisCallId && !activeMediaFlowing && callBar.classList.contains('open')) {
+            setCallStatus(`Calling ${activePeerName}…`);
+          }
+        }, 4000);
+        ringOfflineHintTimer = setTimeout(() => {
+          if (activeCallId === thisCallId && !activeMediaFlowing && callBar.classList.contains('open')) {
+            setCallStatus(`Waiting for ${activePeerName} to come online…`);
+          }
+        }, 10000);
+        ringTimeoutTimer = setTimeout(() => {
+          if (activeCallId === thisCallId && !activeMediaFlowing) {
+            endActiveCall(true, `${activePeerName} didn't answer — their FieldLog app may be closed.`);
+          }
+        }, 35000);
       } catch (err) {
         callBar.classList.add('open');
         setCallStatus('Call error: ' + (err?.message || err), true);
       }
     }
-    window.fieldlogStartCall = (peerId, relay) => startOutgoingCall(peerId, relay);
+    window.fieldlogStartCall = (peerId, relay, audioOnly) => startOutgoingCall(peerId, relay, audioOnly);
 
-    async function acceptIncomingCall() {
+    async function acceptIncomingCall(audioOnly = false) {
       if (!pendingIncomingOffer) return;
       try {
         const env = pendingIncomingOffer;
+        // If unverified v0.1.2 peer, add to contacts on explicit Accept & Add
+        if (env.peer_accepted === false) {
+          localApiFetch(`/api/peers/${encodeURIComponent(env.from_id)}/respond`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'accept' })
+          }).catch(() => {});
+        }
         pendingIncomingOffer = null;
         btnCallAccept.style.display = 'none';
-        setCallStatus('Answering…');
+        setCallStatus('Connecting…');
 
-        const stream = await ensureCamera();
+        let stream;
+        try {
+          stream = await acquireCallStream(audioOnly);
+        } catch (mediaErr) {
+          setCallStatus('Camera/mic permission needed', true);
+          pendingIncomingOffer = env;
+          showMediaPermissionRecovery(
+            () => acceptIncomingCall(audioOnly),
+            audioOnly ? null : () => acceptIncomingCall(true)
+          );
+          return;
+        }
+
         const outgoingStream = await buildCallOutgoingStream(stream);
+        const iceServers = await fetchIceServers();
         activePeerId = env.from_id;
         activeCallId = env.call_id;
-        activePc = createPeerConnection(activePeerId, activeCallId);
+        activePeerName = peerDisplayName(env.from_id, env.peer_display_name);
+        setLocalActiveCall(activeCallId);
+        activePc = createPeerConnection(activePeerId, activeCallId, iceServers);
         outgoingStream.getTracks().forEach((t) => activePc.addTrack(t, outgoingStream));
 
         await activePc.setRemoteDescription(new RTCSessionDescription(env.payload));
@@ -3953,7 +4197,7 @@
         const answer = await activePc.createAnswer();
         await activePc.setLocalDescription(answer);
 
-        const resp = await fetch('/api/signal/sign', {
+        const resp = await localApiFetch('/api/signal/sign', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -3965,7 +4209,7 @@
           })
         });
         if (!resp.ok) {
-          setCallStatus('Answer signal failed', true);
+          endActiveCall(false, 'Answer signal failed');
           return;
         }
         setCallStatus('Connecting…');
@@ -3975,21 +4219,26 @@
       }
     }
 
-    function endActiveCall(notifyPeer = true) {
-      if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
-      if (notifyPeer && activePeerId && activeCallId) {
-        fetch('/api/signal/sign', {
+    function endActiveCall(notifyPeer = true, reasonText = '') {
+      clearCallTimers();
+      const wasIncomingUnanswered = Boolean(pendingIncomingOffer && !activePc);
+      const targetPeer = activePeerId || (pendingIncomingOffer && pendingIncomingOffer.from_id);
+      const targetCall = activeCallId || (pendingIncomingOffer && pendingIncomingOffer.call_id);
+
+      if (notifyPeer && targetPeer && targetCall) {
+        localApiFetch('/api/signal/sign', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            to_id: activePeerId,
-            call_id: activeCallId,
-            kind: 'hangup',
+            to_id: targetPeer,
+            call_id: targetCall,
+            kind: wasIncomingUnanswered ? 'decline' : 'hangup',
             payload: {},
             relay_url: signalRelayUrl || null
           })
         }).catch(() => {});
       }
+      setLocalActiveCall(null);
       if (activePc) {
         try { activePc.close(); } catch (_) {}
         activePc = null;
@@ -3997,6 +4246,7 @@
       teardownCallAudioMix();
       activeCallId = null;
       activePeerId = null;
+      activeMediaFlowing = false;
       remoteCallStream = null;
       pendingIncomingOffer = null;
       pendingRemoteIce = [];
@@ -4004,46 +4254,280 @@
       remoteVideo.srcObject = null;
       remoteVideo.classList.remove('active');
       preview.classList.remove('pip');
-      callBar.classList.remove('open');
       btnCallAccept.style.display = 'none';
-      setCallStatus('');
+      if (reasonText) {
+        callBar.classList.add('open');
+        setCallStatus(reasonText, true);
+        setTimeout(() => {
+          if (!activePc && !pendingIncomingOffer) {
+            callBar.classList.remove('open');
+            setCallStatus('');
+          }
+        }, 4500);
+      } else {
+        callBar.classList.remove('open');
+        setCallStatus('');
+      }
     }
 
-    btnCallAccept.addEventListener('click', acceptIncomingCall);
+    btnCallAccept.addEventListener('click', () => acceptIncomingCall(false));
     btnCallHangup.addEventListener('click', () => endActiveCall(true));
 
-    async function pollSignals() {
-      if (!myNodeId) return;
-      try {
-        const storedRelay = (localStorage.getItem('fieldlog_signal_relay') || '').trim();
-        const effectiveRelay = storedRelay || signalRelayUrl;
-        const q = effectiveRelay ? `?relay=${encodeURIComponent(effectiveRelay)}` : '';
-        const res = await fetch(`/api/signal/poll/${myNodeId}${q}`);
-        if (!res.ok) return;
-        const envs = await res.json();
-        for (const env of envs) {
-          if (env.kind === 'offer' && !activePc) {
-            pendingIncomingOffer = env;
-            activePeerId = env.from_id;
-            activeCallId = env.call_id;
-            callBar.classList.add('open');
-            btnCallAccept.style.display = 'flex';
-            setCallStatus('Incoming: ' + (env.from_id || '').slice(0, 8) + '…');
-            chime(720, 0.14, 0.07);
-          } else if (env.kind === 'answer' && activePc && env.call_id === activeCallId) {
+    async function handleIncomingSignalEnvelope(env) {
+      if (!env || !env.kind) return;
+      if (env.kind === 'offer') {
+        // ICE restart renegotiation on an existing active call
+        if (activePc && env.call_id === activeCallId && env.from_id === activePeerId) {
+          try {
             await activePc.setRemoteDescription(new RTCSessionDescription(env.payload));
-            await flushPendingRemoteIce(activePc, activeCallId);
-            setCallStatus('Connecting…');
-          } else if (env.kind === 'ice') {
-            if (activePc && activePc.remoteDescription && env.call_id === activeCallId) {
-              await activePc.addIceCandidate(new RTCIceCandidate(env.payload)).catch(() => {});
-            } else if (!activeCallId || env.call_id === activeCallId) {
-              pendingRemoteIce.push({ call_id: env.call_id, candidate: env.payload });
-            }
-          } else if (env.kind === 'hangup' && env.call_id === activeCallId) {
-            endActiveCall(false);
-          }
+            const answer = await activePc.createAnswer();
+            await activePc.setLocalDescription(answer);
+            await localApiFetch('/api/signal/sign', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                to_id: activePeerId,
+                call_id: activeCallId,
+                kind: 'answer',
+                payload: answer,
+                relay_url: signalRelayUrl || null
+              })
+            });
+          } catch (_) {}
+          return;
         }
+        if (activePc) return; // Busy handled automatically by local Rust node
+        pendingIncomingOffer = env;
+        activePeerId = env.from_id;
+        activeCallId = env.call_id;
+        activePeerName = peerDisplayName(env.from_id, env.peer_display_name);
+        callBar.classList.add('open');
+        btnCallAccept.style.display = 'flex';
+        const label = env.peer_accepted === false
+          ? `Incoming (unverified ${env.from_id.slice(0, 8)})`
+          : `Incoming call from ${activePeerName}`;
+        setCallStatus(label);
+        chime(720, 0.14, 0.07);
+        if (window.webkit?.messageHandlers?.notifyIncomingCall) {
+          window.webkit.messageHandlers.notifyIncomingCall.postMessage({
+            callerName: activePeerName,
+            callId: env.call_id
+          });
+        }
+      } else if (env.kind === 'ringing' && activePc && env.call_id === activeCallId) {
+        if (ringNoAckTimer) { clearTimeout(ringNoAckTimer); ringNoAckTimer = null; }
+        if (ringOfflineHintTimer) { clearTimeout(ringOfflineHintTimer); ringOfflineHintTimer = null; }
+        if (!activeMediaFlowing) {
+          setCallStatus('Ringing ' + activePeerName + '…');
+          chime(580, 0.12, 0.05);
+        }
+      } else if (env.kind === 'answer' && activePc && env.call_id === activeCallId) {
+        clearCallTimers();
+        await activePc.setRemoteDescription(new RTCSessionDescription(env.payload));
+        await flushPendingRemoteIce(activePc, activeCallId);
+        setCallStatus('Connecting…');
+      } else if (env.kind === 'ice') {
+        if (activePc && activePc.remoteDescription && env.call_id === activeCallId) {
+          await activePc.addIceCandidate(new RTCIceCandidate(env.payload)).catch(() => {});
+        } else if (!activeCallId || env.call_id === activeCallId) {
+          pendingRemoteIce.push({ call_id: env.call_id, candidate: env.payload });
+        }
+      } else if (env.kind === 'busy' && env.call_id === activeCallId) {
+        endActiveCall(false, `${activePeerName} is on another call.`);
+      } else if (env.kind === 'decline' && env.call_id === activeCallId) {
+        endActiveCall(false, `${activePeerName} declined the call.`);
+      } else if (env.kind === 'hangup' && env.call_id === activeCallId) {
+        const missed = Boolean(pendingIncomingOffer && !activePc);
+        endActiveCall(false, missed ? `Missed call from ${activePeerName}` : 'Call ended');
+      } else if (env.kind === 'pair_request') {
+        refreshKnownPeers();
+        const requesterName = (env.payload && env.payload.display_name) || (env.from_id || '').slice(0, 8);
+        showPairRequestBanner(env.from_id, requesterName);
+      } else if (env.kind === 'pair_accept') {
+        refreshKnownPeers();
+      }
+    }
+
+    function showRelayOfflineBanner(online) {
+      let el = document.getElementById('fl-relay-offline');
+      if (online) {
+        if (el) el.style.display = 'none';
+        return;
+      }
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'fl-relay-offline';
+        el.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:950;padding:6px 12px;border-radius:999px;background:rgba(24,24,27,0.92);border:1px solid rgba(251,191,36,0.45);color:#fde68a;font:12px/1.2 -apple-system,BlinkMacSystemFont,sans-serif;';
+        el.textContent = "Can't reach FieldLog calling service — retrying…";
+        document.body.appendChild(el);
+      }
+      el.style.display = 'block';
+    }
+
+    function showPairRequestBanner(peerId, requesterName) {
+      let el = document.getElementById('fl-pair-req-banner');
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'fl-pair-req-banner';
+        el.style.cssText = 'position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:1150;width:min(350px,92vw);background:#15181c;border:1px solid rgba(52,211,153,0.45);border-radius:14px;padding:14px 16px;color:#f3f4f6;font:13px/1.45 -apple-system,BlinkMacSystemFont,sans-serif;box-shadow:0 16px 40px rgba(0,0,0,0.65);';
+        document.body.appendChild(el);
+      }
+      el.innerHTML = `
+        <div style="font-weight:600;margin-bottom:4px;"></div>
+        <div style="color:#9ca3af;font-size:12px;margin-bottom:10px;">Add to contacts so you can call each other?</div>
+        <div style="display:flex;gap:8px;">
+          <button id="fl-pr-accept" style="flex:1;padding:7px 10px;border-radius:8px;border:none;background:#34d399;color:#06281e;font-weight:600;cursor:pointer;">Accept</button>
+          <button id="fl-pr-ignore" style="padding:7px 10px;border-radius:8px;border:1px solid rgba(255,255,255,0.15);background:transparent;color:#d1d5db;cursor:pointer;">Ignore</button>
+        </div>
+      `;
+      el.querySelector('div').textContent = `${requesterName} accepted your invite`;
+      el.style.display = 'block';
+      el.querySelector('#fl-pr-accept').onclick = async () => {
+        el.style.display = 'none';
+        await localApiFetch(`/api/peers/${encodeURIComponent(peerId)}/respond`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'accept', display_name: requesterName })
+        }).catch(() => {});
+        refreshKnownPeers();
+      };
+      el.querySelector('#fl-pr-ignore').onclick = async () => {
+        el.style.display = 'none';
+        await localApiFetch(`/api/peers/${encodeURIComponent(peerId)}/respond`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'decline' })
+        }).catch(() => {});
+        refreshKnownPeers();
+      };
+    }
+
+    async function openConsentSheetForToken(tokenOrCode) {
+      const clean = String(tokenOrCode || '').trim();
+      if (!clean) return;
+      try {
+        const r = await localApiFetch('/api/pair-invites/resolve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token_or_code: clean })
+        });
+        if (!r.ok) {
+          const msg = await r.text().catch(() => 'Invite expired or invalid');
+          alert(msg);
+          return;
+        }
+        const inv = await r.json();
+        let modal = document.getElementById('fl-consent-sheet');
+        if (!modal) {
+          modal = document.createElement('div');
+          modal.id = 'fl-consent-sheet';
+          modal.style.cssText = 'position:fixed;inset:0;z-index:1300;background:rgba(5,7,6,0.82);backdrop-filter:blur(14px);display:grid;place-items:center;padding:20px;font-family:-apple-system,BlinkMacSystemFont,sans-serif;color:#f3f4f6;';
+          document.body.appendChild(modal);
+        }
+        modal.innerHTML = `
+          <div style="width:min(360px,100%);background:#15181c;border:1px solid rgba(52,211,153,0.35);border-radius:18px;padding:22px;box-shadow:0 24px 64px rgba(0,0,0,0.7);">
+            <h3 id="fl-cs-title" style="margin:0 0 8px;font-size:18px;"></h3>
+            <p style="margin:0 0 12px;font-size:13px;line-height:1.5;color:#9ca3af;">
+              This lets you and <span id="fl-cs-name"></span> call each other. It does not share your journal entries or start a call.
+            </p>
+            <div style="font-family:ui-monospace,monospace;font-size:12px;color:#34d399;margin-bottom:16px;">Verification: <span id="fl-cs-fp"></span></div>
+            <div style="display:flex;gap:8px;">
+              <button id="fl-cs-connect" style="flex:1;padding:10px 12px;border-radius:10px;border:none;background:#34d399;color:#06281e;font-weight:600;cursor:pointer;">Connect</button>
+              <button id="fl-cs-cancel" style="padding:10px 12px;border-radius:10px;border:1px solid rgba(255,255,255,0.16);background:transparent;color:#d1d5db;cursor:pointer;">Cancel</button>
+            </div>
+          </div>
+        `;
+        modal.querySelector('#fl-cs-title').textContent = `Connect with ${inv.inviter_display_name}?`;
+        modal.querySelector('#fl-cs-name').textContent = inv.inviter_display_name;
+        modal.querySelector('#fl-cs-fp').textContent = inv.inviter_fingerprint || '';
+        modal.style.display = 'grid';
+        modal.querySelector('#fl-cs-cancel').onclick = () => { modal.style.display = 'none'; };
+        modal.querySelector('#fl-cs-connect').onclick = async () => {
+          modal.style.display = 'none';
+          await localApiFetch('/api/peers/request', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              node_id: inv.inviter_node_id,
+              display_name: inv.inviter_display_name,
+              invite_token: inv.token
+            })
+          });
+          refreshKnownPeers();
+        };
+      } catch (err) {
+        alert('Could not verify invite: ' + (err?.message || err));
+      }
+    }
+    window.__fieldlogDeepLinkPair = (token) => openConsentSheetForToken(token);
+
+    function connectLocalEventsSSE() {
+      const tok = window.__fieldlogLocalToken ? `?local_token=${encodeURIComponent(window.__fieldlogLocalToken)}` : '';
+      const base = isCloudOrigin() ? 'http://127.0.0.1:8787' : '';
+      try {
+        const es = new EventSource(`${base}/api/local/events${tok}`);
+        es.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(ev.data);
+            if (msg.event_type === 'signal') {
+              handleIncomingSignalEnvelope(msg.data);
+            } else if (msg.event_type === 'peers_updated') {
+              refreshKnownPeers();
+            } else if (msg.event_type === 'relay_status') {
+              showRelayOfflineBanner(msg.data && msg.data.online !== false);
+            } else if (msg.event_type === 'deep_link_pair' && msg.data && msg.data.token) {
+              openConsentSheetForToken(msg.data.token);
+            }
+          } catch (_) {}
+        };
+      } catch (_) {}
+    }
+
+    async function maybeShowFirstLaunchWelcome() {
+      try {
+        const r = await localApiFetch('/api/profile');
+        if (!r.ok) return;
+        const prof = await r.json();
+        if (prof.display_name && prof.display_name.trim()) return;
+        if (sessionStorage.getItem('fl_welcome_dismissed') === '1') return;
+
+        const overlay = document.createElement('div');
+        overlay.id = 'fl-welcome-modal';
+        overlay.style.cssText = 'position:fixed;inset:0;z-index:1250;background:rgba(5,7,6,0.88);backdrop-filter:blur(16px);display:grid;place-items:center;padding:20px;font-family:-apple-system,BlinkMacSystemFont,sans-serif;color:#f3f4f6;';
+        overlay.innerHTML = `
+          <div style="width:min(340px,100%);background:#15181c;border:1px solid rgba(52,211,153,0.3);border-radius:18px;padding:22px;display:flex;flex-direction:column;gap:12px;">
+            <div style="font-size:19px;font-weight:600;">Welcome to FieldLog</div>
+            <input id="fl-welcome-name" type="text" placeholder="How friends will see you" style="padding:10px 12px;border-radius:10px;border:1px solid rgba(255,255,255,0.16);background:#0c0d10;color:#fff;font-size:14px;" />
+            <button id="fl-welcome-continue" style="padding:10px 12px;border-radius:10px;border:none;background:#34d399;color:#06281e;font-weight:600;cursor:pointer;">Continue</button>
+            <button id="fl-welcome-code-toggle" style="background:none;border:none;color:#9ca3af;font-size:12.5px;text-decoration:underline;cursor:pointer;">I have an invite code</button>
+            <div id="fl-welcome-code-row" style="display:none;gap:6px;">
+              <input id="fl-welcome-code-input" type="text" placeholder="e.g. K7M-4NP" style="flex:1;padding:8px 10px;border-radius:8px;border:1px solid rgba(255,255,255,0.16);background:#0c0d10;color:#fff;font-family:ui-monospace,monospace;" />
+              <button id="fl-welcome-code-go" style="padding:8px 12px;border-radius:8px;border:none;background:#34d399;color:#06281e;font-weight:600;cursor:pointer;">Go</button>
+            </div>
+          </div>
+        `;
+        document.body.appendChild(overlay);
+        const saveName = async () => {
+          const name = overlay.querySelector('#fl-welcome-name').value.trim();
+          if (name) {
+            await localApiFetch('/api/profile', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ display_name: name })
+            }).catch(() => {});
+          }
+          sessionStorage.setItem('fl_welcome_dismissed', '1');
+          overlay.remove();
+        };
+        overlay.querySelector('#fl-welcome-continue').onclick = saveName;
+        overlay.querySelector('#fl-welcome-code-toggle').onclick = () => {
+          overlay.querySelector('#fl-welcome-code-row').style.display = 'flex';
+        };
+        overlay.querySelector('#fl-welcome-code-go').onclick = async () => {
+          const code = overlay.querySelector('#fl-welcome-code-input').value.trim();
+          await saveName();
+          if (code) openConsentSheetForToken(code);
+        };
       } catch (_) {}
     }
 
@@ -4096,14 +4580,16 @@
       scheduleHide(1500);
     })();
 
-    // Boot camera & node health check immediately
-    ensureCamera().catch(() => {});
-    fetch('/api/node/info')
+    // Boot node health check (NEVER auto-request camera/mic on first launch!)
+    localApiFetch('/api/node/info')
       .then((r) => r.ok ? r.json() : Promise.reject())
       .then((info) => {
         myNodeId = info.node_id || '';
         if (!signalRelayUrl && info.signal_url) signalRelayUrl = info.signal_url;
         setStatus('');
+        refreshKnownPeers();
+        connectLocalEventsSSE();
+        maybeShowFirstLaunchWelcome();
 
         // Out of Credits HUD flag indicator
         const renderCreditsHud = (flag) => {
@@ -4128,21 +4614,19 @@
           fetch('/api/credits/flag').then((r) => r.ok ? r.json() : null).then((f) => { if (f) renderCreditsHud(f); }).catch(() => {});
         }, 15000);
         if (info.entries_count > 0) btnVault.classList.add('has-logs');
-        else if (isCloudOrigin()) {
-          fetch(`${LOCAL_NODE_BASE}/api/node/info`).then((r) => r.ok ? r.json() : null).then((li) => {
-            if (li && li.entries_count > 0) btnVault.classList.add('has-logs');
-          }).catch(() => {});
-        }
 
-        // Start background signal polling for incoming calls to our Node ID
-        setInterval(pollSignals, 1500);
-
-        // If navigated from /dashboard with ?call=<node_id>, dial immediately!
+        // Zero auto-dial on ?call= parameter: only pre-select peer and wait for explicit click
         const params = new URLSearchParams(window.location.search);
         const callTarget = params.get('call');
         if (callTarget) {
-          const relayParam = params.get('relay');
-          startOutgoingCall(callTarget, relayParam).catch(() => setStatus('error'));
+          const relayParam = params.get('relay') || '';
+          callBar.classList.add('open');
+          setCallStatus('Ready to call ' + peerDisplayName(callTarget));
+          btnCallAccept.style.display = 'flex';
+          btnCallAccept.onclick = () => {
+            btnCallAccept.onclick = () => acceptIncomingCall(false);
+            startOutgoingCall(callTarget, relayParam);
+          };
         }
       })
       .catch(() => setStatus('error'));

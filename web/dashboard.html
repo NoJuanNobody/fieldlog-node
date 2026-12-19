@@ -912,27 +912,91 @@
       <div id="rv-checkpoints" style="display:flex;flex-direction:column;gap:8px;"></div>
     </section>
 
-    <section class="card">
+    <section class="card" id="contacts-card">
       <div class="card-head">
-        <span class="card-title">Call Any Peer by Node ID (Any Signal)</span>
+        <span class="card-title">Contacts &amp; Calling</span>
         <div style="display:flex;align-items:center;gap:6px;">
-          <button id="btn-copy-my-node" class="btn" style="padding:4px 9px;font-size:11.5px;" title="Copy your full Ed25519 Node ID to share with a peer">Copy My Node ID</button>
-          <span class="badge on">Ed25519 Verified WebRTC</span>
+          <button id="btn-invite-someone" class="btn primary" style="padding:5px 10px;font-size:12px;">Invite someone</button>
+          <button id="btn-enter-code-toggle" class="btn" style="padding:5px 10px;font-size:12px;">Enter code</button>
+          <button id="btn-advanced-toggle" class="btn" style="padding:5px 8px;font-size:12px;" title="Manual Node ID &amp; Relay">⋯ Advanced</button>
         </div>
       </div>
-      <div class="agent-bar">
-        <input id="my-node-id-display" class="agent-input" type="text" readonly value="Loading Node ID…" style="font-family:var(--mono);font-size:11.5px;color:var(--muted);cursor:text;" title="Your full Ed25519 Node ID (click to select or use Copy)" />
-        <button id="btn-copy-my-node-inline" class="btn">Copy</button>
+
+      <!-- Invite Someone Panel -->
+      <div id="invite-panel" style="display:none;margin-bottom:12px;padding:12px;border-radius:10px;background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.28);">
+        <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">Your display name (shown to your friend):</div>
+        <div class="agent-bar" style="margin-bottom:8px;">
+          <input id="invite-display-name" class="agent-input" type="text" placeholder="e.g. Alex" />
+          <button id="btn-generate-invite" class="btn primary">Create link</button>
+        </div>
+        <div id="invite-result" style="display:none;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+            <span style="font-size:12px;color:var(--muted);">6-char code: <strong id="invite-short-code" style="font-family:var(--mono);color:#34d399;letter-spacing:0.08em;">---</strong></span>
+            <span style="font-size:11px;color:var(--muted);">Expires in 24h</span>
+          </div>
+          <div class="agent-bar" style="margin-bottom:0;">
+            <input id="invite-share-url" class="agent-input" type="text" readonly style="font-family:var(--mono);font-size:11.5px;" />
+            <button id="btn-copy-invite-text" class="btn primary">Copy invite link</button>
+          </div>
+        </div>
       </div>
-      <div class="agent-bar">
-        <input id="call-peer-id" class="agent-input" type="text" placeholder="Paste peer Node ID (64-char hex or fl:...)..." />
-        <button id="btn-dial-peer" class="btn primary">Call</button>
+
+      <!-- Enter 6-char Code Panel -->
+      <div id="enter-code-panel" style="display:none;margin-bottom:12px;padding:12px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border);">
+        <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">Enter a 6-character invite code (e.g. K7M-4NP):</div>
+        <div class="agent-bar" style="margin-bottom:0;">
+          <input id="pair-code-input" class="agent-input" type="text" placeholder="K7M-4NP" style="font-family:var(--mono);text-transform:uppercase;letter-spacing:0.06em;" />
+          <button id="btn-resolve-code" class="btn primary">Look up</button>
+        </div>
       </div>
-      <div class="agent-bar" style="margin-bottom:6px;">
-        <input id="call-relay-url" class="agent-input" type="text" placeholder="Signal Relay URL (blank = node default relay, or any http(s)://... relay)" />
-        <button id="btn-save-relay" class="btn">Set Signal</button>
+
+      <!-- Consent Sheet (inline) -->
+      <div id="pair-consent-box" style="display:none;margin-bottom:12px;padding:14px;border-radius:12px;background:rgba(16,185,129,0.1);border:1px solid rgba(52,211,153,0.45);">
+        <div id="pair-consent-title" style="font-weight:600;font-size:14px;margin-bottom:4px;">Connect with Alex?</div>
+        <div id="pair-consent-desc" style="font-size:12px;color:var(--muted);margin-bottom:8px;line-height:1.45;">
+          This lets you call each other. It does not share your journal entries or start a call.
+        </div>
+        <div style="font-family:var(--mono);font-size:11.5px;color:#34d399;margin-bottom:10px;">Verification: <span id="pair-consent-fp">--</span></div>
+        <div style="display:flex;gap:8px;">
+          <button id="btn-consent-connect" class="btn primary">Connect</button>
+          <button id="btn-consent-cancel" class="btn">Cancel</button>
+        </div>
       </div>
-      <div id="call-relay-status" style="font-size:11.5px;color:var(--muted);font-family:var(--mono);min-height:16px;">Active signal: loading…</div>
+
+      <div id="contacts-status-msg" style="font-size:12px;color:var(--muted);min-height:16px;margin-bottom:8px;"></div>
+
+      <!-- Pending Incoming Requests -->
+      <div id="pending-requests-wrap" style="display:none;margin-bottom:12px;">
+        <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.08em;color:#34d399;margin-bottom:6px;">Connection requests</div>
+        <div id="pending-requests-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+      </div>
+
+      <!-- Contacts List -->
+      <div id="contacts-list" style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px;">
+        <div style="font-size:12.5px;color:var(--muted);">No contacts yet. Click <strong>Invite someone</strong> to send a 24-hour link.</div>
+      </div>
+
+      <!-- Advanced Disclosure: Manual 64-char Node ID & Relay -->
+      <div id="advanced-peer-panel" style="display:none;margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+          <span style="font-size:11.5px;color:var(--muted);font-weight:600;">Add manually (Advanced · Ed25519 Node ID)</span>
+          <button id="btn-copy-my-node" class="btn" style="padding:3px 8px;font-size:11px;">Copy my ID</button>
+        </div>
+        <div class="agent-bar">
+          <input id="my-node-id-display" class="agent-input" type="text" readonly value="Loading Node ID…" style="font-family:var(--mono);font-size:11.5px;color:var(--muted);cursor:text;" />
+          <button id="btn-copy-my-node-inline" class="btn">Copy</button>
+        </div>
+        <div class="agent-bar">
+          <input id="call-peer-id" class="agent-input" type="text" placeholder="Paste peer 64-char Node ID (or fl:...)..." />
+          <button id="btn-manual-request" class="btn primary">Send request</button>
+          <button id="btn-dial-peer" class="btn" title="Direct legacy v0.1.2 call">Legacy Call</button>
+        </div>
+        <div class="agent-bar" style="margin-bottom:6px;">
+          <input id="call-relay-url" class="agent-input" type="text" placeholder="Custom Signal Relay URL (blank = default relay)" />
+          <button id="btn-save-relay" class="btn">Set Signal</button>
+        </div>
+        <div id="call-relay-status" style="font-size:11.5px;color:var(--muted);font-family:var(--mono);min-height:16px;">Active signal: loading…</div>
+      </div>
     </section>
 
     <section class="card">
@@ -1381,12 +1445,12 @@
     async function loadAll() {
       loadReturnVisit();
       const [info, primaryEntries, primaryTranscripts, syncLog, agentRuns, agentMemories, localEntries, localTranscripts] = await Promise.all([
-        fetch('/api/node/info').then((r) => r.json()),
-        fetch('/api/entries').then((r) => r.json()),
-        fetch('/api/transcripts').then((r) => r.json()).catch(() => []),
-        fetch('/api/sync/log').then((r) => r.json()).catch(() => []),
-        fetch('/api/agent/runs').then((r) => r.json()).catch(() => []),
-        fetch('/api/agent/memory').then((r) => r.json()).catch(() => []),
+        fetch('/api/node/info').then((r) => r.ok ? r.json() : {}).catch(() => ({})),
+        fetch('/api/entries').then((r) => r.ok ? r.json() : []).catch(() => []),
+        fetch('/api/transcripts').then((r) => r.ok ? r.json() : []).catch(() => []),
+        fetch('/api/sync/log').then((r) => r.ok ? r.json() : []).catch(() => []),
+        fetch('/api/agent/runs').then((r) => r.ok ? r.json() : []).catch(() => []),
+        fetch('/api/agent/memory').then((r) => r.ok ? r.json() : []).catch(() => []),
         fetchLocalFederated('/api/entries'),
         fetchLocalFederated('/api/transcripts')
       ]);
@@ -2051,6 +2115,328 @@
       setTimeout(() => updateRelayStatus(), 3000);
     }
 
+    // --- CONTACTS, INVITES & LOCAL-FIRST CALLING CONTROLLER ---
+    const DASH_LOCAL_BASE = (window.__fieldlogLocalBase && !['localhost', '127.0.0.1'].includes(window.location.hostname))
+      ? window.__fieldlogLocalBase
+      : '';
+    function dashLocalFetch(path, init) {
+      return fetch(DASH_LOCAL_BASE + path, init);
+    }
+
+    const elContactsMsg = document.getElementById('contacts-status-msg');
+    function setContactsMsg(msg, isError = false) {
+      if (!elContactsMsg) return;
+      elContactsMsg.textContent = msg || '';
+      elContactsMsg.style.color = isError ? '#f87171' : '#34d399';
+    }
+
+    function dialPeer(peerId, audioOnly = false) {
+      const target = String(peerId || '').trim().replace(/^fl:/, '');
+      if (!target) return;
+      const relay = (elRelay?.value || '').trim().replace(/\/+$/, '');
+      if (window.webkit?.messageHandlers?.startCall) {
+        window.webkit.messageHandlers.startCall.postMessage({ peerId: target, relay, audioOnly: !!audioOnly });
+        setContactsMsg(`Calling ${target.slice(0, 10)}… on camera pane`);
+        return;
+      }
+      const q = relay
+        ? `?call=${encodeURIComponent(target)}&relay=${encodeURIComponent(relay)}`
+        : `?call=${encodeURIComponent(target)}`;
+      window.location.href = '/' + q;
+    }
+
+    async function loadContactsAndProfile() {
+      try {
+        const [profRes, peersRes] = await Promise.all([
+          dashLocalFetch('/api/profile'),
+          dashLocalFetch('/api/peers')
+        ]);
+        if (profRes.ok) {
+          const prof = await profRes.json();
+          const nameInput = document.getElementById('invite-display-name');
+          if (nameInput && !nameInput.value && prof.display_name) {
+            nameInput.value = prof.display_name;
+          }
+          if (prof.node_id) {
+            fullNodeId = prof.node_id;
+            const myIdEl = document.getElementById('my-node-id-display');
+            if (myIdEl) myIdEl.value = prof.node_id;
+          }
+          if (prof.signal_url) {
+            defaultSignalUrl = prof.signal_url;
+            updateRelayStatus();
+          }
+        }
+        if (peersRes.ok) {
+          const peers = await peersRes.json();
+          renderContacts(Array.isArray(peers) ? peers : []);
+        }
+      } catch (_) {}
+    }
+
+    function renderContacts(peers) {
+      const reqWrap = document.getElementById('pending-requests-wrap');
+      const reqList = document.getElementById('pending-requests-list');
+      const cList = document.getElementById('contacts-list');
+      if (!cList) return;
+
+      const incoming = peers.filter((p) => p.status === 'pending_in');
+      const accepted = peers.filter((p) => p.status === 'accepted' || !p.status);
+      const outgoing = peers.filter((p) => p.status === 'pending_out');
+
+      if (reqWrap && reqList) {
+        if (incoming.length > 0) {
+          reqWrap.style.display = 'block';
+          reqList.innerHTML = '';
+          for (const p of incoming) {
+            const name = p.display_name || `Unknown (${p.node_id.slice(0, 6)})`;
+            const row = document.createElement('div');
+            row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:10px;background:rgba(52,211,153,0.08);border:1px solid rgba(52,211,153,0.25);';
+            row.innerHTML = `
+              <div>
+                <div style="font-size:13px;font-weight:600;"></div>
+                <div style="font-size:11px;color:var(--muted);">Wants to connect</div>
+              </div>
+              <div style="display:flex;gap:6px;">
+                <button class="btn primary" data-act="accept" style="padding:4px 9px;font-size:11.5px;">Accept</button>
+                <button class="btn" data-act="decline" style="padding:4px 9px;font-size:11.5px;">Decline</button>
+              </div>
+            `;
+            row.querySelector('div > div').textContent = name;
+            row.querySelector('[data-act="accept"]').onclick = async () => {
+              await dashLocalFetch(`/api/peers/${encodeURIComponent(p.node_id)}/respond`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'accept', display_name: p.display_name })
+              });
+              setContactsMsg(`Connected with ${name}`);
+              loadContactsAndProfile();
+            };
+            row.querySelector('[data-act="decline"]').onclick = async () => {
+              await dashLocalFetch(`/api/peers/${encodeURIComponent(p.node_id)}/respond`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'decline' })
+              });
+              loadContactsAndProfile();
+            };
+            reqList.appendChild(row);
+          }
+        } else {
+          reqWrap.style.display = 'none';
+        }
+      }
+
+      cList.innerHTML = '';
+      if (accepted.length === 0 && outgoing.length === 0) {
+        cList.innerHTML = '<div style="font-size:12.5px;color:var(--muted);">No contacts yet. Click <strong>Invite someone</strong> to send a 24-hour link.</div>';
+        return;
+      }
+
+      for (const p of accepted) {
+        const name = p.display_name || `Unknown (${p.node_id.slice(0, 6)})`;
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border);';
+        row.innerHTML = `
+          <div style="min-width:0;">
+            <div class="c-name" style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></div>
+            <div style="font-size:11px;color:var(--muted);font-family:var(--mono);">${p.node_id.slice(0, 10)}…</div>
+          </div>
+          <div style="display:flex;gap:6px;flex:none;">
+            <button class="btn primary" data-act="video" style="padding:4px 9px;font-size:11.5px;">Video call</button>
+            <button class="btn" data-act="audio" style="padding:4px 9px;font-size:11.5px;">Audio</button>
+            <button class="btn" data-act="menu" style="padding:4px 8px;font-size:11.5px;" title="Rename, Remove, or Block">⋯</button>
+          </div>
+        `;
+        row.querySelector('.c-name').textContent = name;
+        row.querySelector('[data-act="video"]').onclick = () => dialPeer(p.node_id, false);
+        row.querySelector('[data-act="audio"]').onclick = () => dialPeer(p.node_id, true);
+        row.querySelector('[data-act="menu"]').onclick = async () => {
+          const choice = prompt(`Manage ${name}:\nType "rename", "remove", or "block"`);
+          if (!choice) return;
+          const act = choice.trim().toLowerCase();
+          if (act === 'rename') {
+            const nextName = prompt('New display name:', name);
+            if (nextName && nextName.trim()) {
+              await dashLocalFetch(`/api/peers/${encodeURIComponent(p.node_id)}/respond`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'rename', display_name: nextName.trim() })
+              });
+              loadContactsAndProfile();
+            }
+          } else if (act === 'remove' || act === 'block') {
+            await dashLocalFetch(`/api/peers/${encodeURIComponent(p.node_id)}/respond`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: act })
+            });
+            setContactsMsg(act === 'block' ? `Blocked ${name}` : `Removed ${name}`);
+            loadContactsAndProfile();
+          }
+        };
+        cList.appendChild(row);
+      }
+
+      for (const p of outgoing) {
+        const name = p.display_name || `Unknown (${p.node_id.slice(0, 6)})`;
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.02);border:1px dashed var(--border);opacity:0.85;';
+        row.innerHTML = `
+          <div>
+            <div class="c-name" style="font-size:13px;font-weight:500;"></div>
+            <div style="font-size:11px;color:var(--muted);">Waiting for acceptance…</div>
+          </div>
+          <button class="btn" data-act="cancel" style="padding:4px 8px;font-size:11px;">Cancel</button>
+        `;
+        row.querySelector('.c-name').textContent = name;
+        row.querySelector('[data-act="cancel"]').onclick = async () => {
+          await dashLocalFetch(`/api/peers/${encodeURIComponent(p.node_id)}/respond`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'remove' })
+          });
+          loadContactsAndProfile();
+        };
+        cList.appendChild(row);
+      }
+    }
+
+    let pendingResolvedInvite = null;
+    let lastInviteShareText = '';
+
+    document.getElementById('btn-invite-someone')?.addEventListener('click', () => {
+      const p = document.getElementById('invite-panel');
+      if (p) p.style.display = p.style.display === 'none' ? 'block' : 'none';
+    });
+    document.getElementById('btn-enter-code-toggle')?.addEventListener('click', () => {
+      const p = document.getElementById('enter-code-panel');
+      if (p) p.style.display = p.style.display === 'none' ? 'block' : 'none';
+    });
+    document.getElementById('btn-advanced-toggle')?.addEventListener('click', () => {
+      const p = document.getElementById('advanced-peer-panel');
+      if (p) p.style.display = p.style.display === 'none' ? 'block' : 'none';
+    });
+
+    document.getElementById('btn-generate-invite')?.addEventListener('click', async () => {
+      const nameEl = document.getElementById('invite-display-name');
+      const displayName = (nameEl?.value || '').trim();
+      if (!displayName) {
+        setContactsMsg('Enter your display name first.', true);
+        return;
+      }
+      setContactsMsg('Creating 24-hour invite link…');
+      try {
+        const r = await dashLocalFetch('/api/pair-invites/create', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ display_name: displayName })
+        });
+        if (!r.ok) {
+          const errTxt = await r.text().catch(() => 'Failed');
+          setContactsMsg(errTxt, true);
+          return;
+        }
+        const data = await r.json();
+        lastInviteShareText = data.share_text || data.url;
+        document.getElementById('invite-short-code').textContent = data.short_code_formatted || data.short_code;
+        document.getElementById('invite-share-url').value = data.url;
+        document.getElementById('invite-result').style.display = 'block';
+        setContactsMsg('Invite link ready! Copy and send it to your friend.');
+      } catch (e) {
+        setContactsMsg('Could not create invite: ' + (e?.message || e), true);
+      }
+    });
+
+    document.getElementById('btn-copy-invite-text')?.addEventListener('click', () => {
+      const text = lastInviteShareText || document.getElementById('invite-share-url')?.value || '';
+      if (!text) return;
+      if (window.webkit?.messageHandlers?.copyText) {
+        window.webkit.messageHandlers.copyText.postMessage(text);
+      } else if (navigator.clipboard) {
+        navigator.clipboard.writeText(text).catch(() => {});
+      }
+      setContactsMsg('✓ Copied invite link & code to clipboard');
+    });
+
+    async function resolveInviteInDashboard(tokenOrCode) {
+      const clean = String(tokenOrCode || '').trim();
+      if (!clean) return;
+      setContactsMsg('Verifying invite…');
+      try {
+        const r = await dashLocalFetch('/api/pair-invites/resolve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token_or_code: clean })
+        });
+        if (!r.ok) {
+          const msg = await r.text().catch(() => 'Invite expired or not found');
+          setContactsMsg(msg, true);
+          return;
+        }
+        const inv = await r.json();
+        pendingResolvedInvite = inv;
+        document.getElementById('pair-consent-title').textContent = `Connect with ${inv.inviter_display_name}?`;
+        document.getElementById('pair-consent-desc').textContent = `This lets you and ${inv.inviter_display_name} call each other. It does not share your journal entries or start a call.`;
+        document.getElementById('pair-consent-fp').textContent = inv.inviter_fingerprint || '--';
+        document.getElementById('pair-consent-box').style.display = 'block';
+        setContactsMsg('');
+      } catch (e) {
+        setContactsMsg('Could not look up invite: ' + (e?.message || e), true);
+      }
+    }
+    window.__fieldlogDeepLinkPair = (token) => resolveInviteInDashboard(token);
+
+    document.getElementById('btn-resolve-code')?.addEventListener('click', () => {
+      resolveInviteInDashboard(document.getElementById('pair-code-input')?.value);
+    });
+    document.getElementById('btn-consent-cancel')?.addEventListener('click', () => {
+      pendingResolvedInvite = null;
+      document.getElementById('pair-consent-box').style.display = 'none';
+    });
+    document.getElementById('btn-consent-connect')?.addEventListener('click', async () => {
+      if (!pendingResolvedInvite) return;
+      const inv = pendingResolvedInvite;
+      pendingResolvedInvite = null;
+      document.getElementById('pair-consent-box').style.display = 'none';
+      const r = await dashLocalFetch('/api/peers/request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          node_id: inv.inviter_node_id,
+          display_name: inv.inviter_display_name,
+          invite_token: inv.token
+        })
+      });
+      if (r.ok) {
+        setContactsMsg(`Connection request sent to ${inv.inviter_display_name}. Waiting for them to accept.`);
+        loadContactsAndProfile();
+      } else {
+        setContactsMsg('Failed to send connection request.', true);
+      }
+    });
+
+    document.getElementById('btn-manual-request')?.addEventListener('click', async () => {
+      const target = document.getElementById('call-peer-id').value.trim().replace(/^fl:/, '');
+      if (!target) {
+        updateRelayStatus('Paste a peer Node ID first.', true);
+        return;
+      }
+      const relay = elRelay.value.trim().replace(/\/+$/, '');
+      const r = await dashLocalFetch('/api/peers/request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ node_id: target, relay_url: relay || null })
+      });
+      if (r.ok) {
+        setContactsMsg('Connection request sent.');
+        loadContactsAndProfile();
+      } else {
+        const msg = await r.text().catch(() => 'Failed');
+        updateRelayStatus(msg, true);
+      }
+    });
+
     btnSaveRelay.addEventListener('click', saveSignalRelay);
     elRelay.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') saveSignalRelay();
@@ -2062,22 +2448,32 @@
         return;
       }
       if (fullNodeId && target === fullNodeId) {
-        updateRelayStatus('That is your own Node ID! If both of you are on Cloud, switch at least one to Local so each has a unique Node ID.', true);
+        updateRelayStatus("That's your own Mac.", true);
         return;
       }
-      const relay = elRelay.value.trim().replace(/\/+$/, '');
-      localStorage.setItem('fieldlog_signal_relay', relay);
-      if (window.webkit?.messageHandlers?.startCall) {
-        window.webkit.messageHandlers.startCall.postMessage({ peerId: target, relay });
-        updateRelayStatus(`✓ Calling ${target.slice(0, 12)}… on camera pane`, false);
-        return;
-      }
-      const q = relay
-        ? `?call=${encodeURIComponent(target)}&relay=${encodeURIComponent(relay)}`
-        : `?call=${encodeURIComponent(target)}`;
-      window.location.href = '/' + q;
+      dialPeer(target, false);
     });
 
+    // Live contact & deep-link updates over local SSE
+    (function subscribeDashboardLocalEvents() {
+      const tok = window.__fieldlogLocalToken ? `?local_token=${encodeURIComponent(window.__fieldlogLocalToken)}` : '';
+      const sseBase = DASH_LOCAL_BASE ? 'http://127.0.0.1:8787' : '';
+      try {
+        const es = new EventSource(`${sseBase}/api/local/events${tok}`);
+        es.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(ev.data);
+            if (msg.event_type === 'peers_updated' || (msg.event_type === 'signal' && String(msg.data?.kind || '').startsWith('pair_'))) {
+              loadContactsAndProfile();
+            } else if (msg.event_type === 'deep_link_pair' && msg.data?.token) {
+              resolveInviteInDashboard(msg.data.token);
+            }
+          } catch (_) {}
+        };
+      } catch (_) {}
+    })();
+
+    loadContactsAndProfile();
     loadAll();
   </script>
 </body>

@@ -2,13 +2,28 @@
 set -euo pipefail
 
 REPO="${FIELDLOG_REPO:-NoJuanNobody/fieldlog-node}"
-FALLBACK_VERSION="v0.1.4"
+FALLBACK_VERSION="v0.2.0"
 INSTALL_BIN_DIR="$HOME/.local/bin"
 CONFIG_DIR="$HOME/.config/fieldlog"
 ENV_FILE="$CONFIG_DIR/env"
 WHISPER_DIR="$HOME/.cache/whisper"
 WHISPER_MODEL_FILE="$WHISPER_DIR/ggml-base.en.bin"
 APP_DST="/Applications/FieldLog.app"
+WITH_WHISPER=0
+WITH_CLOUD_AI=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --with-whisper) WITH_WHISPER=1 ;;
+    --with-cloud-ai) WITH_CLOUD_AI=1 ;;
+    -h|--help)
+      echo "Usage: install.sh [--with-whisper] [--with-cloud-ai]"
+      echo "  --with-whisper   Install optional local Whisper/FFmpeg transcription (~142 MB)"
+      echo "  --with-cloud-ai  Prompt for optional OpenAI/OpenRouter API key"
+      exit 0
+      ;;
+  esac
+done
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:$PATH"
 
@@ -95,50 +110,52 @@ else
   exit 1
 fi
 
-# --- Local transcription dependencies (ffmpeg + whisper-cpp + ggml-base.en.bin) ---
-info "Checking local transcription dependencies (ffmpeg & whisper-cli)..."
+# --- Optional local transcription dependencies (--with-whisper) ---
+if [[ "$WITH_WHISPER" -eq 1 ]]; then
+  info "Checking local transcription dependencies (ffmpeg & whisper-cli)..."
 
-if ! command -v brew >/dev/null 2>&1; then
-  warn "Homebrew not found. Some local transcription tools (ffmpeg, whisper-cli) may need Homebrew."
-  warn "Install Homebrew from https://brew.sh if you want automatic local STT setup."
-else
-  if ! command -v ffmpeg >/dev/null 2>&1; then
-    info "Installing ffmpeg via Homebrew..."
-    brew install ffmpeg || warn "ffmpeg install failed — you can install it manually later with: brew install ffmpeg"
+  if ! command -v brew >/dev/null 2>&1; then
+    warn "Homebrew not found. Some local transcription tools (ffmpeg, whisper-cli) may need Homebrew."
+    warn "Install Homebrew from https://brew.sh if you want automatic local STT setup."
   else
-    info "ffmpeg already installed: $(command -v ffmpeg)"
+    if ! command -v ffmpeg >/dev/null 2>&1; then
+      info "Installing ffmpeg via Homebrew..."
+      brew install ffmpeg || warn "ffmpeg install failed — you can install it manually later with: brew install ffmpeg"
+    else
+      info "ffmpeg already installed: $(command -v ffmpeg)"
+    fi
+
+    if ! command -v whisper-cli >/dev/null 2>&1; then
+      info "Installing whisper-cpp via Homebrew..."
+      brew install whisper-cpp || warn "whisper-cpp install failed — you can install it manually later with: brew install whisper-cpp"
+    else
+      info "whisper-cli already installed: $(command -v whisper-cli)"
+    fi
   fi
 
-  if ! command -v whisper-cli >/dev/null 2>&1; then
-    info "Installing whisper-cpp via Homebrew..."
-    brew install whisper-cpp || warn "whisper-cpp install failed — you can install it manually later with: brew install whisper-cpp"
+  if [[ ! -f "$WHISPER_MODEL_FILE" ]]; then
+    info "Downloading local Whisper English model (ggml-base.en.bin, ~142 MB)..."
+    curl -fL --progress-bar \
+      "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin" \
+      -o "$WHISPER_MODEL_FILE" || warn "Could not download Whisper model; you can retry later."
   else
-    info "whisper-cli already installed: $(command -v whisper-cli)"
+    info "Whisper model already present at $WHISPER_MODEL_FILE"
   fi
 fi
 
-if [[ ! -f "$WHISPER_MODEL_FILE" ]]; then
-  info "Downloading local Whisper English model (ggml-base.en.bin, ~142 MB)..."
-  curl -fL --progress-bar \
-    "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin" \
-    -o "$WHISPER_MODEL_FILE" || warn "Could not download Whisper model; you can retry later."
-else
-  info "Whisper model already present at $WHISPER_MODEL_FILE"
-fi
-
-# --- Hybrid AI configuration (optional cloud key + local Ollama fallback) ---
+# --- Preserve existing .env (never overwrite) ---
 if [[ ! -f "$ENV_FILE" ]]; then
   touch "$ENV_FILE"
   chmod 600 "$ENV_FILE"
 fi
 
-if [[ -r /dev/tty ]]; then
+# --- Optional Cloud AI setup (--with-cloud-ai) ---
+if [[ "$WITH_CLOUD_AI" -eq 1 && -r /dev/tty ]]; then
   echo ""
   info "Optional Cloud AI Setup (Hybrid Mode)"
-  echo "  Local transcription (Whisper) is configured."
   echo "  For the AI voice companion, you can enter an OpenAI or OpenRouter API key"
   echo "  (stored locally in ~/.config/fieldlog/env with 0600 permissions),"
-  echo "  or press Enter to skip and use local Ollama (qwen2.5:3b)."
+  echo "  or press Enter to skip."
   echo ""
   printf "  Paste OpenAI or OpenRouter API key (hidden, Enter to skip): " >/dev/tty
   API_KEY=""
@@ -146,26 +163,26 @@ if [[ -r /dev/tty ]]; then
   echo "" >/dev/tty
 
   if [[ -n "$API_KEY" ]]; then
+    # Append/update without destroying other existing keys in $ENV_FILE
+    TMP_ENV="$(mktemp)"
+    grep -vE '^(OPENROUTER_API_KEY|OPENAI_API_KEY|PREFER_CLOUD_LLM)=' "$ENV_FILE" > "$TMP_ENV" || true
     if [[ "$API_KEY" == sk-or-* ]]; then
       {
         echo "OPENROUTER_API_KEY=${API_KEY}"
         echo "PREFER_CLOUD_LLM=1"
-      } > "$ENV_FILE"
-      chmod 600 "$ENV_FILE"
+      } >> "$TMP_ENV"
       info "Saved OpenRouter API key to $ENV_FILE (cloud LLM enabled)."
     else
       {
         echo "OPENAI_API_KEY=${API_KEY}"
         echo "PREFER_CLOUD_LLM=1"
-      } > "$ENV_FILE"
-      chmod 600 "$ENV_FILE"
+      } >> "$TMP_ENV"
       info "Saved OpenAI API key to $ENV_FILE (cloud LLM + TTS enabled)."
     fi
+    mv "$TMP_ENV" "$ENV_FILE"
+    chmod 600 "$ENV_FILE"
   else
-    info "Skipped cloud key — FieldLog will use local Ollama (qwen2.5:3b) if running."
-    if ! command -v ollama >/dev/null 2>&1; then
-      warn "Ollama is not installed yet. Install it from https://ollama.com and run: ollama pull qwen2.5:3b"
-    fi
+    info "Skipped cloud key."
   fi
 fi
 

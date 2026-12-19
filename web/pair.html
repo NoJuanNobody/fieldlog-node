@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Connect on FieldLog</title>
+  <link rel="icon" type="image/png" href="/signal-bloom.png" />
+  <style>
+    :root {
+      --bg: #0c0d10;
+      --card: #15171c;
+      --border: rgba(255, 255, 255, 0.1);
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --accent: #34d399;
+      --accent-dark: #065f46;
+      --danger: #f87171;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: radial-gradient(circle at top, #15221d 0%, var(--bg) 55%);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .card {
+      width: 100%;
+      max-width: 460px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 28px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 20px;
+      font-weight: 600;
+      font-size: 14px;
+      letter-spacing: 0.02em;
+      color: var(--muted);
+    }
+    .brand img {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+    }
+    h1 {
+      margin: 0 0 10px;
+      font-size: 24px;
+      line-height: 1.25;
+      letter-spacing: -0.02em;
+    }
+    .sub {
+      margin: 0 0 20px;
+      font-size: 14px;
+      line-height: 1.5;
+      color: var(--muted);
+    }
+    .meta-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border);
+      margin-bottom: 20px;
+      font-size: 13px;
+    }
+    .code-pill {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: var(--accent);
+      background: rgba(52, 211, 153, 0.12);
+      padding: 4px 10px;
+      border-radius: 8px;
+    }
+    .fp {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      padding: 13px 16px;
+      border-radius: 12px;
+      font-size: 15px;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: transform 0.12s ease, opacity 0.15s ease, background 0.15s ease;
+    }
+    .btn:active { transform: scale(0.99); }
+    .btn-primary {
+      background: var(--accent);
+      color: #06281e;
+      margin-bottom: 10px;
+    }
+    .btn-primary:hover { opacity: 0.92; }
+    .btn-secondary {
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text);
+      border-color: var(--border);
+    }
+    .btn-secondary:hover { background: rgba(255, 255, 255, 0.11); }
+    .alt-link {
+      display: block;
+      text-align: center;
+      margin-top: 10px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .alt-link a {
+      color: var(--muted);
+      text-decoration: underline;
+    }
+    .steps {
+      display: none;
+      margin-top: 20px;
+      padding: 16px;
+      border-radius: 14px;
+      background: rgba(52, 211, 153, 0.07);
+      border: 1px solid rgba(52, 211, 153, 0.25);
+    }
+    .steps.visible { display: block; }
+    .steps h2 {
+      margin: 0 0 10px;
+      font-size: 14px;
+      color: var(--accent);
+    }
+    .steps ol {
+      margin: 0;
+      padding-left: 20px;
+      font-size: 13px;
+      line-height: 1.65;
+      color: var(--text);
+    }
+    .steps li + li { margin-top: 6px; }
+    .privacy {
+      margin-top: 18px;
+      font-size: 12px;
+      line-height: 1.5;
+      color: var(--muted);
+      border-top: 1px solid var(--border);
+      padding-top: 14px;
+    }
+    .error-box {
+      padding: 16px;
+      border-radius: 12px;
+      background: rgba(248, 113, 113, 0.1);
+      border: 1px solid rgba(248, 113, 113, 0.3);
+      color: #fecaca;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="brand">
+      <img src="/signal-bloom.png" alt="FieldLog" />
+      <span>FieldLog for Mac</span>
+    </div>
+
+    <div id="loading" class="sub">Loading invite…</div>
+
+    <div id="validView" style="display:none;">
+      <h1 id="headline">Someone wants to connect on FieldLog</h1>
+      <p class="sub">
+        Accepting lets you call each other directly from FieldLog on Mac. No account or setup commands needed.
+      </p>
+
+      <div class="meta-row">
+        <div>
+          <div style="font-size:11px; color:var(--muted); margin-bottom:2px;">Invite Code</div>
+          <span id="shortCode" class="code-pill">---</span>
+        </div>
+        <div style="text-align:right;">
+          <div style="font-size:11px; color:var(--muted); margin-bottom:2px;">Verification</div>
+          <span id="fingerprint" class="fp">--</span>
+        </div>
+      </div>
+
+      <a id="downloadBtn" class="btn btn-primary" href="#">Download FieldLog for Mac</a>
+      <a id="openAppBtn" class="btn btn-secondary" href="#">Already installed? Open in FieldLog</a>
+      <div class="alt-link">
+        <a id="altArchLink" href="#">Download for Intel Mac</a>
+      </div>
+
+      <section id="installSteps" class="steps">
+        <h2>Next 3 steps after downloading</h2>
+        <ol>
+          <li>Open the downloaded <strong>FieldLog.dmg</strong> and drag <strong>FieldLog</strong> to <strong>Applications</strong>.</li>
+          <li>Open <strong>FieldLog</strong> from Applications and enter your display name.</li>
+          <li>Come back here and click <strong>Open in FieldLog</strong> — or enter code <strong id="stepsCode">---</strong> in the app.</li>
+        </ol>
+      </section>
+
+      <div class="privacy">
+        Connecting does not start a call, turn on your camera or microphone, or share any journal entries. Both of you confirm before connecting.
+      </div>
+    </div>
+
+    <div id="errorView" style="display:none;">
+      <h1>Invite link expired</h1>
+      <div id="errorMsg" class="error-box">
+        This invite link is no longer active. Ask your friend to click <strong>Invite someone</strong> in FieldLog to send a fresh 24-hour link.
+      </div>
+    </div>
+  </main>
+
+  <script>
+    (async function () {
+      const pathParts = window.location.pathname.split('/').filter(Boolean);
+      const token = pathParts[pathParts.length - 1] || '';
+      const loadingEl = document.getElementById('loading');
+      const validEl = document.getElementById('validView');
+      const errorEl = document.getElementById('errorView');
+
+      function detectAppleSilicon() {
+        try {
+          const canvas = document.createElement('canvas');
+          const gl = canvas.getContext('webgl');
+          if (gl) {
+            const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+            if (dbg) {
+              const renderer = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '';
+              if (/Apple/i.test(renderer) && !/Intel/i.test(renderer)) return true;
+              if (/Intel|AMD|Radeon/i.test(renderer)) return false;
+            }
+          }
+        } catch (_) {}
+        return true; // Default to Apple Silicon on modern macOS
+      }
+
+      if (!token) {
+        loadingEl.style.display = 'none';
+        errorEl.style.display = 'block';
+        return;
+      }
+
+      try {
+        const res = await fetch('/api/pair-invites/' + encodeURIComponent(token));
+        if (!res.ok) throw new Error('expired');
+        const data = await res.json();
+
+        const name = data.inviter_display_name || 'A friend';
+        const codeFmt = data.short_code_formatted || data.short_code || '---';
+        document.title = name + ' invited you to FieldLog';
+        document.getElementById('headline').textContent = name + ' wants to connect on FieldLog';
+        document.getElementById('shortCode').textContent = codeFmt;
+        document.getElementById('stepsCode').textContent = codeFmt;
+        document.getElementById('fingerprint').textContent = data.inviter_fingerprint || '--';
+
+        const deepLink = 'fieldlog://pair?token=' + encodeURIComponent(data.token);
+        document.getElementById('openAppBtn').href = deepLink;
+
+        const isArm = detectAppleSilicon();
+        const armUrl = data.download_urls?.arm64 || '#';
+        const intelUrl = data.download_urls?.x86_64 || '#';
+        const dlBtn = document.getElementById('downloadBtn');
+        const altLink = document.getElementById('altArchLink');
+
+        dlBtn.href = isArm ? armUrl : intelUrl;
+        dlBtn.textContent = isArm
+          ? 'Download FieldLog for Mac (Apple Silicon)'
+          : 'Download FieldLog for Mac (Intel)';
+        altLink.href = isArm ? intelUrl : armUrl;
+        altLink.textContent = isArm
+          ? 'Using an Intel Mac? Download Intel version'
+          : 'Using Apple Silicon? Download Apple Silicon version';
+
+        function revealSteps() {
+          document.getElementById('installSteps').classList.add('visible');
+        }
+        dlBtn.addEventListener('click', revealSteps);
+        altLink.addEventListener('click', revealSteps);
+
+        loadingEl.style.display = 'none';
+        validEl.style.display = 'block';
+      } catch (_) {
+        loadingEl.style.display = 'none';
+        errorEl.style.display = 'block';
+      }
+    })();
+  </script>
+</body>
+</html>

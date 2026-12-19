@@ -83,7 +83,16 @@ pub struct VoiceEngine {
 
 impl VoiceEngine {
     pub fn from_env(data_dir: &Path) -> Self {
-        let openai_key = env::var("OPENAI_API_KEY").ok().filter(|s| !s.is_empty());
+        let is_cloud_server = env::var("RAILWAY_PUBLIC_DOMAIN").is_ok() || env::var("PORT").is_ok();
+        let prefer_cloud = env::var("PREFER_CLOUD_LLM")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(is_cloud_server);
+        // Never touch OpenAI on Local mode unless the user explicitly opted into Cloud LLM (PREFER_CLOUD_LLM=1)
+        let openai_key = if prefer_cloud {
+            env::var("OPENAI_API_KEY").ok().filter(|s| !s.is_empty())
+        } else {
+            None
+        };
         let openai_model = env::var("OPENAI_MODEL")
             .unwrap_or_else(|_| "gpt-4o-mini".to_string());
         let openai_tts_voice = env::var("OPENAI_TTS_VOICE")
@@ -101,12 +110,13 @@ impl VoiceEngine {
             .unwrap_or_else(|_| "http://127.0.0.1:11434".to_string());
         let ollama_model = env::var("OLLAMA_MODEL")
             .unwrap_or_else(|_| "qwen2.5:3b".to_string());
-        let openrouter_key = env::var("OPENROUTER_API_KEY").ok().filter(|s| !s.is_empty());
+        let openrouter_key = if prefer_cloud {
+            env::var("OPENROUTER_API_KEY").ok().filter(|s| !s.is_empty())
+        } else {
+            None
+        };
         let openrouter_model = env::var("OPENROUTER_MODEL")
             .unwrap_or_else(|_| "meta-llama/llama-3.1-8b-instruct:free".to_string());
-        let prefer_cloud = env::var("PREFER_CLOUD_LLM")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
 
         let whisper_bin = env::var("WHISPER_BIN").unwrap_or_else(|_| "whisper-cli".to_string());
         let whisper_model = Self::discover_whisper_model();

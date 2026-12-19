@@ -126,7 +126,15 @@ impl AgentHarness {
         let workspace_root = env::var("FIELDLOG_WORKSPACE")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from(format!("{}/dev", home)));
-        let openai_key = env::var("OPENAI_API_KEY").ok().filter(|s| !s.is_empty());
+        let is_cloud_server = env::var("RAILWAY_PUBLIC_DOMAIN").is_ok() || env::var("PORT").is_ok();
+        let prefer_cloud = env::var("PREFER_CLOUD_LLM")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(is_cloud_server);
+        let openai_key = if prefer_cloud {
+            env::var("OPENAI_API_KEY").ok().filter(|s| !s.is_empty())
+        } else {
+            None
+        };
         let openai_model = env::var("FIELDLOG_AGENT_MODEL")
             .or_else(|_| env::var("OPENAI_MODEL"))
             .unwrap_or_else(|_| "gpt-4o-mini".to_string());
@@ -2681,7 +2689,9 @@ mod tests {
         tokio::fs::create_dir_all(&tmp).await.unwrap();
         let id = crate::identity::NodeIdentity::load_or_create(&tmp.join("identity.key")).unwrap();
         let store = Arc::new(CasStore::open(&tmp, id).unwrap());
-        let harness = AgentHarness::from_env(&tmp, store);
+        let shell = Arc::new(ShellManager::new(tmp.clone()));
+        let continuity = Arc::new(ContinuityStore::new(&tmp));
+        let harness = AgentHarness::from_env(&tmp, store, shell, continuity);
 
         let fact = harness
             .upsert_memory("fav_stack", "Rust + Axum + WebRTC", vec!["dev".into()])
