@@ -4,6 +4,7 @@ mod continuity;
 mod identity;
 mod shell;
 mod signal;
+mod skydive;
 mod social;
 mod store;
 mod vad;
