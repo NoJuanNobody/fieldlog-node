@@ -556,6 +556,20 @@ final class FloatingPanel: NSPanel {
     override var canBecomeMain: Bool { true }
 }
 
+final class ToolbarView: NSView {
+    var contextMenuProvider: (() -> NSMenu)?
+    override func menu(for event: NSEvent) -> NSMenu? {
+        return contextMenuProvider?()
+    }
+    override func rightMouseDown(with event: NSEvent) {
+        if let menu = contextMenuProvider?() {
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+        } else {
+            super.rightMouseDown(with: event)
+        }
+    }
+}
+
 final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler, NSSplitViewDelegate {
     private var statusItem: NSStatusItem!
     private var window: FloatingPanel!
@@ -883,18 +897,34 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         }
     }
 
+    private func buildContextMenu() -> NSMenu {
+        let menu = NSMenu()
+        let items: [(String, Selector, String)?] = [
+            (window.isVisible ? "Hide FieldLog" : "Show FieldLog", #selector(toggleWindowVisibility), ""),
+            (isSidekickOpen ? "Hide Sidekick" : "Open Sidekick", #selector(toggleSidekickAction), "\\"),
+            nil,
+            (useCloud ? "Switch to Local Node (localhost:8787)" : "Switch to Cloud (Allowlist)", #selector(toggleServerMode), ""),
+            (captureHeadphones ? "✓ Capture Headphone Audio" : "Capture Headphone Audio", #selector(toggleHeadphoneCapture), ""),
+            (separateMusicApps ? "✓ Separate Music Apps (Spotify/Music)" : "Separate Music Apps (Spotify/Music)", #selector(toggleSeparateMusicApps), ""),
+            (isFloating ? "Disable Always on Top" : "Float Above All Apps", #selector(toggleFloatAction), ""),
+            nil,
+            ("Quit FieldLog", #selector(quitApp), "q")
+        ]
+        for entry in items {
+            if let (title, action, key) = entry {
+                let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+                item.target = self
+                menu.addItem(item)
+            } else {
+                menu.addItem(NSMenuItem.separator())
+            }
+        }
+        return menu
+    }
+
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
         if let event = NSApp.currentEvent, event.type == .rightMouseUp {
-            let menu = NSMenu()
-            menu.addItem(withTitle: window.isVisible ? "Hide FieldLog" : "Show FieldLog", action: #selector(toggleWindowVisibility), keyEquivalent: "")
-            menu.addItem(withTitle: isSidekickOpen ? "Hide Sidekick" : "Open Sidekick", action: #selector(toggleSidekickAction), keyEquivalent: "\\")
-            menu.addItem(NSMenuItem.separator())
-            menu.addItem(withTitle: useCloud ? "Switch to Local Node (localhost:8787)" : "Switch to Cloud (Allowlist)", action: #selector(toggleServerMode), keyEquivalent: "")
-            menu.addItem(withTitle: captureHeadphones ? "✓ Capture Headphone Audio" : "Capture Headphone Audio", action: #selector(toggleHeadphoneCapture), keyEquivalent: "")
-            menu.addItem(withTitle: separateMusicApps ? "✓ Separate Music Apps (Spotify/Music)" : "Separate Music Apps (Spotify/Music)", action: #selector(toggleSeparateMusicApps), keyEquivalent: "")
-            menu.addItem(withTitle: isFloating ? "Disable Always on Top" : "Float Above All Apps", action: #selector(toggleFloatAction), keyEquivalent: "")
-            menu.addItem(NSMenuItem.separator())
-            menu.addItem(withTitle: "Quit FieldLog", action: #selector(quitApp), keyEquivalent: "q")
+            let menu = buildContextMenu()
             statusItem.menu = menu
             statusItem.button?.performClick(nil)
             statusItem.menu = nil
@@ -949,11 +979,12 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
 
         guard let root = window.contentView else { return }
 
-        // Native dark top toolbar strip
-        let toolbar = NSView(frame: NSRect(x: 0, y: root.bounds.height - toolbarHeight, width: root.bounds.width, height: toolbarHeight))
+        // Native dark top toolbar strip (right-click anywhere on toolbar for menu including Quit FieldLog)
+        let toolbar = ToolbarView(frame: NSRect(x: 0, y: root.bounds.height - toolbarHeight, width: root.bounds.width, height: toolbarHeight))
         toolbar.autoresizingMask = [.width, .minYMargin]
         toolbar.wantsLayer = true
         toolbar.layer?.backgroundColor = NSColor(red: 0.055, green: 0.068, blue: 0.06, alpha: 0.98).cgColor
+        toolbar.contextMenuProvider = { [weak self] in self?.buildContextMenu() ?? NSMenu() }
 
         let borderLine = NSView(frame: NSRect(x: 0, y: 0, width: toolbar.bounds.width, height: 1))
         borderLine.autoresizingMask = [.width]
