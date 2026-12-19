@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPO="${FIELDLOG_REPO:-NoJuanNobody/fieldlog-node}"
-VERSION="${FIELDLOG_VERSION:-v0.1.2}"
+FALLBACK_VERSION="v0.1.3"
 INSTALL_BIN_DIR="$HOME/.local/bin"
 CONFIG_DIR="$HOME/.config/fieldlog"
 ENV_FILE="$CONFIG_DIR/env"
@@ -15,6 +15,14 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:$PA
 info()  { printf "\033[1;32m==>\033[0m %s\n" "$*"; }
 warn()  { printf "\033[1;33m[!]\033[0m %s\n" "$*"; }
 err()   { printf "\033[1;31m[x]\033[0m %s\n" "$*" >&2; }
+
+if [[ -n "${FIELDLOG_VERSION:-}" ]]; then
+  VERSION="$FIELDLOG_VERSION"
+else
+  LATEST_TAG="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null \
+    | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+  VERSION="${LATEST_TAG:-$FALLBACK_VERSION}"
+fi
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
@@ -46,9 +54,28 @@ DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${VERSION}/${TARBALL}
 info "Downloading prebuilt FieldLog bundle (${TARGET})..."
 if curl -fsSL "$DOWNLOAD_URL" -o "$TMP_DIR/$TARBALL"; then
   tar -xzf "$TMP_DIR/$TARBALL" -C "$TMP_DIR"
+
+  # --- Stop any older running FieldLog app & node before replacing ---
+  info "Stopping any running FieldLog processes and replacing older installs..."
+  osascript -e 'tell application "FieldLog" to quit' >/dev/null 2>&1 || true
+  pkill -x FieldLog 2>/dev/null || true
+  pkill -x fieldlog-node 2>/dev/null || true
+  sleep 1
+  pkill -9 -x FieldLog 2>/dev/null || true
+  pkill -9 -x fieldlog-node 2>/dev/null || true
+
+  # Remove any stale binaries in alternate locations so PATH always resolves the latest install
+  for old_bin in "/usr/local/bin/fieldlog-node" "/opt/homebrew/bin/fieldlog-node" "$HOME/bin/fieldlog-node" "$INSTALL_BIN_DIR/fieldlog-node"; do
+    if [[ -e "$old_bin" || -L "$old_bin" ]]; then
+      rm -f "$old_bin" 2>/dev/null || true
+    fi
+  done
+
   install -m 755 "$TMP_DIR/fieldlog-node" "$INSTALL_BIN_DIR/fieldlog-node"
 
   if [[ -d "$TMP_DIR/FieldLog.app" ]]; then
+    # Remove older app bundles from both /Applications and ~/Applications to prevent duplicates
+    rm -rf "$HOME/Applications/FieldLog.app" 2>/dev/null || true
     if [[ -w "/Applications" ]]; then
       rm -rf "$APP_DST"
       cp -R "$TMP_DIR/FieldLog.app" "$APP_DST"
@@ -61,7 +88,7 @@ if curl -fsSL "$DOWNLOAD_URL" -o "$TMP_DIR/$TARBALL"; then
     xattr -dr com.apple.quarantine "$APP_DST" 2>/dev/null || true
     xattr -dr com.apple.quarantine "$INSTALL_BIN_DIR/fieldlog-node" 2>/dev/null || true
     codesign --force --deep --sign - "$APP_DST" >/dev/null 2>&1 || true
-    info "Installed desktop app to $APP_DST"
+    info "Installed desktop app to $APP_DST (replaced any older installs)"
   fi
 else
   err "Failed to download $DOWNLOAD_URL"
@@ -142,15 +169,16 @@ if [[ -r /dev/tty ]]; then
   fi
 fi
 
-# --- Stop any older instance & launch FieldLog ---
+# --- Stop any lingering instance & launch latest FieldLog ---
+pkill -x FieldLog 2>/dev/null || true
 pkill -x fieldlog-node 2>/dev/null || true
 
 echo ""
-info "FieldLog is installed!"
+info "FieldLog ($VERSION) is installed!"
 echo "  App:     $APP_DST"
 echo "  Binary:  $INSTALL_BIN_DIR/fieldlog-node"
 echo "  Config:  $ENV_FILE"
 echo "  Web UI:  http://localhost:8787"
 echo ""
 info "Launching FieldLog..."
-open "$APP_DST" 2>/dev/null || "$INSTALL_BIN_DIR/fieldlog-node" &
+open -na "$APP_DST" 2>/dev/null || open "$APP_DST" 2>/dev/null || "$INSTALL_BIN_DIR/fieldlog-node" &
