@@ -1065,13 +1065,13 @@
     <canvas id="screen-canvas" width="1920" height="1080"></canvas>
   </div>
   <div id="call-bar">
-    <span id="call-status-pill" style="display:none;padding:6px 12px;border-radius:999px;background:rgba(12,18,16,0.88);border:1px solid rgba(16,185,129,0.45);color:#e6f2ec;font:600 12px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:0.02em;backdrop-filter:blur(8px);">Calling…</span>
-    <button id="btn-call-accept" class="icon-btn call-accept" style="display:none;" aria-label="Accept incoming call">
+    <span id="call-status-pill" style="display:none;padding:6px 12px;border-radius:999px;background:rgba(12,18,16,0.88);border:1px solid rgba(16,185,129,0.45);color:#e6f2ec;font:600 12px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:0.02em;white-space:nowrap;backdrop-filter:blur(8px);transition:opacity 0.35s ease;">Calling…</span>
+    <button id="btn-call-accept" class="icon-btn call-accept" style="display:none;flex-shrink:0;" aria-label="Accept incoming call">
       <svg viewBox="0 0 24 24">
         <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"></path>
       </svg>
     </button>
-    <button id="btn-call-hangup" class="icon-btn call-end" aria-label="End or decline call">
+    <button id="btn-call-hangup" class="icon-btn call-end" style="flex-shrink:0;" aria-label="End or decline call">
       <svg viewBox="0 0 24 24">
         <line x1="18" y1="6" x2="6" y2="18"></line>
         <line x1="6" y1="6" x2="18" y2="18"></line>
@@ -2765,6 +2765,9 @@
         aiLimiter.release.setValueAtTime(0.12, audioCtx.currentTime);
         aiGainNode.connect(aiLimiter);
         aiLimiter.connect(audioCtx.destination);
+        if (typeof callAudioDest !== 'undefined' && callAudioDest) {
+          try { aiLimiter.connect(callAudioDest); } catch (_) {}
+        }
 
         let nextPlayTime = 0;
         let startedSpeaking = false;
@@ -3221,6 +3224,7 @@
         if (pc !== realtimePc) return;
         realtimeAudioEl.srcObject = e.streams[0];
         realtimeAudioEl.play().catch(() => {});
+        if (typeof attachRealtimeToCallMix === 'function') attachRealtimeToCallMix();
       };
 
       // Stop standalone SpeechRecognition while Realtime WebRTC handles transcription natively
@@ -3681,18 +3685,79 @@
     let pendingIncomingOffer = null;
     let pendingRemoteIce = [];
     let disconnectGraceTimer = null;
+    let callStatusHideTimer = null;
+    let callAudioDest = null;
+    let callMicSource = null;
+    let callRealtimeSource = null;
     let signalRelayUrl = localStorage.getItem('fieldlog_signal_relay') || '';
+
+    function attachRealtimeToCallMix() {
+      if (!callAudioDest || !audioCtx) return;
+      if (callRealtimeSource) {
+        try { callRealtimeSource.disconnect(); } catch (_) {}
+        callRealtimeSource = null;
+      }
+      const rtStream = realtimeAudioEl && realtimeAudioEl.srcObject;
+      if (rtStream && rtStream.getAudioTracks && rtStream.getAudioTracks().length > 0) {
+        try {
+          const rtAudioOnly = new MediaStream(rtStream.getAudioTracks());
+          callRealtimeSource = audioCtx.createMediaStreamSource(rtAudioOnly);
+          callRealtimeSource.connect(callAudioDest);
+        } catch (_) {}
+      }
+    }
+
+    async function buildCallOutgoingStream(camStream) {
+      try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === 'suspended') await audioCtx.resume();
+        if (callMicSource) { try { callMicSource.disconnect(); } catch (_) {} callMicSource = null; }
+        if (callRealtimeSource) { try { callRealtimeSource.disconnect(); } catch (_) {} callRealtimeSource = null; }
+        callAudioDest = audioCtx.createMediaStreamDestination();
+        const micTracks = camStream.getAudioTracks();
+        if (micTracks.length > 0) {
+          callMicSource = audioCtx.createMediaStreamSource(new MediaStream(micTracks));
+          callMicSource.connect(callAudioDest);
+        }
+        attachRealtimeToCallMix();
+        const mixed = new MediaStream([
+          ...camStream.getVideoTracks(),
+          ...callAudioDest.stream.getAudioTracks()
+        ]);
+        return mixed;
+      } catch (_) {
+        return camStream;
+      }
+    }
+
+    function teardownCallAudioMix() {
+      if (callMicSource) { try { callMicSource.disconnect(); } catch (_) {} callMicSource = null; }
+      if (callRealtimeSource) { try { callRealtimeSource.disconnect(); } catch (_) {} callRealtimeSource = null; }
+      callAudioDest = null;
+    }
 
     function setCallStatus(text, isError = false) {
       if (!callStatusPill) return;
+      if (callStatusHideTimer) { clearTimeout(callStatusHideTimer); callStatusHideTimer = null; }
       if (!text) {
         callStatusPill.style.display = 'none';
+        callStatusPill.style.opacity = '1';
         return;
       }
       callStatusPill.textContent = text;
       callStatusPill.style.borderColor = isError ? 'rgba(248,113,113,0.7)' : 'rgba(16,185,129,0.5)';
       callStatusPill.style.color = isError ? '#fecaca' : '#e6f2ec';
+      callStatusPill.style.opacity = '1';
       callStatusPill.style.display = 'inline-block';
+      if (text === 'Connected' && !isError) {
+        callStatusHideTimer = setTimeout(() => {
+          callStatusPill.style.opacity = '0';
+          callStatusHideTimer = setTimeout(() => {
+            callStatusPill.style.display = 'none';
+            callStatusHideTimer = null;
+          }, 360);
+        }, 2500);
+      }
     }
 
     async function flushPendingRemoteIce(pc, callId) {
@@ -3794,11 +3859,12 @@
         setCallStatus('Calling ' + cleanPeer.slice(0, 8) + '…');
 
         const stream = await ensureCamera();
+        const outgoingStream = await buildCallOutgoingStream(stream);
         activePeerId = cleanPeer;
         activeCallId = 'call_' + Date.now();
         pendingRemoteIce = [];
         activePc = createPeerConnection(activePeerId, activeCallId);
-        stream.getTracks().forEach((t) => activePc.addTrack(t, stream));
+        outgoingStream.getTracks().forEach((t) => activePc.addTrack(t, outgoingStream));
 
         const offer = await activePc.createOffer();
         await activePc.setLocalDescription(offer);
@@ -3837,10 +3903,11 @@
         setCallStatus('Answering…');
 
         const stream = await ensureCamera();
+        const outgoingStream = await buildCallOutgoingStream(stream);
         activePeerId = env.from_id;
         activeCallId = env.call_id;
         activePc = createPeerConnection(activePeerId, activeCallId);
-        stream.getTracks().forEach((t) => activePc.addTrack(t, stream));
+        outgoingStream.getTracks().forEach((t) => activePc.addTrack(t, outgoingStream));
 
         await activePc.setRemoteDescription(new RTCSessionDescription(env.payload));
         await flushPendingRemoteIce(activePc, activeCallId);
@@ -3888,6 +3955,7 @@
         try { activePc.close(); } catch (_) {}
         activePc = null;
       }
+      teardownCallAudioMix();
       activeCallId = null;
       activePeerId = null;
       pendingIncomingOffer = null;
