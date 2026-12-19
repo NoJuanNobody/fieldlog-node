@@ -1,6 +1,6 @@
 {
   "brand": "FIELDLOG",
-  "recommended_direction": "C_apollo_telemetry",
+  "recommended_direction": "signal_bloom",
   "palettes": {
     "A_maritime_obsidian": {
       "name": "Maritime Obsidian & Signal Phosphor (Recommended)",
@@ -48,6 +48,17 @@
       "typography": {
         "display": "Eurostile Extended / Neue Haas Grotesk",
         "mono": "IBM Plex Mono"
+      }
+    },
+    "signal_bloom": {
+      "name": "Signal Bloom",
+      "swatches": {
+        "Ink": "#07060E",
+        "Ivory": "#FFF1D6",
+        "Solar": "#FFEF24",
+        "Tangerine": "#FF721E",
+        "Pulse": "#FF1555",
+        "Cobalt": "#424AFF"
       }
     }
   }

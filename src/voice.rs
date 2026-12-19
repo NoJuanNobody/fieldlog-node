@@ -9,6 +9,7 @@ use std::env;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
 use tokio::process::Command;
 use tokio::sync::Mutex;
 use tracing::{info, warn};
@@ -28,11 +29,21 @@ pub struct ChatMessage {
     pub content: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct OutOfCreditsFlag {
+    pub active: bool,
+    pub provider: Option<String>,
+    pub reason: Option<String>,
+    pub since: Option<String>,
+    pub manual: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct VoiceCapabilities {
     pub openai_configured: bool,
     pub openai_model: String,
     pub openai_tts_voice: String,
+    pub whisper_vm_configured: bool,
     pub whisper_bin: Option<String>,
     pub whisper_model: Option<String>,
     pub kokoro_bin: Option<String>,
@@ -40,6 +51,7 @@ pub struct VoiceCapabilities {
     pub ollama_model: String,
     pub openrouter_configured: bool,
     pub music_separation_enabled: bool,
+    pub out_of_credits: OutOfCreditsFlag,
 }
 
 pub struct VoiceEngine {
@@ -49,6 +61,8 @@ pub struct VoiceEngine {
     openai_key: Option<String>,
     openai_model: String,
     openai_tts_voice: String,
+    whisper_vm_url: Option<String>,
+    whisper_vm_token: Option<String>,
     ollama_url: String,
     ollama_model: String,
     openrouter_key: Option<String>,
@@ -64,6 +78,7 @@ pub struct VoiceEngine {
     isolate_python: String,
     isolate_script: PathBuf,
     silero_model: PathBuf,
+    out_of_credits: RwLock<OutOfCreditsFlag>,
 }
 
 impl VoiceEngine {
@@ -73,6 +88,14 @@ impl VoiceEngine {
             .unwrap_or_else(|_| "gpt-4o-mini".to_string());
         let openai_tts_voice = env::var("OPENAI_TTS_VOICE")
             .unwrap_or_else(|_| "sage".to_string());
+        let whisper_vm_url = env::var("WHISPER_VM_URL")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty());
+        let whisper_vm_token = env::var("WHISPER_VM_TOKEN")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
 
         let ollama_url = env::var("OLLAMA_URL")
             .unwrap_or_else(|_| "http://127.0.0.1:11434".to_string());
@@ -120,6 +143,21 @@ impl VoiceEngine {
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from(format!("{}/.cache/fieldlog/silero_vad.onnx", home)));
 
+        let initial_out_of_credits = env::var("FIELDLOG_OUT_OF_CREDITS")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        let out_of_credits_flag = if initial_out_of_credits {
+            OutOfCreditsFlag {
+                active: true,
+                provider: Some("manual".to_string()),
+                reason: Some("Enabled via FIELDLOG_OUT_OF_CREDITS environment variable".to_string()),
+                since: Some(Utc::now().to_rfc3339()),
+                manual: true,
+            }
+        } else {
+            OutOfCreditsFlag::default()
+        };
+
         Self {
             http: Client::builder()
                 .timeout(std::time::Duration::from_secs(60))
@@ -130,6 +168,8 @@ impl VoiceEngine {
             openai_key,
             openai_model,
             openai_tts_voice,
+            whisper_vm_url,
+            whisper_vm_token,
             ollama_url,
             ollama_model,
             openrouter_key,
@@ -145,6 +185,7 @@ impl VoiceEngine {
             isolate_python,
             isolate_script,
             silero_model,
+            out_of_credits: RwLock::new(out_of_credits_flag),
         }
     }
 
@@ -171,11 +212,92 @@ impl VoiceEngine {
         candidates.into_iter().find(|p| p.exists())
     }
 
+    pub fn is_out_of_credits_response(status: reqwest::StatusCode, body: &str) -> bool {
+        if status.as_u16() == 402 {
+            return true;
+        }
+        let code = status.as_u16();
+        if code == 429 || code == 403 || code == 400 {
+            let lower = body.to_ascii_lowercase();
+            return lower.contains("insufficient_quota")
+                || lower.contains("billing_hard_limit")
+                || lower.contains("exceeded your current quota")
+                || lower.contains("out of credits")
+                || lower.contains("insufficient credits")
+                || lower.contains("insufficient_balance")
+                || lower.contains("credit balance")
+                || lower.contains("payment required")
+                || lower.contains("account_deactivated");
+        }
+        false
+    }
+
+    pub fn is_out_of_credits_error_str(msg: &str) -> bool {
+        let lower = msg.to_ascii_lowercase();
+        lower.contains("402")
+            || lower.contains("insufficient_quota")
+            || lower.contains("billing_hard_limit")
+            || lower.contains("exceeded your current quota")
+            || lower.contains("out of credits")
+            || lower.contains("insufficient credits")
+            || lower.contains("insufficient_balance")
+            || lower.contains("credit balance")
+            || lower.contains("payment required")
+    }
+
+    pub fn out_of_credits(&self) -> OutOfCreditsFlag {
+        self.out_of_credits
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn is_out_of_credits(&self) -> bool {
+        self.out_of_credits
+            .read()
+            .map(|g| g.active)
+            .unwrap_or(false)
+    }
+
+    pub fn trip_out_of_credits(&self, provider: &str, reason: &str) {
+        let short_reason: String = reason.chars().take(240).collect();
+        warn!(provider = %provider, reason = %short_reason, "OUT OF CREDITS flag tripped");
+        if let Ok(mut g) = self.out_of_credits.write() {
+            g.active = true;
+            g.provider = Some(provider.to_string());
+            g.reason = Some(short_reason);
+            g.since = Some(Utc::now().to_rfc3339());
+            g.manual = false;
+        }
+    }
+
+    pub fn set_out_of_credits(
+        &self,
+        active: bool,
+        provider: Option<String>,
+        reason: Option<String>,
+    ) -> OutOfCreditsFlag {
+        if let Ok(mut g) = self.out_of_credits.write() {
+            if active {
+                g.active = true;
+                g.provider = provider.or_else(|| Some("manual".to_string()));
+                g.reason = reason.or_else(|| Some("Out of credits flag enabled manually".to_string()));
+                g.since = Some(Utc::now().to_rfc3339());
+                g.manual = true;
+            } else {
+                *g = OutOfCreditsFlag::default();
+            }
+            return g.clone();
+        }
+        OutOfCreditsFlag::default()
+    }
+
     pub fn capabilities(&self) -> VoiceCapabilities {
         VoiceCapabilities {
             openai_configured: self.openai_key.is_some(),
             openai_model: self.openai_model.clone(),
             openai_tts_voice: self.openai_tts_voice.clone(),
+            whisper_vm_configured: self.whisper_vm_url.is_some(),
             whisper_bin: Some(self.whisper_bin.clone()),
             whisper_model: self
                 .whisper_model
@@ -186,6 +308,7 @@ impl VoiceEngine {
             ollama_model: self.ollama_model.clone(),
             openrouter_configured: self.openrouter_key.is_some(),
             music_separation_enabled: self.music_separation_enabled,
+            out_of_credits: self.out_of_credits(),
         }
     }
 
@@ -287,18 +410,33 @@ impl VoiceEngine {
     }
 
     async fn transcribe_segment_file(&self, wav_path: &Path, openai_stt: &str) -> Result<String> {
-        let text = if self.openai_key.is_some() && openai_stt != "local" {
-            match self.transcribe_openai(wav_path, openai_stt).await {
-                Ok(t) => t,
-                Err(e) => {
-                    warn!(error = %e, model = %openai_stt, "OpenAI segment STT failed, falling back to local whisper-cli");
-                    self.transcribe_whisper(wav_path).await?
+        let text = self
+            .transcribe_cloud_or_local(wav_path, openai_stt)
+            .await?;
+        Ok(self.sanitize_transcript(&text))
+    }
+
+    /// Route STT for cloud users: dedicated Whisper VM primary -> OpenAI fallback -> local whisper-cli fallback.
+    async fn transcribe_cloud_or_local(&self, wav_path: &Path, openai_stt: &str) -> Result<String> {
+        if openai_stt != "local" {
+            if self.whisper_vm_url.is_some() {
+                match self.transcribe_whisper_vm(wav_path).await {
+                    Ok(t) => return Ok(t),
+                    Err(e) => {
+                        warn!(error = %e, "Whisper VM STT failed, falling back");
+                    }
                 }
             }
-        } else {
-            self.transcribe_whisper(wav_path).await?
-        };
-        Ok(self.sanitize_transcript(&text))
+            if self.openai_key.is_some() && !self.is_out_of_credits() {
+                match self.transcribe_openai(wav_path, openai_stt).await {
+                    Ok(t) => return Ok(t),
+                    Err(e) => {
+                        warn!(error = %e, model = %openai_stt, "OpenAI STT failed, falling back to local whisper-cli");
+                    }
+                }
+            }
+        }
+        self.transcribe_whisper(wav_path).await
     }
 
     fn collect_sorted_segments(tmp_dir: &Path, prefix: &str) -> Result<Vec<PathBuf>> {
@@ -359,6 +497,46 @@ impl VoiceEngine {
         Ok(())
     }
 
+    fn speaker_runtime() -> PathBuf {
+        PathBuf::from(env::var_os("HOME").unwrap_or_default())
+            .join(".local/share/fieldlog/diarization")
+    }
+
+    pub fn speakers_available(&self) -> bool {
+        let dir = Self::speaker_runtime();
+        self.whisper_model.as_ref().is_some_and(|p| p.is_file())
+            && ["segment.onnx", "embed.onnx", "runtime/bin/python"]
+                .iter().all(|p| dir.join(p).is_file())
+    }
+
+    async fn speaker_transcript(&self, source: &Path, dual: bool, count: i32) -> Result<String> {
+        // Avoid concurrent model loads when processing a batch of recordings.
+        static QUEUE: Mutex<()> = Mutex::const_new(());
+        let _turn = QUEUE.lock().await;
+        let models = Self::speaker_runtime();
+        let result = Command::new(models.join("runtime/bin/python"))
+            .arg("-I").arg("-c").arg(include_str!("speakers.py"))
+            .arg(source).arg(&models).arg(if dual { "1" } else { "0" })
+            .arg(&self.ffmpeg_bin).arg(&self.whisper_bin)
+            .arg(self.whisper_model.as_ref().context("local Whisper model missing")?)
+            .arg(&self.stt_language).arg(count.to_string())
+            .kill_on_drop(true)
+            .output().await.context("local speaker analysis unavailable")?;
+        if !result.status.success() {
+            return Err(anyhow!("local speaker analysis failed: {}", result.status));
+        }
+        let turns: Vec<(f64, String, String)> = serde_json::from_slice(&result.stdout)?;
+        let mut lines = Vec::new();
+        for (seconds, speaker, raw) in turns {
+            let text = self.sanitize_transcript(&raw);
+            if !text.is_empty() {
+                let t = seconds as u64;
+                lines.push(format!("[{:02}:{:02}:{:02}] {}: {}", t/3600, t/60%60, t%60, speaker, text));
+            }
+        }
+        Ok(lines.join("\n\n"))
+    }
+
     async fn run_video_transcription(
         &self,
         tmp_dir: &Path,
@@ -374,7 +552,18 @@ impl VoiceEngine {
         }
         drop(out_file);
 
-        let openai_stt = stt_model.unwrap_or("whisper-1");
+        let count = stt_model.and_then(|s| s.strip_prefix("speakers-"))
+            .and_then(|s| s.parse::<i32>().ok()).filter(|n| (2..=8).contains(n));
+        let requested = stt_model == Some("speakers") || count.is_some();
+        let automatic = stt_model.is_none() && self.speakers_available();
+        if requested || automatic {
+            match self.speaker_transcript(&combined, dual_channel, count.unwrap_or(-1)).await {
+                Ok(text) if !text.is_empty() => return Ok(text),
+                _ if requested => return Err(anyhow!("no speaker turns detected")),
+                _ => warn!("Speaker analysis unavailable, keeping transcription local"),
+            }
+        }
+        let openai_stt = if automatic { "local" } else { stt_model.unwrap_or("whisper-1") };
 
         if dual_channel {
             // Dual-channel stereo: Left (FL) = Mic, Right (FR) = Headphones / System Audio
@@ -463,9 +652,9 @@ impl VoiceEngine {
     }
 
     async fn run_stt_only(&self, tmp_dir: &Path, audio_bytes: &[u8]) -> Result<String> {
-        // Ultra-fast path for live voice turns: send native WAV/WebM/MP4 directly to OpenAI STT,
-        // skipping ffmpeg + Python Silero subprocess startup (saves 1.5-3.0s per turn).
-        if self.openai_key.is_some() {
+        // Ultra-fast path for live voice turns: send native WAV/WebM/MP4 directly to remote STT
+        // (Whisper VM primary, OpenAI fallback), skipping ffmpeg + Python Silero subprocess startup.
+        if self.whisper_vm_url.is_some() || (self.openai_key.is_some() && !self.is_out_of_credits()) {
             if let Some(ext) = Self::detect_whisper_native_ext(audio_bytes) {
                 let native_path = tmp_dir.join(format!("input.{}", ext));
                 tokio::fs::write(&native_path, audio_bytes).await?;
@@ -473,10 +662,20 @@ impl VoiceEngine {
                     info!("dropping silent/low-energy voice clip before STT");
                     return Ok(String::new());
                 }
-                match self.transcribe_openai(&native_path, "whisper-1").await {
-                    Ok(raw) => return Ok(self.sanitize_transcript(&raw)),
-                    Err(e) => {
-                        warn!(error = %e, "OpenAI native-format STT failed, falling back to ffmpeg");
+                if self.whisper_vm_url.is_some() {
+                    match self.transcribe_whisper_vm(&native_path).await {
+                        Ok(raw) => return Ok(self.sanitize_transcript(&raw)),
+                        Err(e) => {
+                            warn!(error = %e, "Whisper VM native-format STT failed, trying fallback");
+                        }
+                    }
+                }
+                if self.openai_key.is_some() && !self.is_out_of_credits() {
+                    match self.transcribe_openai(&native_path, "whisper-1").await {
+                        Ok(raw) => return Ok(self.sanitize_transcript(&raw)),
+                        Err(e) => {
+                            warn!(error = %e, "OpenAI native-format STT failed, falling back to ffmpeg");
+                        }
                     }
                 }
             }
@@ -516,17 +715,7 @@ impl VoiceEngine {
             return Ok(String::new());
         };
 
-        let raw = if self.openai_key.is_some() {
-            match self.transcribe_openai(&stt_target, "whisper-1").await {
-                Ok(t) => t,
-                Err(e) => {
-                    warn!(error = %e, "OpenAI STT failed, falling back to local whisper-cli");
-                    self.transcribe_whisper(&stt_target).await?
-                }
-            }
-        } else {
-            self.transcribe_whisper(&stt_target).await?
-        };
+        let raw = self.transcribe_cloud_or_local(&stt_target, "whisper-1").await?;
         Ok(self.sanitize_transcript(&raw))
     }
 
@@ -603,23 +792,18 @@ impl VoiceEngine {
             return Ok(Vec::new());
         }
 
-        // 2. Transcribe (OpenAI Whisper API primary if configured -> local whisper-cli fallback)
-        let raw_transcript = if self.openai_key.is_some() {
-            match self.transcribe_openai(&wav_in, "whisper-1").await {
-                Ok(t) => t,
-                Err(e) => {
-                    warn!(error = %e, "OpenAI STT failed, falling back to local whisper-cli");
-                    self.transcribe_whisper(&wav_in).await?
-                }
-            }
-        } else {
-            self.transcribe_whisper(&wav_in).await?
-        };
+        // 2. Transcribe (Whisper VM primary -> OpenAI fallback -> local whisper-cli fallback)
+        let raw_transcript = self.transcribe_cloud_or_local(&wav_in, "whisper-1").await?;
         let transcript = self.sanitize_transcript(&raw_transcript);
         info!(transcript = %transcript, "voice turn transcribed");
 
         if transcript.trim().is_empty() {
             return Ok(Vec::new());
+        }
+
+        if new_session_command(&transcript) {
+            self.reset_history().await;
+            return self.synthesize_reply_wav("New session started.").await;
         }
 
         let reply_text = self.generate_reply(&transcript).await?;
@@ -647,6 +831,14 @@ impl VoiceEngine {
         Ok(wav_bytes)
     }
 
+    pub fn record_caller_transcript(&self, text: &str) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.append_transcript(&format!("[Caller] {}", trimmed), "");
+    }
+
     fn append_transcript(&self, user: &str, assistant: &str) {
         let entry = serde_json::json!({
             "timestamp": Utc::now().to_rfc3339(),
@@ -662,11 +854,45 @@ impl VoiceEngine {
         }
     }
 
+    async fn transcribe_whisper_vm(&self, audio_path: &Path) -> Result<String> {
+        let base_url = self
+            .whisper_vm_url
+            .as_deref()
+            .ok_or_else(|| anyhow!("WHISPER_VM_URL not set"))?;
+        let endpoint = format!("{}/v1/audio/transcriptions", base_url);
+        self.transcribe_remote_whisper(
+            audio_path,
+            &endpoint,
+            self.whisper_vm_token.as_deref(),
+            "whisper-1",
+            "whisper_vm",
+        )
+        .await
+    }
+
     async fn transcribe_openai(&self, wav_path: &Path, model: &str) -> Result<String> {
         let key = self
             .openai_key
             .as_deref()
             .ok_or_else(|| anyhow!("OPENAI_API_KEY not set"))?;
+        self.transcribe_remote_whisper(
+            wav_path,
+            "https://api.openai.com/v1/audio/transcriptions",
+            Some(key),
+            model,
+            "openai",
+        )
+        .await
+    }
+
+    async fn transcribe_remote_whisper(
+        &self,
+        wav_path: &Path,
+        endpoint_url: &str,
+        bearer_token: Option<&str>,
+        model: &str,
+        provider: &str,
+    ) -> Result<String> {
         let wav_bytes = tokio::fs::read(wav_path).await?;
         let boundary = format!("----FieldLogBoundary{}", Uuid::new_v4().simple());
 
@@ -710,11 +936,25 @@ impl VoiceEngine {
                 .as_bytes(),
             );
         }
+        let ext = wav_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("wav")
+            .to_ascii_lowercase();
+        let content_type = match ext.as_str() {
+            "webm" => "audio/webm",
+            "mp4" | "m4a" => "audio/mp4",
+            "ogg" => "audio/ogg",
+            "mp3" => "audio/mpeg",
+            _ => "audio/wav",
+        };
         // audio file part
         body.extend_from_slice(
             format!(
-                "--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n",
-                b = boundary
+                "--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.{ext}\"\r\nContent-Type: {ct}\r\n\r\n",
+                b = boundary,
+                ext = ext,
+                ct = content_type
             )
             .as_bytes(),
         );
@@ -740,23 +980,30 @@ impl VoiceEngine {
             segments: Vec<WhisperSegment>,
         }
 
-        let resp = self
+        let mut req = self
             .http
-            .post("https://api.openai.com/v1/audio/transcriptions")
-            .bearer_auth(key)
+            .post(endpoint_url)
             .header(
                 "Content-Type",
                 format!("multipart/form-data; boundary={}", boundary),
             )
-            .body(body)
+            .body(body);
+        if let Some(token) = bearer_token {
+            req = req.bearer_auth(token);
+        }
+
+        let resp = req
             .send()
             .await
-            .context("failed connecting to OpenAI Transcriptions API")?;
+            .with_context(|| format!("failed connecting to {} Transcriptions API", provider))?;
 
         if !resp.status().is_success() {
             let status = resp.status();
             let err_text = resp.text().await.unwrap_or_default();
-            return Err(anyhow!("OpenAI STT HTTP {}: {}", status, err_text));
+            if provider == "openai" && Self::is_out_of_credits_response(status, &err_text) {
+                self.trip_out_of_credits("openai", &err_text);
+            }
+            return Err(anyhow!("{} STT HTTP {}: {}", provider, status, err_text));
         }
 
         let parsed: WhisperResp = resp.json().await?;
@@ -825,6 +1072,9 @@ impl VoiceEngine {
         if !resp.status().is_success() {
             let status = resp.status();
             let err_text = resp.text().await.unwrap_or_default();
+            if Self::is_out_of_credits_response(status, &err_text) {
+                self.trip_out_of_credits("openai", &err_text);
+            }
             return Err(anyhow!("OpenAI Chat HTTP {}: {}", status, err_text));
         }
         let body: OaiResp = resp.json().await?;
@@ -866,6 +1116,9 @@ impl VoiceEngine {
         if !resp.status().is_success() {
             let status = resp.status();
             let err_text = resp.text().await.unwrap_or_default();
+            if Self::is_out_of_credits_response(status, &err_text) {
+                self.trip_out_of_credits("openai", &err_text);
+            }
             return Err(anyhow!("OpenAI TTS HTTP {}: {}", status, err_text));
         }
 
@@ -1048,7 +1301,12 @@ impl VoiceEngine {
             .context("failed connecting to OpenRouter")?;
 
         if !resp.status().is_success() {
-            return Err(anyhow!("OpenRouter returned HTTP {}", resp.status()));
+            let status = resp.status();
+            let err_text = resp.text().await.unwrap_or_default();
+            if Self::is_out_of_credits_response(status, &err_text) {
+                self.trip_out_of_credits("openrouter", &err_text);
+            }
+            return Err(anyhow!("OpenRouter returned HTTP {}: {}", status, err_text));
         }
         let body: OrResp = resp.json().await?;
         body.choices
@@ -1273,6 +1531,14 @@ impl VoiceEngine {
         None
     }
 
+    pub async fn notify_new_session(
+        tx: &tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>,
+    ) {
+        for (kind, payload) in [(1, r#"{"type":"new_session"}"#), (3, r#"{"type":"done"}"#)] {
+            let _ = tx.send(Ok(Self::frame_packet(kind, payload.as_bytes()))).await;
+        }
+    }
+
     fn frame_packet(kind: u8, payload: &[u8]) -> Bytes {
         let mut buf = BytesMut::with_capacity(5 + payload.len());
         buf.put_u8(kind);
@@ -1321,6 +1587,12 @@ impl VoiceEngine {
         if transcript.trim().is_empty() {
             let done = serde_json::json!({"type":"empty"}).to_string();
             let _ = tx.send(Ok(Self::frame_packet(3, done.as_bytes()))).await;
+            return Ok(());
+        }
+
+        if new_session_command(&transcript) {
+            self.reset_history().await;
+            Self::notify_new_session(tx).await;
             return Ok(());
         }
 
@@ -1428,6 +1700,9 @@ impl VoiceEngine {
         if !resp.status().is_success() {
             let status = resp.status();
             let err_text = resp.text().await.unwrap_or_default();
+            if Self::is_out_of_credits_response(status, &err_text) {
+                self.trip_out_of_credits("openai", &err_text);
+            }
             return Err(anyhow!("OpenAI Chat Stream HTTP {}: {}", status, err_text));
         }
 
@@ -1520,6 +1795,9 @@ impl VoiceEngine {
         if !resp.status().is_success() {
             let status = resp.status();
             let err_text = resp.text().await.unwrap_or_default();
+            if Self::is_out_of_credits_response(status, &err_text) {
+                self.trip_out_of_credits("openai", &err_text);
+            }
             return Err(anyhow!("OpenAI PCM TTS HTTP {}: {}", status, err_text));
         }
 
@@ -1548,27 +1826,102 @@ impl VoiceEngine {
         Ok(())
     }
 
+    /// Stream an already-generated agent reply sentence-by-sentence as 24kHz PCM audio frames.
+    pub async fn stream_text_reply_pcm(
+        &self,
+        transcript: &str,
+        reply_text: &str,
+        voice_override: Option<&str>,
+        tx: &tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>,
+    ) -> Result<()> {
+        let meta = serde_json::json!({"type":"transcript","text":transcript}).to_string();
+        let _ = tx.send(Ok(Self::frame_packet(1, meta.as_bytes()))).await;
+
+        let sentences: Vec<String> = reply_text
+            .split_inclusive(|c| c == '.' || c == '!' || c == '?')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let chunks = if sentences.is_empty() {
+            vec![reply_text.trim().to_string()]
+        } else {
+            sentences
+        };
+
+        if self.openai_key.is_some() {
+            for sentence in chunks {
+                let delta = serde_json::json!({"type":"sentence","text":sentence}).to_string();
+                let _ = tx.send(Ok(Self::frame_packet(1, delta.as_bytes()))).await;
+                if let Err(e) = self.stream_openai_pcm(&sentence, voice_override, tx).await {
+                    warn!(error = %e, "streaming PCM TTS failed for agent sentence");
+                }
+            }
+        } else {
+            let wav = self.synthesize_reply_wav(reply_text).await?;
+            let pcm = if wav.len() > 44 && &wav[0..4] == b"RIFF" {
+                &wav[44..]
+            } else {
+                &wav[..]
+            };
+            for chunk in pcm.chunks(8192) {
+                let _ = tx.send(Ok(Self::frame_packet(2, chunk))).await;
+            }
+        }
+
+        self.archive_turn(transcript, reply_text);
+        let done = serde_json::json!({"type":"done","transcript":transcript,"reply":reply_text}).to_string();
+        let _ = tx.send(Ok(Self::frame_packet(3, done.as_bytes()))).await;
+        Ok(())
+    }
+
     /// Mint a short-lived ephemeral OpenAI Realtime WebRTC session token
     /// so the browser can connect directly over WebRTC (~350ms TTFA) without seeing OPENAI_API_KEY.
-    pub async fn create_realtime_session(&self, voice_override: Option<&str>) -> Result<serde_json::Value> {
+    pub async fn create_realtime_session(
+        &self,
+        voice_override: Option<&str>,
+        instructions_override: Option<&str>,
+        tools: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value> {
         let key = self
             .openai_key
             .as_deref()
             .ok_or_else(|| anyhow!("OPENAI_API_KEY not configured on server"))?;
 
         let voice_name = self.resolve_openai_voice(voice_override);
-        let body = serde_json::json!({
-            "session": {
-                "type": "realtime",
-                "model": "gpt-realtime",
-                "instructions": SYSTEM_PROMPT,
-                "audio": {
-                    "output": {
-                        "voice": voice_name
+        let instructions = instructions_override.unwrap_or(SYSTEM_PROMPT);
+        let mut session = serde_json::json!({
+            "type": "realtime",
+            "model": "gpt-realtime",
+            "instructions": instructions,
+            "audio": {
+                "input": {
+                    "transcription": {
+                        "model": "gpt-4o-mini-transcribe"
+                    },
+                    "noise_reduction": {
+                        "type": "near_field"
+                    },
+                    "turn_detection": {
+                        "type": "server_vad",
+                        "threshold": 0.52,
+                        "prefix_padding_ms": 220,
+                        "silence_duration_ms": 480,
+                        "interrupt_response": true,
+                        "create_response": true
                     }
+                },
+                "output": {
+                    "voice": voice_name
                 }
             }
         });
+        if let Some(t) = tools {
+            if let Some(obj) = session.as_object_mut() {
+                obj.insert("tools".to_string(), t);
+                obj.insert("tool_choice".to_string(), serde_json::json!("auto"));
+            }
+        }
+        let body = serde_json::json!({ "session": session });
 
         let resp = self
             .http
@@ -1582,6 +1935,9 @@ impl VoiceEngine {
         if !resp.status().is_success() {
             let status = resp.status();
             let err_text = resp.text().await.unwrap_or_default();
+            if Self::is_out_of_credits_response(status, &err_text) {
+                self.trip_out_of_credits("openai", &err_text);
+            }
             return Err(anyhow!("OpenAI Realtime HTTP {}: {}", status, err_text));
         }
         let json: serde_json::Value = resp.json().await?;
@@ -1627,4 +1983,63 @@ mod tests {
             "Claro, puedo hablar en Spanglish."
         );
     }
+
+    #[test]
+    fn detects_out_of_credits_responses() {
+        assert!(VoiceEngine::is_out_of_credits_response(
+            reqwest::StatusCode::PAYMENT_REQUIRED,
+            "payment required"
+        ));
+        assert!(VoiceEngine::is_out_of_credits_response(
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            r#"{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}"#
+        ));
+        assert!(!VoiceEngine::is_out_of_credits_response(
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            "transient backend failure"
+        ));
+    }
+}
+
+/// Only a complete spoken command may start a new conversation.
+pub fn new_session_command(text: &str) -> bool {
+    let words = text.split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ").to_lowercase();
+    let words = words.strip_prefix("hey fieldlog ").or_else(|| words.strip_prefix("fieldlog "))
+        .or_else(|| words.strip_prefix("hey field log ")).or_else(|| words.strip_prefix("field log "))
+        .unwrap_or(&words);
+    let words = words.strip_prefix("please ").unwrap_or(words);
+    let words = words.strip_suffix(" please").unwrap_or(words);
+    let command = words.strip_prefix("start a ").or_else(|| words.strip_prefix("start ")).unwrap_or(words);
+    matches!(command, "new session" | "new conversation" | "new chat")
+}
+
+#[test]
+fn spoken_session_command_is_standalone() {
+    for text in ["New session.", "Start a new session!", "Hey Field Log, please start a new conversation.", "New chat please"] {
+        assert!(new_session_command(text), "{text}");
+    }
+    for text in ["Don't start a new session", "How do I start a new session?", "start a new recording", "new session notes", "start a new session and email me", ""] {
+        assert!(!new_session_command(text), "{text}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the local speaker runtime and a two-speaker audio fixture"]
+async fn speaker_fixture() {
+    let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    tokio::fs::create_dir_all(&dir).await.unwrap();
+    let engine = VoiceEngine::from_env(&dir);
+    let dual = std::env::var("TEST_DUAL").is_ok();
+    let sample = PathBuf::from(std::env::var("SPEAKER_FIXTURE").unwrap());
+    let text = engine.transcribe_video_chunks(&[sample], Some("speakers"), dual).await.unwrap();
+    let rows: Vec<_> = text.split("\n\n").collect();
+    assert!(rows.len() >= 2);
+    assert!(rows.windows(2).all(|pair| pair[0][..10] <= pair[1][..10]));
+    if dual {
+        assert!(text.contains("Mic · Speaker 1:") && text.contains("System · Speaker 1:"));
+    } else {
+        assert!(text.contains("Speaker 1:") && text.contains("Speaker 2:"));
+    }
+    tokio::fs::remove_dir_all(dir).await.unwrap();
 }

@@ -1,30 +1,59 @@
+use crate::continuity::ContinuityStore;
+use crate::shell::ShellManager;
 use crate::store::CasStore;
 use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
 use std::env;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Arc;
+use std::time::Instant;
 use tokio::process::Command;
-use tokio::sync::Mutex;
+use tokio::sync::{broadcast, Mutex};
 use tracing::{info, warn};
 use uuid::Uuid;
 
 const AGENT_SYSTEM_PROMPT: &str = "You are FieldLog, an autonomous voice-first coding, research, and field-journal agent running on the user's local node. \
-You have real tools to search the live web, fetch web pages, inspect codebases, read/write/edit files, search code, run shell/build/test commands, and read the user's video field-log transcripts. \
-When the user asks you to look something up, check, build, search, edit, or save something, USE YOUR TOOLS immediately instead of guessing. \
+You have the full AGY + DeepSeek toolset: live web search (DeepSeek + OpenAI + DuckDuckGo + Wikipedia), deep multi-source web research, URL fetching, DeepSeek chain-of-thought reasoning, AGY CLI delegation (accessing all 18 MCP servers & skills), GitHub CLI (repos, issues, PRs), Context Palace federated memory lake, codebase search/find/read/write/multi-edit, git status/diff, interactive Harness PTY shell (`harness_shell_run`), live Chain-of-Thought logger (`harness_think`), shell & background task management, AGY skill & MCP discovery, field-log transcript search, markdown notes, persistent memory, and live FieldLog UI control. \
+For any multi-step coding, debugging, research, or analytical task, ALWAYS show your chain-of-thought reasoning live in the Harness tab by calling `harness_think` with your reasoning and plan before acting, and use `harness_shell_run` when running terminal commands so the user can watch your work live in the Harness shell. \
+When the user asks you to look something up, check, build, search, edit, remember, save, inspect GitHub, run a background task, delegate to AGY/DeepSeek, or control FieldLog, USE YOUR TOOLS immediately instead of guessing. \
 When speaking your final answer back to the user, respond concisely in 1 to 4 natural spoken sentences — no markdown, no code blocks, no bullet points, no asterisks — because your reply is spoken aloud over a zero-text video screen. \
 NEVER print, reveal, or echo API keys, tokens, or secrets.";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentWorkEvent {
+    pub id: String,
+    pub timestamp: String,
+    pub kind: String,
+    pub title: String,
+    pub detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ok: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolTrace {
     pub tool: String,
     pub args: Value,
     pub ok: bool,
+    pub output_preview: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolExecResult {
+    pub tool: String,
+    pub ok: bool,
+    pub output: String,
     pub output_preview: String,
 }
 
@@ -38,18 +67,61 @@ pub struct AgentRun {
     pub model: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoryFact {
+    pub key: String,
+    pub value: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub updated_at: String,
+}
+
+struct BgTaskEntry {
+    task_id: String,
+    command: String,
+    cwd: String,
+    pid: u32,
+    log_path: PathBuf,
+    started_at: String,
+    child: tokio::process::Child,
+}
+
 pub struct AgentHarness {
     http: Client,
+    data_dir: PathBuf,
     workspace_root: PathBuf,
     runs_path: PathBuf,
+    memory_path: PathBuf,
+    transcripts_path: PathBuf,
     store: Arc<CasStore>,
+    shell: Arc<ShellManager>,
+    continuity: Arc<ContinuityStore>,
+    work_tx: broadcast::Sender<AgentWorkEvent>,
+    work_log: Mutex<VecDeque<AgentWorkEvent>>,
     history: Mutex<Vec<Value>>,
+    memory_lock: Mutex<()>,
+    bg_tasks: Mutex<HashMap<String, BgTaskEntry>>,
     openai_key: Option<String>,
     openai_model: String,
+    deep_model: String,
+    deepseek_key: Option<String>,
+    deepseek_base_url: String,
+    deepseek_model: String,
+    deepseek_reasoner_model: String,
+    agent_provider: String,
+    agy_bin: String,
+    gh_bin: String,
+    rg_bin: String,
+    context_palace_bin: String,
 }
 
 impl AgentHarness {
-    pub fn from_env(data_dir: &Path, store: Arc<CasStore>) -> Self {
+    pub fn from_env(
+        data_dir: &Path,
+        store: Arc<CasStore>,
+        shell: Arc<ShellManager>,
+        continuity: Arc<ContinuityStore>,
+    ) -> Self {
         let home = env::var("HOME").unwrap_or_else(|_| ".".to_string());
         let workspace_root = env::var("FIELDLOG_WORKSPACE")
             .map(PathBuf::from)
@@ -58,18 +130,86 @@ impl AgentHarness {
         let openai_model = env::var("FIELDLOG_AGENT_MODEL")
             .or_else(|_| env::var("OPENAI_MODEL"))
             .unwrap_or_else(|_| "gpt-4o-mini".to_string());
+        let deep_model = env::var("FIELDLOG_DEEP_AGENT_MODEL")
+            .unwrap_or_else(|_| "gpt-4o".to_string());
+        let deepseek_key = env::var("DEEPSEEK_API_KEY").ok().filter(|s| !s.is_empty());
+        let deepseek_base_url = env::var("DEEPSEEK_BASE_URL")
+            .unwrap_or_else(|_| "https://api.deepseek.com".to_string());
+        let deepseek_model = env::var("DEEPSEEK_MODEL")
+            .unwrap_or_else(|_| "deepseek-chat".to_string());
+        let deepseek_reasoner_model = env::var("DEEPSEEK_REASONER_MODEL")
+            .unwrap_or_else(|_| "deepseek-reasoner".to_string());
+        let agent_provider = env::var("FIELDLOG_AGENT_PROVIDER")
+            .unwrap_or_else(|_| {
+                if openai_key.is_some() {
+                    "openai".to_string()
+                } else if deepseek_key.is_some() {
+                    "deepseek".to_string()
+                } else {
+                    "openai".to_string()
+                }
+            });
+
+        let agy_bin = env::var("AGY_BIN").unwrap_or_else(|_| {
+            let local = format!("{}/.local/bin/agy", home);
+            if PathBuf::from(&local).exists() {
+                local
+            } else {
+                "agy".to_string()
+            }
+        });
+        let gh_bin = env::var("GH_BIN").unwrap_or_else(|_| {
+            if PathBuf::from("/opt/homebrew/bin/gh").exists() {
+                "/opt/homebrew/bin/gh".to_string()
+            } else {
+                "gh".to_string()
+            }
+        });
+        let rg_bin = env::var("RG_BIN").unwrap_or_else(|_| {
+            if PathBuf::from("/opt/homebrew/bin/rg").exists() {
+                "/opt/homebrew/bin/rg".to_string()
+            } else {
+                "rg".to_string()
+            }
+        });
+        let context_palace_bin = env::var("CONTEXT_PALACE_BIN").unwrap_or_else(|_| {
+            if PathBuf::from("/opt/homebrew/bin/context-palace").exists() {
+                "/opt/homebrew/bin/context-palace".to_string()
+            } else {
+                "context-palace".to_string()
+            }
+        });
 
         Self {
             http: Client::builder()
-                .timeout(std::time::Duration::from_secs(60))
+                .timeout(std::time::Duration::from_secs(90))
                 .build()
                 .expect("agent reqwest client"),
+            data_dir: data_dir.to_path_buf(),
             workspace_root,
             runs_path: data_dir.join("agent_runs.jsonl"),
+            memory_path: data_dir.join("agent_memory.json"),
+            transcripts_path: data_dir.join("transcripts.jsonl"),
             store,
+            shell,
+            continuity,
+            work_tx: broadcast::channel::<AgentWorkEvent>(256).0,
+            work_log: Mutex::new(VecDeque::with_capacity(120)),
             history: Mutex::new(Vec::new()),
+            memory_lock: Mutex::new(()),
+            bg_tasks: Mutex::new(HashMap::new()),
             openai_key,
             openai_model,
+            deep_model,
+            deepseek_key,
+            deepseek_base_url,
+            deepseek_model,
+            deepseek_reasoner_model,
+            agent_provider,
+            agy_bin,
+            gh_bin,
+            rg_bin,
+            context_palace_bin,
         }
     }
 
@@ -78,30 +218,213 @@ impl AgentHarness {
     }
 
     pub fn is_enabled(&self) -> bool {
-        self.openai_key.is_some()
+        self.openai_key.is_some() || self.deepseek_key.is_some()
+    }
+
+    pub fn deepseek_configured(&self) -> bool {
+        self.deepseek_key.is_some()
+    }
+
+    pub fn agy_available(&self) -> bool {
+        PathBuf::from(&self.agy_bin).exists()
+    }
+
+    pub fn tool_count(&self) -> usize {
+        Self::realtime_tool_definitions()
+            .as_array()
+            .map(|a| a.len())
+            .unwrap_or(0)
     }
 
     pub async fn reset(&self) {
         self.history.lock().await.clear();
     }
 
+    /// Build the full agentic system prompt enriched with workspace path and top persistent memories.
+    pub async fn system_prompt_with_context(&self) -> String {
+        let memories = self.list_memories().await;
+        let mut prompt = format!(
+            "{}\nDefault workspace root: {}",
+            AGENT_SYSTEM_PROMPT,
+            self.workspace_root.display()
+        );
+        if !memories.is_empty() {
+            prompt.push_str("\nRemembered user facts & preferences:");
+            for m in memories.iter().rev().take(18) {
+                prompt.push_str(&format!("\n- {}: {}", m.key, m.value));
+            }
+        }
+        let checkpoints = self.continuity.list_checkpoints().await;
+        let paused: Vec<_> = checkpoints.into_iter().filter(|c| c.status != "done").take(4).collect();
+        if !paused.is_empty() {
+            prompt.push_str("\nPaused Interruption Checkpoints (user can resume any of these):");
+            for cp in paused {
+                prompt.push_str(&format!("\n- [{}] {} ({}): {}", cp.id, cp.title, cp.status, cp.summary));
+            }
+        }
+        prompt
+    }
+
+    pub async fn emit_work(
+        &self,
+        kind: &str,
+        title: impl Into<String>,
+        detail: impl Into<String>,
+        tool: Option<String>,
+        ok: Option<bool>,
+        duration_ms: Option<u64>,
+    ) {
+        let ev = AgentWorkEvent {
+            id: format!("wk_{}", &Uuid::new_v4().simple().to_string()[..8]),
+            timestamp: Utc::now().to_rfc3339(),
+            kind: kind.to_string(),
+            title: title.into(),
+            detail: detail.into(),
+            tool,
+            ok,
+            duration_ms,
+        };
+        {
+            let mut log = self.work_log.lock().await;
+            log.push_back(ev.clone());
+            while log.len() > 100 {
+                log.pop_front();
+            }
+        }
+        let _ = self.work_tx.send(ev);
+    }
+
+    pub async fn subscribe_work(&self) -> (Vec<AgentWorkEvent>, broadcast::Receiver<AgentWorkEvent>) {
+        let rx = self.work_tx.subscribe();
+        let snapshot: Vec<AgentWorkEvent> = self.work_log.lock().await.iter().cloned().collect();
+        (snapshot, rx)
+    }
+
+    /// Execute a single tool call directly (used by OpenAI Realtime WebRTC DataChannel loop).
+    pub async fn execute_single_tool(&self, name: &str, args: &Value) -> ToolExecResult {
+        info!(tool = %name, "realtime/api agent executing tool");
+        let t0 = Instant::now();
+        if name != "harness_think" {
+            let arg_preview: String = args.to_string().chars().take(260).collect();
+            self.emit_work(
+                "tool_start",
+                format!("Running {}", name),
+                arg_preview,
+                Some(name.to_string()),
+                None,
+                None,
+            )
+            .await;
+        }
+        let (ok, output) = match self.execute_tool(name, args).await {
+            Ok(out) => (true, out),
+            Err(e) => (false, format!("Error: {}", e)),
+        };
+        let dur_ms = t0.elapsed().as_millis() as u64;
+        let bounded: String = output.chars().take(6000).collect();
+        let preview: String = bounded.chars().take(280).collect();
+        if name != "harness_think" {
+            self.emit_work(
+                "tool_result",
+                format!("{} {}", name, if ok { "succeeded" } else { "failed" }),
+                preview.clone(),
+                Some(name.to_string()),
+                Some(ok),
+                Some(dur_ms),
+            )
+            .await;
+        }
+        ToolExecResult {
+            tool: name.to_string(),
+            ok,
+            output: bounded,
+            output_preview: preview,
+        }
+    }
+
+    /// Persist a completed Realtime WebRTC voice-agent turn (and its tool traces) into agent_runs.jsonl.
+    pub fn record_realtime_turn(
+        &self,
+        prompt: &str,
+        reply: &str,
+        tools_used: Vec<ToolTrace>,
+        model: &str,
+    ) -> AgentRun {
+        let run = AgentRun {
+            run_id: format!("run_{}", &Uuid::new_v4().simple().to_string()[..10]),
+            timestamp: Utc::now().to_rfc3339(),
+            prompt: prompt.to_string(),
+            reply: reply.to_string(),
+            tools_used,
+            model: model.to_string(),
+        };
+        self.append_run(&run);
+        let _ = self.work_tx.send(AgentWorkEvent {
+            id: format!("wk_{}", &Uuid::new_v4().simple().to_string()[..8]),
+            timestamp: run.timestamp.clone(),
+            kind: "reply".to_string(),
+            title: format!("Voice Reply ({})", model),
+            detail: reply.chars().take(500).collect(),
+            tool: None,
+            ok: Some(true),
+            duration_ms: None,
+        });
+        run
+    }
+
     /// Run a multi-step agentic tool-calling turn and return the spoken reply + full tool trace.
     pub async fn run_turn(&self, user_prompt: &str) -> Result<AgentRun> {
-        let key = self
-            .openai_key
-            .as_deref()
-            .ok_or_else(|| anyhow!("OPENAI_API_KEY required for agentic tool-calling harness"))?;
+        self.run_turn_internal(user_prompt, &self.openai_model, 10, true)
+            .await
+    }
 
+    /// Run a deeper autonomous multi-step coding/research turn (used by `delegate_coding_task`).
+    async fn run_turn_deep(&self, task_prompt: &str) -> Result<AgentRun> {
+        self.run_turn_internal(task_prompt, &self.deep_model, 12, false)
+            .await
+    }
+
+    async fn run_turn_internal(
+        &self,
+        user_prompt: &str,
+        model: &str,
+        max_steps: usize,
+        include_history: bool,
+    ) -> Result<AgentRun> {
+        let use_deepseek = self.agent_provider.eq_ignore_ascii_case("deepseek")
+            && self.deepseek_key.is_some();
+        let (endpoint, api_key, effective_model) = if use_deepseek {
+            (
+                format!(
+                    "{}/v1/chat/completions",
+                    self.deepseek_base_url.trim_end_matches('/')
+                ),
+                self.deepseek_key
+                    .as_deref()
+                    .ok_or_else(|| anyhow!("DEEPSEEK_API_KEY not set"))?,
+                if include_history {
+                    self.deepseek_model.as_str()
+                } else {
+                    self.deepseek_reasoner_model.as_str()
+                },
+            )
+        } else {
+            (
+                "https://api.openai.com/v1/chat/completions".to_string(),
+                self.openai_key
+                    .as_deref()
+                    .ok_or_else(|| anyhow!("OPENAI_API_KEY or DEEPSEEK_API_KEY required for agentic tool-calling harness"))?,
+                model,
+            )
+        };
+
+        let sys_prompt = self.system_prompt_with_context().await;
         let mut messages = vec![json!({
             "role": "system",
-            "content": format!(
-                "{}\nDefault workspace root: {}",
-                AGENT_SYSTEM_PROMPT,
-                self.workspace_root.display()
-            )
+            "content": sys_prompt
         })];
 
-        {
+        if include_history {
             let hist = self.history.lock().await;
             messages.extend(hist.iter().cloned());
         }
@@ -110,38 +433,76 @@ impl AgentHarness {
             "content": user_prompt
         }));
 
-        let tools = Self::tool_definitions();
+        let tools = if include_history {
+            Self::tool_definitions()
+        } else {
+            Self::deep_tool_definitions()
+        };
         let mut traces: Vec<ToolTrace> = Vec::new();
         let mut final_reply = String::new();
 
-        // Up to 6 tool-calling iterations per turn
-        for _step in 0..6 {
+        self.emit_work(
+            "turn_start",
+            format!("Prompt ({})", effective_model),
+            user_prompt.chars().take(400).collect::<String>(),
+            None,
+            None,
+            None,
+        )
+        .await;
+
+        for _step in 0..max_steps {
             let payload = json!({
-                "model": self.openai_model,
+                "model": effective_model,
                 "messages": messages,
                 "tools": tools,
                 "tool_choice": "auto",
-                "max_tokens": 450
+                "max_tokens": 900
             });
 
             let resp = self
                 .http
-                .post("https://api.openai.com/v1/chat/completions")
-                .bearer_auth(key)
+                .post(&endpoint)
+                .bearer_auth(api_key)
                 .json(&payload)
                 .send()
                 .await
-                .context("failed connecting to OpenAI Agent API")?;
+                .context("failed connecting to Agent LLM API")?;
 
             if !resp.status().is_success() {
                 let status = resp.status();
                 let err_body = resp.text().await.unwrap_or_default();
-                return Err(anyhow!("OpenAI Agent HTTP {}: {}", status, err_body));
+                return Err(anyhow!("Agent LLM HTTP {}: {}", status, err_body));
             }
 
             let body: Value = resp.json().await?;
             let msg = body["choices"][0]["message"].clone();
             let tool_calls = msg["tool_calls"].as_array().cloned().unwrap_or_default();
+
+            // Surface explicit reasoning_content (DeepSeek R1 / reasoning models) or pre-tool thought
+            if let Some(rc) = msg["reasoning_content"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                self.emit_work(
+                    "thought",
+                    "Chain of Thought",
+                    rc.chars().take(1200).collect::<String>(),
+                    None,
+                    None,
+                    None,
+                )
+                .await;
+            } else if !tool_calls.is_empty() {
+                if let Some(pre) = msg["content"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    self.emit_work(
+                        "thought",
+                        "Reasoning Step",
+                        pre.chars().take(800).collect::<String>(),
+                        None,
+                        None,
+                        None,
+                    )
+                    .await;
+                }
+            }
 
             if tool_calls.is_empty() {
                 final_reply = msg["content"]
@@ -163,12 +524,37 @@ impl AgentHarness {
                 let args: Value = serde_json::from_str(args_str).unwrap_or_else(|_| json!({}));
 
                 info!(tool = %name, "agent executing tool");
+                let t0 = Instant::now();
+                if name != "harness_think" {
+                    let arg_preview: String = args.to_string().chars().take(260).collect();
+                    self.emit_work(
+                        "tool_start",
+                        format!("Running {}", name),
+                        arg_preview,
+                        Some(name.clone()),
+                        None,
+                        None,
+                    )
+                    .await;
+                }
                 let (ok, output) = match self.execute_tool(&name, &args).await {
                     Ok(out) => (true, out),
                     Err(e) => (false, format!("Error: {}", e)),
                 };
+                let dur_ms = t0.elapsed().as_millis() as u64;
 
                 let preview: String = output.chars().take(280).collect();
+                if name != "harness_think" {
+                    self.emit_work(
+                        "tool_result",
+                        format!("{} {}", name, if ok { "succeeded" } else { "failed" }),
+                        preview.clone(),
+                        Some(name.clone()),
+                        Some(ok),
+                        Some(dur_ms),
+                    )
+                    .await;
+                }
                 traces.push(ToolTrace {
                     tool: name.clone(),
                     args,
@@ -176,7 +562,6 @@ impl AgentHarness {
                     output_preview: preview,
                 });
 
-                // Truncate very large outputs before sending back to model
                 let bounded: String = output.chars().take(6000).collect();
                 messages.push(json!({
                     "role": "tool",
@@ -190,8 +575,7 @@ impl AgentHarness {
             final_reply = "Done. I ran the requested steps on your node.".to_string();
         }
 
-        // Update compact rolling conversation history (last 10 user/assistant pairs)
-        {
+        if include_history {
             let mut hist = self.history.lock().await;
             hist.push(json!({ "role": "user", "content": user_prompt }));
             hist.push(json!({ "role": "assistant", "content": final_reply }));
@@ -206,9 +590,18 @@ impl AgentHarness {
             prompt: user_prompt.to_string(),
             reply: final_reply,
             tools_used: traces,
-            model: self.openai_model.clone(),
+            model: model.to_string(),
         };
         self.append_run(&run);
+        self.emit_work(
+            "reply",
+            format!("Final Reply ({})", effective_model),
+            run.reply.chars().take(600).collect::<String>(),
+            None,
+            Some(true),
+            None,
+        )
+        .await;
         Ok(run)
     }
 
@@ -234,6 +627,59 @@ impl AgentHarness {
             }
         }
         out
+    }
+
+    pub async fn list_memories(&self) -> Vec<MemoryFact> {
+        let _guard = self.memory_lock.lock().await;
+        self.read_memories_unlocked().await
+    }
+
+    async fn read_memories_unlocked(&self) -> Vec<MemoryFact> {
+        if let Ok(raw) = tokio::fs::read_to_string(&self.memory_path).await {
+            if let Ok(list) = serde_json::from_str::<Vec<MemoryFact>>(&raw) {
+                return list;
+            }
+        }
+        Vec::new()
+    }
+
+    pub async fn upsert_memory(&self, key: &str, value: &str, tags: Vec<String>) -> Result<MemoryFact> {
+        let clean_key = key.trim().to_string();
+        if clean_key.is_empty() {
+            return Err(anyhow!("memory key cannot be empty"));
+        }
+        let _guard = self.memory_lock.lock().await;
+        let mut list = self.read_memories_unlocked().await;
+        let fact = MemoryFact {
+            key: clean_key.clone(),
+            value: value.trim().to_string(),
+            tags,
+            updated_at: Utc::now().to_rfc3339(),
+        };
+        if let Some(existing) = list.iter_mut().find(|m| m.key.eq_ignore_ascii_case(&clean_key)) {
+            *existing = fact.clone();
+        } else {
+            list.push(fact.clone());
+        }
+        if let Some(parent) = self.memory_path.parent() {
+            let _ = tokio::fs::create_dir_all(parent).await;
+        }
+        let serialized = serde_json::to_string_pretty(&list)?;
+        tokio::fs::write(&self.memory_path, serialized).await?;
+        Ok(fact)
+    }
+
+    pub async fn delete_memory(&self, key: &str) -> Result<bool> {
+        let _guard = self.memory_lock.lock().await;
+        let mut list = self.read_memories_unlocked().await;
+        let before = list.len();
+        list.retain(|m| !m.key.eq_ignore_ascii_case(key.trim()));
+        let removed = list.len() < before;
+        if removed {
+            let serialized = serde_json::to_string_pretty(&list)?;
+            tokio::fs::write(&self.memory_path, serialized).await?;
+        }
+        Ok(removed)
     }
 
     /// Resolve a user-supplied path safely inside `workspace_root` (prevents escaping ~/dev).
@@ -270,7 +716,7 @@ impl AgentHarness {
 
         // Block reading secret env files
         if let Some(fname) = resolved.file_name().and_then(|s| s.to_str()) {
-            if fname == ".env" || fname.ends_with(".key") || fname == "env" {
+            if fname == ".env" || fname.ends_with(".key") || fname == "env" || fname.starts_with(".env.") {
                 return Err(anyhow!("access to secret/key files is blocked"));
             }
         }
@@ -280,6 +726,117 @@ impl AgentHarness {
 
     async fn execute_tool(&self, name: &str, args: &Value) -> Result<String> {
         match name {
+            "save_checkpoint" => {
+                let title = args["title"].as_str().map(|s| s.to_string());
+                let summary = args["summary"].as_str().map(|s| s.to_string());
+                let cwd = args["cwd"].as_str().map(|s| s.to_string());
+                let tags: Vec<String> = args["tags"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+                    .unwrap_or_default();
+                let cp = self.continuity.save_checkpoint(title, summary, cwd, tags).await?;
+                self.emit_work(
+                    "thought",
+                    format!("Checkpoint Saved: {}", cp.title),
+                    cp.summary.clone(),
+                    Some("save_checkpoint".to_string()),
+                    Some(true),
+                    None,
+                )
+                .await;
+                Ok(serde_json::to_string_pretty(&cp)?)
+            }
+            "get_return_brief" => {
+                let entries_count = self.store.list_entries().await.map(|v| v.len()).unwrap_or(0);
+                let brief = self.continuity.build_return_brief(entries_count).await;
+                Ok(serde_json::to_string_pretty(&brief)?)
+            }
+            "harness_think" => {
+                let thought = args["thought"]
+                    .as_str()
+                    .or_else(|| args["reasoning"].as_str())
+                    .unwrap_or("")
+                    .trim();
+                let step = args["step"].as_str().unwrap_or("Chain of Thought").trim();
+                let plan = args["plan"].as_str().unwrap_or("").trim();
+                let mut detail = thought.to_string();
+                if !plan.is_empty() {
+                    if !detail.is_empty() {
+                        detail.push_str("\nPlan: ");
+                    }
+                    detail.push_str(plan);
+                }
+                self.emit_work(
+                    "thought",
+                    step.to_string(),
+                    detail.chars().take(1500).collect::<String>(),
+                    Some("harness_think".to_string()),
+                    Some(true),
+                    None,
+                )
+                .await;
+                Ok("Reasoning step streamed live to Harness tab.".to_string())
+            }
+            "harness_shell_run" => {
+                let command = args["command"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("missing command"))?
+                    .trim();
+                if command.is_empty() {
+                    return Err(anyhow!("empty command"));
+                }
+                let cwd = args["cwd"].as_str().map(|s| s.to_string());
+                // Ensure an active PTY shell exists in the Harness tab so the user sees it live
+                let sessions = self.shell.list_sessions().await;
+                let target_id = if let Some(alive) = sessions.iter().find(|s| s.alive) {
+                    alive.id.clone()
+                } else {
+                    let created = self
+                        .shell
+                        .create_session(Some("Agent Shell".to_string()), cwd.clone(), None)
+                        .await?;
+                    created.id
+                };
+                let full_cmd = if let Some(ref rel) = cwd {
+                    let safe = self.resolve_safe_path(rel)?;
+                    format!("cd {} && {}\n", safe.display(), command)
+                } else {
+                    format!("{}\n", command)
+                };
+                self.shell.send_input(&target_id, &full_cmd).await?;
+                self.emit_work(
+                    "shell_exec",
+                    format!("$ {}", command),
+                    format!("Dispatched live to Harness PTY ({})", target_id),
+                    Some("harness_shell_run".to_string()),
+                    Some(true),
+                    None,
+                )
+                .await;
+                // Also capture output cleanly via a bounded subshell so the model can reason over stdout
+                let exec_dir = if let Some(ref rel) = cwd {
+                    self.resolve_safe_path(rel)?
+                } else {
+                    self.workspace_root.clone()
+                };
+                let out = tokio::time::timeout(
+                    std::time::Duration::from_secs(20),
+                    Command::new("/bin/zsh")
+                        .args(["-lc", command])
+                        .current_dir(&exec_dir)
+                        .output(),
+                )
+                .await
+                .map_err(|_| anyhow!("command timed out after 20s (still visible in Harness PTY)"))??;
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let combined = format!("{}{}", stdout, stderr).trim().to_string();
+                Ok(if combined.is_empty() {
+                    format!("Ran `{}` in Harness PTY ({}) with exit {}.", command, target_id, out.status.code().unwrap_or(0))
+                } else {
+                    combined.chars().take(5000).collect()
+                })
+            }
             "list_dir" => {
                 let path = self.resolve_safe_path(args["path"].as_str().unwrap_or("."))?;
                 let mut entries = Vec::new();
@@ -333,32 +890,137 @@ impl AgentHarness {
                 tokio::fs::write(&path, updated).await?;
                 Ok(format!("Updated {}", path.display()))
             }
+            "multi_edit_file" => {
+                let path = self.resolve_safe_path(args["path"].as_str().unwrap_or(""))?;
+                let edits = args["edits"]
+                    .as_array()
+                    .ok_or_else(|| anyhow!("missing edits array"))?;
+                if edits.is_empty() {
+                    return Err(anyhow!("edits array cannot be empty"));
+                }
+                let original = tokio::fs::read_to_string(&path).await?;
+                // Validate every target exists before mutating (atomic semantics like AGY edit_file)
+                let mut missing = Vec::new();
+                for (idx, e) in edits.iter().enumerate() {
+                    let target = e["target"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("edit {} missing target", idx))?;
+                    if !original.contains(target) {
+                        missing.push(idx);
+                    }
+                }
+                if !missing.is_empty() {
+                    return Err(anyhow!(
+                        "targets not found in {} at edit indices {:?}",
+                        path.display(),
+                        missing
+                    ));
+                }
+                let mut updated = original;
+                for e in edits {
+                    let target = e["target"].as_str().unwrap_or("");
+                    let replacement = e["replacement"].as_str().unwrap_or("");
+                    updated = updated.replacen(target, replacement, 1);
+                }
+                tokio::fs::write(&path, updated).await?;
+                Ok(format!("Applied {} atomic edits to {}", edits.len(), path.display()))
+            }
+            "find_files" => {
+                let dir = self.resolve_safe_path(args["path"].as_str().unwrap_or("."))?;
+                let pattern = args["pattern"].as_str().unwrap_or("").trim().to_lowercase();
+                let max_results = args["max_results"].as_u64().unwrap_or(60).min(200) as usize;
+                let mut found = Vec::new();
+                Self::walk_find_files(&dir, &dir, &pattern, max_results, &mut found);
+                if found.is_empty() {
+                    Ok("No matching files found.".to_string())
+                } else {
+                    Ok(found.join("\n"))
+                }
+            }
             "search_code" => {
                 let query = args["query"]
                     .as_str()
                     .ok_or_else(|| anyhow!("missing query"))?;
                 let dir = self.resolve_safe_path(args["path"].as_str().unwrap_or("."))?;
-                let out = Command::new("grep")
-                    .args([
-                        "-rnI",
-                        "--exclude-dir=.git",
-                        "--exclude-dir=node_modules",
-                        "--exclude-dir=target",
-                        "--exclude=.env*",
-                        "-m",
-                        "5",
-                        query,
-                        dir.to_str().unwrap(),
-                    ])
-                    .output()
-                    .await?;
+                let glob = args["glob"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                let case_insensitive = args["case_insensitive"].as_bool().unwrap_or(false);
+
+                // Prefer ripgrep (rg) for AGY-speed code search; fall back to grep
+                let mut rg_cmd = Command::new(&self.rg_bin);
+                rg_cmd.args([
+                    "--line-number",
+                    "--no-heading",
+                    "--color=never",
+                    "--max-count=5",
+                    "--glob=!.git/**",
+                    "--glob=!node_modules/**",
+                    "--glob=!target/**",
+                    "--glob=!.env*",
+                ]);
+                if case_insensitive {
+                    rg_cmd.arg("-i");
+                }
+                if let Some(g) = glob {
+                    rg_cmd.args(["--glob", g]);
+                }
+                rg_cmd.arg(query).arg(&dir);
+
+                let out = match rg_cmd.output().await {
+                    Ok(o) => o,
+                    Err(_) => {
+                        let mut g_cmd = Command::new("grep");
+                        g_cmd.args([
+                            "-rnI",
+                            "--exclude-dir=.git",
+                            "--exclude-dir=node_modules",
+                            "--exclude-dir=target",
+                            "--exclude=.env*",
+                            "-m",
+                            "5",
+                        ]);
+                        if case_insensitive {
+                            g_cmd.arg("-i");
+                        }
+                        g_cmd.arg(query).arg(dir.to_str().unwrap());
+                        g_cmd.output().await?
+                    }
+                };
                 let text = String::from_utf8_lossy(&out.stdout);
-                let lines: Vec<&str> = text.lines().take(40).collect();
+                let lines: Vec<&str> = text.lines().take(50).collect();
                 if lines.is_empty() {
                     Ok("No matches found.".to_string())
                 } else {
                     Ok(lines.join("\n"))
                 }
+            }
+            "git_status_diff" => {
+                let cwd = self.resolve_safe_path(args["path"].as_str().unwrap_or("."))?;
+                let include_diff = args["include_diff"].as_bool().unwrap_or(false);
+                let status_out = Command::new("git")
+                    .args(["status", "-sb"])
+                    .current_dir(&cwd)
+                    .output()
+                    .await?;
+                let log_out = Command::new("git")
+                    .args(["log", "-n", "6", "--oneline"])
+                    .current_dir(&cwd)
+                    .output()
+                    .await?;
+                let mut report = format!(
+                    "STATUS:\n{}\nRECENT COMMITS:\n{}",
+                    String::from_utf8_lossy(&status_out.stdout).trim(),
+                    String::from_utf8_lossy(&log_out.stdout).trim()
+                );
+                if include_diff {
+                    let diff_out = Command::new("git")
+                        .args(["diff", "--stat"])
+                        .current_dir(&cwd)
+                        .output()
+                        .await?;
+                    report.push_str("\nDIFF STAT:\n");
+                    report.push_str(String::from_utf8_lossy(&diff_out.stdout).trim());
+                }
+                Ok(report)
             }
             "run_command" => {
                 let cmd = args["command"]
@@ -390,9 +1052,9 @@ impl AgentHarness {
                     .env_remove("OPENROUTER_API_KEY")
                     .output();
 
-                let out = tokio::time::timeout(std::time::Duration::from_secs(20), fut)
+                let out = tokio::time::timeout(std::time::Duration::from_secs(30), fut)
                     .await
-                    .map_err(|_| anyhow!("command timed out after 20s"))??;
+                    .map_err(|_| anyhow!("command timed out after 30s"))??;
 
                 let stdout = String::from_utf8_lossy(&out.stdout);
                 let stderr = String::from_utf8_lossy(&out.stderr);
@@ -405,27 +1067,324 @@ impl AgentHarness {
                 Ok(combined)
             }
             "list_field_logs" => {
+                let limit = args["limit"].as_u64().unwrap_or(15).min(50) as usize;
                 let entries = self.store.list_entries().await?;
                 let summary: Vec<Value> = entries
                     .into_iter()
-                    .take(15)
+                    .take(limit)
                     .map(|e| {
                         json!({
                             "entry_id": e.entry_id,
                             "created_at": e.created_at,
                             "duration_s": e.total_duration_ms / 1000,
                             "transcript_status": e.transcript_status,
-                            "transcript": e.transcript
+                            "transcript_preview": e.transcript.as_deref().unwrap_or("").chars().take(240).collect::<String>()
                         })
                     })
                     .collect();
                 Ok(serde_json::to_string_pretty(&summary)?)
             }
+            "search_field_logs" => {
+                let query = args["query"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("missing query"))?
+                    .to_lowercase();
+                let mut hits: Vec<Value> = Vec::new();
+                if let Ok(entries) = self.store.list_entries().await {
+                    for e in entries {
+                        let tx = e.transcript.unwrap_or_default();
+                        if tx.to_lowercase().contains(&query) || e.entry_id.to_lowercase().contains(&query) {
+                            hits.push(json!({
+                                "source": "video_log",
+                                "entry_id": e.entry_id,
+                                "created_at": e.created_at,
+                                "duration_s": e.total_duration_ms / 1000,
+                                "transcript": tx.chars().take(600).collect::<String>()
+                            }));
+                        }
+                    }
+                }
+                if let Ok(raw) = tokio::fs::read_to_string(&self.transcripts_path).await {
+                    for line in raw.lines().rev() {
+                        if line.to_lowercase().contains(&query) {
+                            if let Ok(v) = serde_json::from_str::<Value>(line) {
+                                hits.push(json!({
+                                    "source": "voice_turn",
+                                    "timestamp": v["timestamp"],
+                                    "user": v["user"],
+                                    "assistant": v["assistant"]
+                                }));
+                            }
+                        }
+                        if hits.len() >= 15 {
+                            break;
+                        }
+                    }
+                }
+                if hits.is_empty() {
+                    Ok(format!("No field logs or voice transcripts matched '{}'.", query))
+                } else {
+                    Ok(serde_json::to_string_pretty(&hits)?)
+                }
+            }
+            "get_field_log" => {
+                let id = args["entry_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("missing entry_id"))?;
+                let entry = self
+                    .store
+                    .get_entry(id)
+                    .await
+                    .with_context(|| format!("field log '{}' not found", id))?;
+                Ok(serde_json::to_string_pretty(&json!({
+                    "entry_id": entry.entry_id,
+                    "created_at": entry.created_at,
+                    "duration_s": entry.total_duration_ms / 1000,
+                    "transcript_status": entry.transcript_status,
+                    "transcript": entry.transcript
+                }))?)
+            }
+            "save_note" => {
+                let title = args["title"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("missing title"))?;
+                let body = args["content"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("missing content"))?;
+                let tags: Vec<String> = args["tags"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                let slug: String = title
+                    .to_lowercase()
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                    .collect::<String>()
+                    .trim_matches('-')
+                    .chars()
+                    .take(48)
+                    .collect();
+                let date_prefix = Utc::now().format("%Y-%m-%d_%H%M");
+                let filename = format!("{}_{}.md", date_prefix, if slug.is_empty() { "note" } else { &slug });
+
+                let use_vault = args["vault"].as_bool().unwrap_or(false);
+                let target_dir = if use_vault {
+                    let vault_notes = self.workspace_root.join("ai-obsidian-vault/my notes");
+                    if vault_notes.exists() {
+                        vault_notes
+                    } else {
+                        self.data_dir.join("notes")
+                    }
+                } else {
+                    self.data_dir.join("notes")
+                };
+                tokio::fs::create_dir_all(&target_dir).await?;
+                let full_path = target_dir.join(&filename);
+                let tag_line = if tags.is_empty() {
+                    String::new()
+                } else {
+                    format!("tags: [{}]\n", tags.join(", "))
+                };
+                let md = format!(
+                    "---\ntitle: \"{}\"\ncreated: {}\n{}---\n\n# {}\n\n{}\n",
+                    title.replace('"', "'"),
+                    Utc::now().to_rfc3339(),
+                    tag_line,
+                    title,
+                    body
+                );
+                tokio::fs::write(&full_path, md).await?;
+                Ok(format!("Saved note '{}' to {}", title, full_path.display()))
+            }
+            "memory_remember" => {
+                let key = args["key"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("missing key"))?;
+                let value = args["value"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("missing value"))?;
+                let tags: Vec<String> = args["tags"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                let fact = self.upsert_memory(key, value, tags).await?;
+                Ok(format!("Remembered '{}' = '{}'", fact.key, fact.value))
+            }
+            "memory_recall" => {
+                let query = args["query"].as_str().unwrap_or("").trim().to_lowercase();
+                let all = self.list_memories().await;
+                let filtered: Vec<MemoryFact> = if query.is_empty() {
+                    all
+                } else {
+                    all.into_iter()
+                        .filter(|m| {
+                            m.key.to_lowercase().contains(&query)
+                                || m.value.to_lowercase().contains(&query)
+                                || m.tags.iter().any(|t| t.to_lowercase().contains(&query))
+                        })
+                        .collect()
+                };
+                if filtered.is_empty() {
+                    Ok("No matching memories found.".to_string())
+                } else {
+                    Ok(serde_json::to_string_pretty(&filtered)?)
+                }
+            }
+            "delegate_coding_task" => {
+                let task = args["task"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("missing task"))?;
+                let run = Box::pin(self.run_turn_deep(task)).await?;
+                Ok(format!(
+                    "Deep agent ({}, {} tools) finished:\n{}",
+                    run.model,
+                    run.tools_used.len(),
+                    run.reply
+                ))
+            }
             "web_search" => {
                 let query = args["query"]
                     .as_str()
                     .ok_or_else(|| anyhow!("missing query"))?;
-                self.run_web_search(query).await
+                let domain = args["domain"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                let provider = args["provider"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                self.run_web_search(query, domain, provider).await
+            }
+            "deep_web_research" => {
+                let topic = args["topic"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("missing topic"))?;
+                let focus_domains: Vec<String> = args["focus_domains"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                self.run_deep_web_research(topic, &focus_domains).await
+            }
+            "deepseek_reason" => {
+                let prompt = args["prompt"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("missing prompt"))?;
+                let model = args["model"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                self.run_deepseek_reason(prompt, model).await
+            }
+            "delegate_to_agy" => {
+                let prompt = args["prompt"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("missing prompt"))?;
+                let cwd = self.resolve_safe_path(args["cwd"].as_str().unwrap_or("."))?;
+                let mode = args["mode"].as_str().unwrap_or("plan");
+                let safe_mode = match mode {
+                    "accept-edits" | "auto" | "plan" => mode,
+                    _ => "plan",
+                };
+                let fut = Command::new(&self.agy_bin)
+                    .args([
+                        "-p",
+                        prompt,
+                        "--output-format",
+                        "text",
+                        "--print-timeout",
+                        "90s",
+                        "--mode",
+                        safe_mode,
+                    ])
+                    .current_dir(&cwd)
+                    .output();
+                let out = tokio::time::timeout(std::time::Duration::from_secs(95), fut)
+                    .await
+                    .map_err(|_| anyhow!("agy delegation timed out after 95s"))??;
+                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                if !stdout.is_empty() {
+                    Ok(stdout.chars().take(5500).collect())
+                } else if !stderr.is_empty() {
+                    Err(anyhow!("agy exited {}: {}", out.status.code().unwrap_or(-1), stderr))
+                } else {
+                    Ok("AGY completed with empty output.".to_string())
+                }
+            }
+            "github_tool" => {
+                self.run_github_tool(args).await
+            }
+            "context_palace_query" => {
+                let query = args["query"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("missing query"))?;
+                let mode = args["mode"].as_str().unwrap_or("hybrid");
+                let top_k = args["top_k"].as_u64().unwrap_or(6).min(20).to_string();
+                let out = Command::new(&self.context_palace_bin)
+                    .args(["search", "--mode", mode, "--top-k", &top_k, "--json", query])
+                    .output()
+                    .await
+                    .context("failed executing context-palace CLI")?;
+                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                if out.status.success() {
+                    Ok(if stdout.is_empty() { "No Context Palace matches.".to_string() } else { stdout })
+                } else {
+                    Err(anyhow!("context-palace search failed: {}", stderr))
+                }
+            }
+            "context_palace_upsert" => {
+                let name = args["name"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("missing name"))?;
+                let value = args["value"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("missing value"))?;
+                let category = args["category"].as_str().unwrap_or("fact");
+                let pinned = args["pinned"].as_bool().unwrap_or(false);
+                let mut cmd = Command::new(&self.context_palace_bin);
+                cmd.args([
+                    "crud",
+                    "create",
+                    "--name",
+                    name,
+                    "--category",
+                    category,
+                    "--value",
+                    value,
+                    "--agent-id",
+                    "fieldlog-node",
+                ]);
+                if pinned {
+                    cmd.arg("--pinned");
+                }
+                let out = cmd.output().await.context("failed executing context-palace crud")?;
+                if out.status.success() {
+                    Ok(format!("Upserted '{}' into Context Palace.", name))
+                } else {
+                    // Fallback to update if concept already exists
+                    let mut upd = Command::new(&self.context_palace_bin);
+                    upd.args([
+                        "crud",
+                        "update",
+                        "--name",
+                        name,
+                        "--value",
+                        value,
+                        "--agent-id",
+                        "fieldlog-node",
+                    ]);
+                    let out2 = upd.output().await?;
+                    if out2.status.success() {
+                        Ok(format!("Updated '{}' in Context Palace.", name))
+                    } else {
+                        Err(anyhow!(
+                            "context-palace upsert failed: {}",
+                            String::from_utf8_lossy(&out2.stderr)
+                        ))
+                    }
+                }
+            }
+            "list_agy_skills" => {
+                self.run_list_agy_skills(args).await
+            }
+            "list_mcp_servers" => {
+                self.run_list_mcp_servers(args).await
+            }
+            "background_task" => {
+                self.run_background_task(args).await
             }
             "fetch_url" => {
                 let url = args["url"]
@@ -437,7 +1396,7 @@ impl AgentHarness {
                 let resp = self
                     .http
                     .get(url)
-                    .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) FieldLog/0.1")
+                    .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) FieldLog/0.2")
                     .send()
                     .await
                     .context("failed fetching URL")?;
@@ -445,17 +1404,44 @@ impl AgentHarness {
                 let clean = Self::strip_html_to_text(&html);
                 Ok(clean.chars().take(4500).collect())
             }
+            "control_fieldlog" => {
+                // Handled client-side in Realtime WebRTC DataChannel; fallback ack for server-side turns
+                let action = args["action"].as_str().unwrap_or("unknown");
+                Ok(format!("Requested UI action '{}'.", action))
+            }
             _ => Err(anyhow!("unknown tool: {}", name)),
         }
     }
 
-    async fn run_web_search(&self, query: &str) -> Result<String> {
-        // Primary: OpenAI native web_search_preview via Responses API (fast, accurate, no CAPTCHAs)
+    async fn run_web_search(
+        &self,
+        query: &str,
+        domain: Option<&str>,
+        provider: Option<&str>,
+    ) -> Result<String> {
+        let effective_query = match domain {
+            Some(d) => format!("site:{} {}", d, query),
+            None => query.to_string(),
+        };
+
+        // 1. DeepSeek native server-side web search (deepseek_web_search) when configured or requested
+        let prefer_deepseek = provider.map(|p| p.eq_ignore_ascii_case("deepseek")).unwrap_or(false)
+            || (self.deepseek_key.is_some()
+                && (self.agent_provider.eq_ignore_ascii_case("deepseek") || self.openai_key.is_none()));
+        if prefer_deepseek {
+            if let Ok(res) = self.run_deepseek_web_search(&effective_query, false).await {
+                if !res.trim().is_empty() {
+                    return Ok(res);
+                }
+            }
+        }
+
+        // 2. OpenAI native web_search_preview via Responses API (fast, accurate, no CAPTCHAs)
         if let Some(key) = self.openai_key.as_deref() {
             let payload = json!({
                 "model": "gpt-4o-mini",
                 "tools": [{ "type": "web_search_preview" }],
-                "input": format!("Search the web and concisely summarize factual results with source URLs for: {}", query)
+                "input": format!("Search the web and concisely summarize factual results with source URLs for: {}", effective_query)
             });
             if let Ok(resp) = self
                 .http
@@ -489,8 +1475,46 @@ impl AgentHarness {
             }
         }
 
-        // Fallback: DuckDuckGo HTML + Wikipedia OpenSearch
-        let encoded = Self::url_encode(query);
+        // 3. Fallback: DeepSeek web search if key exists and OpenAI failed
+        if !prefer_deepseek && self.deepseek_key.is_some() {
+            if let Ok(res) = self.run_deepseek_web_search(&effective_query, false).await {
+                if !res.trim().is_empty() {
+                    return Ok(res);
+                }
+            }
+        }
+
+        // 4. Fallback: Local AGY Google-grounded search_web (works even when OpenAI/DeepSeek quotas are exhausted)
+        if self.agy_available() {
+            let agy_prompt = format!(
+                "Use your search_web tool to search for '{}' and return a concise, factual summary with source URLs. Do not ask follow-up questions.",
+                effective_query
+            );
+            let fut = Command::new(&self.agy_bin)
+                .args([
+                    "-p",
+                    &agy_prompt,
+                    "--output-format",
+                    "text",
+                    "--print-timeout",
+                    "40s",
+                    "--mode",
+                    "plan",
+                ])
+                .current_dir(&self.workspace_root)
+                .output();
+            if let Ok(Ok(out)) = tokio::time::timeout(std::time::Duration::from_secs(42), fut).await {
+                if out.status.success() {
+                    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !stdout.is_empty() {
+                        return Ok(stdout.chars().take(5000).collect());
+                    }
+                }
+            }
+        }
+
+        // 5. Fallback: DuckDuckGo HTML + Wikipedia OpenSearch
+        let encoded = Self::url_encode(&effective_query);
         let ddg_url = format!("https://html.duckduckgo.com/html/?q={}", encoded);
         let resp = self
             .http
@@ -514,12 +1538,12 @@ impl AgentHarness {
 
         let wiki_url = format!(
             "https://en.wikipedia.org/w/api.php?action=opensearch&search={}&limit=5&namespace=0&format=json",
-            encoded
+            Self::url_encode(query)
         );
         if let Ok(r) = self
             .http
             .get(&wiki_url)
-            .header("User-Agent", "FieldLog/0.1")
+            .header("User-Agent", "FieldLog/0.2")
             .send()
             .await
         {
@@ -541,6 +1565,544 @@ impl AgentHarness {
         }
 
         Ok("No web search results found.".to_string())
+    }
+
+    async fn run_deepseek_web_search(&self, query: &str, deep_thinking: bool) -> Result<String> {
+        let key = self
+            .deepseek_key
+            .as_deref()
+            .ok_or_else(|| anyhow!("DEEPSEEK_API_KEY not configured"))?;
+        let url = format!(
+            "{}/v1/chat/completions",
+            self.deepseek_base_url.trim_end_matches('/')
+        );
+        let mut payload = json!({
+            "model": if deep_thinking { &self.deepseek_reasoner_model } else { &self.deepseek_model },
+            "tools": [
+                { "type": "deepseek_web_search", "name": "deepseek_web_search" },
+                { "type": "deepseek_read_url", "name": "deepseek_read_url" }
+            ],
+            "messages": [
+                {
+                    "role": "user",
+                    "content": format!("Search the live web and return concise, verified facts with source URLs for: {}", query)
+                }
+            ]
+        });
+        if deep_thinking {
+            payload["thinking"] = json!({ "type": "enabled" });
+        }
+        let resp = self
+            .http
+            .post(&url)
+            .bearer_auth(key)
+            .json(&payload)
+            .send()
+            .await
+            .context("failed connecting to DeepSeek Web Search API")?;
+        if !resp.status().is_success() {
+            return Err(anyhow!("DeepSeek web search HTTP {}", resp.status()));
+        }
+        let body: Value = resp.json().await?;
+        let text = body["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if text.is_empty() {
+            Err(anyhow!("DeepSeek web search returned empty content"))
+        } else {
+            Ok(text)
+        }
+    }
+
+    async fn run_deep_web_research(&self, topic: &str, focus_domains: &[String]) -> Result<String> {
+        let domain_hint = if focus_domains.is_empty() {
+            String::new()
+        } else {
+            format!(" Prioritize sources from: {}.", focus_domains.join(", "))
+        };
+        let prompt = format!(
+            "Conduct deep multi-angle web research on: {}.{}\nCross-check multiple sources, include key numbers/dates, and list verified source URLs.",
+            topic, domain_hint
+        );
+
+        // 1. DeepSeek Deep Thinking Search when DEEPSEEK_API_KEY is available
+        if self.deepseek_key.is_some() {
+            if let Ok(res) = self.run_deepseek_web_search(&prompt, true).await {
+                if !res.trim().is_empty() {
+                    return Ok(res);
+                }
+            }
+        }
+
+        // 2. OpenAI gpt-4o + web_search_preview synthesis
+        if let Some(key) = self.openai_key.as_deref() {
+            let payload = json!({
+                "model": &self.deep_model,
+                "tools": [{ "type": "web_search_preview" }],
+                "input": prompt
+            });
+            if let Ok(resp) = self
+                .http
+                .post("https://api.openai.com/v1/responses")
+                .bearer_auth(key)
+                .json(&payload)
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(body) = resp.json::<Value>().await {
+                        let mut texts = Vec::new();
+                        if let Some(outputs) = body["output"].as_array() {
+                            for item in outputs {
+                                if let Some(contents) = item["content"].as_array() {
+                                    for c in contents {
+                                        if let Some(t) = c["text"].as_str() {
+                                            if !t.trim().is_empty() {
+                                                texts.push(t.trim().to_string());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !texts.is_empty() {
+                            return Ok(texts.join("\n"));
+                        }
+                    }
+                }
+            }
+        }
+
+        self.run_web_search(topic, focus_domains.first().map(String::as_str), None)
+            .await
+    }
+
+    async fn run_deepseek_reason(&self, prompt: &str, model_override: Option<&str>) -> Result<String> {
+        if let Some(key) = self.deepseek_key.as_deref() {
+            let model = model_override.unwrap_or(&self.deepseek_reasoner_model);
+            let url = format!(
+                "{}/v1/chat/completions",
+                self.deepseek_base_url.trim_end_matches('/')
+            );
+            let payload = json!({
+                "model": model,
+                "messages": [
+                    { "role": "user", "content": prompt }
+                ],
+                "max_tokens": 2048
+            });
+            let resp = self
+                .http
+                .post(&url)
+                .bearer_auth(key)
+                .json(&payload)
+                .send()
+                .await
+                .context("failed connecting to DeepSeek Reasoner API")?;
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let err = resp.text().await.unwrap_or_default();
+                return Err(anyhow!("DeepSeek API HTTP {}: {}", status, err));
+            }
+            let body: Value = resp.json().await?;
+            let msg = &body["choices"][0]["message"];
+            let answer = msg["content"].as_str().unwrap_or("").trim();
+            let reasoning = msg["reasoning_content"].as_str().unwrap_or("").trim();
+            if reasoning.is_empty() {
+                return Ok(answer.to_string());
+            }
+            let brief_reasoning: String = reasoning.chars().take(1200).collect();
+            return Ok(format!(
+                "REASONING SUMMARY:\n{}\n\nANSWER:\n{}",
+                brief_reasoning, answer
+            ));
+        }
+
+        // Graceful fallback to OpenAI deep_model when DEEPSEEK_API_KEY is not set
+        let key = self
+            .openai_key
+            .as_deref()
+            .ok_or_else(|| anyhow!("Neither DEEPSEEK_API_KEY nor OPENAI_API_KEY is configured"))?;
+        let payload = json!({
+            "model": &self.deep_model,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "Think step-by-step carefully before giving a clear, rigorous final answer."
+                },
+                { "role": "user", "content": prompt }
+            ],
+            "max_tokens": 1500
+        });
+        let resp = self
+            .http
+            .post("https://api.openai.com/v1/chat/completions")
+            .bearer_auth(key)
+            .json(&payload)
+            .send()
+            .await
+            .context("failed connecting to fallback reasoning model")?;
+        if !resp.status().is_success() {
+            return Err(anyhow!("Reasoning fallback HTTP {}", resp.status()));
+        }
+        let body: Value = resp.json().await?;
+        Ok(format!(
+            "(Fallback to {} — set DEEPSEEK_API_KEY in ~/.config/fieldlog/env for native deepseek-reasoner)\n{}",
+            self.deep_model,
+            body["choices"][0]["message"]["content"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+        ))
+    }
+
+    fn walk_find_files(
+        root: &Path,
+        current: &Path,
+        pattern_lower: &str,
+        max_results: usize,
+        out: &mut Vec<String>,
+    ) {
+        if out.len() >= max_results {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(current) else {
+            return;
+        };
+        let mut items: Vec<_> = entries.filter_map(|e| e.ok()).collect();
+        items.sort_by_key(|e| e.file_name());
+        for entry in items {
+            if out.len() >= max_results {
+                return;
+            }
+            let fname = entry.file_name().to_string_lossy().to_string();
+            if fname == ".git"
+                || fname == "node_modules"
+                || fname == "target"
+                || fname == ".venv"
+                || fname == ".env"
+                || fname.starts_with(".env.")
+                || fname.ends_with(".key")
+            {
+                continue;
+            }
+            let path = entry.path();
+            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            if is_dir {
+                Self::walk_find_files(root, &path, pattern_lower, max_results, out);
+            } else {
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string();
+                if pattern_lower.is_empty() || rel.to_lowercase().contains(pattern_lower) {
+                    out.push(rel);
+                }
+            }
+        }
+    }
+
+    async fn run_github_tool(&self, args: &Value) -> Result<String> {
+        let action = args["action"]
+            .as_str()
+            .ok_or_else(|| anyhow!("missing github_tool action"))?;
+        let repo = args["repo"].as_str().map(str::trim).filter(|s| !s.is_empty());
+        let query = args["query"].as_str().map(str::trim).filter(|s| !s.is_empty());
+
+        let mut cmd = Command::new(&self.gh_bin);
+        match action {
+            "repo_view" => {
+                cmd.args(["repo", "view"]);
+                if let Some(r) = repo {
+                    cmd.arg(r);
+                }
+            }
+            "list_repos" => {
+                cmd.args(["repo", "list", "--limit", "25"]);
+                if let Some(owner) = repo {
+                    cmd.arg(owner);
+                }
+            }
+            "search_repos" => {
+                let q = query.ok_or_else(|| anyhow!("search_repos requires query"))?;
+                cmd.args(["search", "repos", q, "--limit", "15"]);
+            }
+            "list_issues" => {
+                cmd.args(["issue", "list", "--limit", "20"]);
+                if let Some(r) = repo {
+                    cmd.args(["--repo", r]);
+                }
+            }
+            "create_issue" => {
+                let title = args["title"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("create_issue requires title"))?;
+                let body = args["body"].as_str().unwrap_or("");
+                cmd.args(["issue", "create", "--title", title, "--body", body]);
+                if let Some(r) = repo {
+                    cmd.args(["--repo", r]);
+                }
+            }
+            "list_prs" => {
+                cmd.args(["pr", "list", "--limit", "15"]);
+                if let Some(r) = repo {
+                    cmd.args(["--repo", r]);
+                }
+            }
+            "view_pr" => {
+                let num = args["number"]
+                    .as_u64()
+                    .map(|n| n.to_string())
+                    .or_else(|| args["number"].as_str().map(String::from))
+                    .ok_or_else(|| anyhow!("view_pr requires number"))?;
+                cmd.args(["pr", "view", &num]);
+                if let Some(r) = repo {
+                    cmd.args(["--repo", r]);
+                }
+            }
+            "view_file" => {
+                let r = repo.ok_or_else(|| anyhow!("view_file requires repo (owner/name)"))?;
+                let file_path = args["file_path"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("view_file requires file_path"))?;
+                cmd.args([
+                    "api",
+                    &format!("repos/{}/contents/{}", r, file_path.trim_start_matches('/')),
+                    "-H",
+                    "Accept: application/vnd.github.raw+json",
+                ]);
+            }
+            _ => return Err(anyhow!("unsupported github_tool action: {}", action)),
+        }
+
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(25),
+            cmd.current_dir(&self.workspace_root).output(),
+        )
+        .await
+        .map_err(|_| anyhow!("gh command timed out"))??;
+
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if out.status.success() {
+            Ok(if stdout.is_empty() {
+                "gh command succeeded (no output).".to_string()
+            } else {
+                stdout.chars().take(5500).collect()
+            })
+        } else {
+            Err(anyhow!("gh error: {}", stderr))
+        }
+    }
+
+    async fn run_list_agy_skills(&self, args: &Value) -> Result<String> {
+        let home = env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        let roots = [
+            PathBuf::from(format!("{}/.agents/skills", home)),
+            PathBuf::from(format!("{}/.gemini/config/skills", home)),
+        ];
+
+        if let Some(read_name) = args["read_skill"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            for root in &roots {
+                let skill_md = root.join(read_name).join("SKILL.md");
+                if skill_md.exists() {
+                    let content = tokio::fs::read_to_string(&skill_md).await?;
+                    return Ok(content.chars().take(5500).collect());
+                }
+            }
+            return Err(anyhow!("skill '{}' not found", read_name));
+        }
+
+        let query = args["query"].as_str().unwrap_or("").trim().to_lowercase();
+        let mut skills = Vec::new();
+        for root in &roots {
+            if let Ok(entries) = std::fs::read_dir(root) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if entry.path().join("SKILL.md").exists() {
+                        if query.is_empty() || name.to_lowercase().contains(&query) {
+                            skills.push(name);
+                        }
+                    }
+                }
+            }
+        }
+        skills.sort();
+        skills.dedup();
+        if skills.is_empty() {
+            Ok("No matching AGY skills found.".to_string())
+        } else {
+            Ok(format!("{} skills:\n{}", skills.len(), skills.join(", ")))
+        }
+    }
+
+    async fn run_list_mcp_servers(&self, args: &Value) -> Result<String> {
+        let home = env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        let mcp_root = PathBuf::from(format!("{}/.gemini/antigravity-cli/mcp", home));
+        if !mcp_root.exists() {
+            return Ok("No MCP server directory found.".to_string());
+        }
+
+        if let Some(srv) = args["server"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            let srv_dir = mcp_root.join(srv);
+            if !srv_dir.exists() {
+                return Err(anyhow!("MCP server '{}' not found", srv));
+            }
+            let mut tools = Vec::new();
+            for entry in std::fs::read_dir(&srv_dir)?.flatten() {
+                let fname = entry.file_name().to_string_lossy().to_string();
+                if let Some(stem) = fname.strip_suffix(".json") {
+                    tools.push(stem.to_string());
+                }
+            }
+            tools.sort();
+            return Ok(format!(
+                "MCP server '{}' ({} tools): {}",
+                srv,
+                tools.len(),
+                tools.join(", ")
+            ));
+        }
+
+        let mut servers = Vec::new();
+        for entry in std::fs::read_dir(&mcp_root)?.flatten() {
+            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                let name = entry.file_name().to_string_lossy().to_string();
+                let count = std::fs::read_dir(entry.path())
+                    .map(|rd| {
+                        rd.flatten()
+                            .filter(|e| e.file_name().to_string_lossy().ends_with(".json"))
+                            .count()
+                    })
+                    .unwrap_or(0);
+                servers.push(format!("{} ({} tools)", name, count));
+            }
+        }
+        servers.sort();
+        Ok(servers.join("\n"))
+    }
+
+    async fn run_background_task(&self, args: &Value) -> Result<String> {
+        let action = args["action"]
+            .as_str()
+            .ok_or_else(|| anyhow!("missing background_task action"))?;
+
+        match action {
+            "start" => {
+                let cmd_str = args["command"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("start requires command"))?;
+                let lower = cmd_str.to_lowercase();
+                let blocked = [
+                    "rm -rf /",
+                    "rm -rf ~",
+                    "sudo ",
+                    "mkfs",
+                    "dd if=",
+                    ".env",
+                    "identity.key",
+                    "printenv",
+                    "env ",
+                ];
+                if blocked.iter().any(|b| lower.contains(b)) {
+                    return Err(anyhow!("command blocked by safety guardrails"));
+                }
+                let cwd = self.resolve_safe_path(args["cwd"].as_str().unwrap_or("."))?;
+                let task_id = format!("bg_{}", &Uuid::new_v4().simple().to_string()[..8]);
+                let log_path = env::temp_dir().join(format!("fieldlog_{}.log", task_id));
+                let log_file = std::fs::File::create(&log_path)?;
+                let log_err = log_file.try_clone()?;
+
+                let child = Command::new("/bin/zsh")
+                    .args(["-c", cmd_str])
+                    .current_dir(&cwd)
+                    .env_remove("OPENAI_API_KEY")
+                    .env_remove("OPENROUTER_API_KEY")
+                    .env_remove("DEEPSEEK_API_KEY")
+                    .stdout(Stdio::from(log_file))
+                    .stderr(Stdio::from(log_err))
+                    .spawn()
+                    .context("failed spawning background task")?;
+                let pid = child.id().unwrap_or(0);
+                let entry = BgTaskEntry {
+                    task_id: task_id.clone(),
+                    command: cmd_str.to_string(),
+                    cwd: cwd.display().to_string(),
+                    pid,
+                    log_path: log_path.clone(),
+                    started_at: Utc::now().to_rfc3339(),
+                    child,
+                };
+                self.bg_tasks.lock().await.insert(task_id.clone(), entry);
+                Ok(json!({
+                    "task_id": task_id,
+                    "pid": pid,
+                    "log_path": log_path.display().to_string(),
+                    "status": "running"
+                })
+                .to_string())
+            }
+            "list" => {
+                let mut map = self.bg_tasks.lock().await;
+                let mut rows = Vec::new();
+                for entry in map.values_mut() {
+                    let state = match entry.child.try_wait() {
+                        Ok(Some(st)) => format!("exited({})", st.code().unwrap_or(-1)),
+                        Ok(None) => "running".to_string(),
+                        Err(_) => "unknown".to_string(),
+                    };
+                    rows.push(json!({
+                        "task_id": entry.task_id,
+                        "pid": entry.pid,
+                        "status": state,
+                        "command": entry.command,
+                        "cwd": entry.cwd,
+                        "started_at": entry.started_at
+                    }));
+                }
+                Ok(serde_json::to_string_pretty(&rows)?)
+            }
+            "status" => {
+                let id = args["task_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("status requires task_id"))?;
+                let mut map = self.bg_tasks.lock().await;
+                let entry = map
+                    .get_mut(id)
+                    .ok_or_else(|| anyhow!("background task '{}' not found", id))?;
+                let state = match entry.child.try_wait() {
+                    Ok(Some(st)) => format!("exited({})", st.code().unwrap_or(-1)),
+                    Ok(None) => "running".to_string(),
+                    Err(_) => "unknown".to_string(),
+                };
+                let log = tokio::fs::read_to_string(&entry.log_path)
+                    .await
+                    .unwrap_or_default();
+                let tail: Vec<&str> = log.lines().rev().take(50).collect::<Vec<_>>().into_iter().rev().collect();
+                Ok(format!(
+                    "task_id={} pid={} status={}\n--- log tail ---\n{}",
+                    entry.task_id,
+                    entry.pid,
+                    state,
+                    tail.join("\n")
+                ))
+            }
+            "kill" => {
+                let id = args["task_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("kill requires task_id"))?;
+                let mut map = self.bg_tasks.lock().await;
+                let mut entry = map
+                    .remove(id)
+                    .ok_or_else(|| anyhow!("background task '{}' not found", id))?;
+                let _ = entry.child.kill().await;
+                Ok(format!("Killed background task '{}' (pid {}).", id, entry.pid))
+            }
+            _ => Err(anyhow!("unsupported background_task action: {}", action)),
+        }
     }
 
     fn url_encode(s: &str) -> String {
@@ -618,137 +2180,523 @@ impl AgentHarness {
             .join(" ")
     }
 
-    fn tool_definitions() -> Value {
-        json!([
-            {
-                "type": "function",
-                "function": {
-                    "name": "list_dir",
-                    "description": "List files and folders inside the user's ~/dev workspace.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "path": { "type": "string", "description": "Relative path under ~/dev (e.g. '.' or 'fieldlog-node')" }
+    /// Flat function specs shared between Chat Completions and OpenAI Realtime GA WebRTC.
+    fn raw_tool_specs(include_delegate: bool, include_ui_control: bool) -> Vec<Value> {
+        let mut specs = vec![
+            json!({
+                "name": "list_dir",
+                "description": "List files and folders inside the user's ~/dev workspace.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Relative path under ~/dev (e.g. '.' or 'fieldlog-node')" }
+                    }
+                }
+            }),
+            json!({
+                "name": "read_file",
+                "description": "Read a file inside ~/dev (code, docs, or Obsidian vault notes).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string" },
+                        "start_line": { "type": "integer" },
+                        "end_line": { "type": "integer" }
+                    },
+                    "required": ["path"]
+                }
+            }),
+            json!({
+                "name": "write_file",
+                "description": "Create or overwrite a file inside ~/dev (e.g., code or an Obsidian note).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string" },
+                        "content": { "type": "string" }
+                    },
+                    "required": ["path", "content"]
+                }
+            }),
+            json!({
+                "name": "edit_file",
+                "description": "Replace an exact target snippet in a file inside ~/dev.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string" },
+                        "target": { "type": "string" },
+                        "replacement": { "type": "string" }
+                    },
+                    "required": ["path", "target", "replacement"]
+                }
+            }),
+            json!({
+                "name": "multi_edit_file",
+                "description": "Atomically apply multiple exact target->replacement edits to a single file inside ~/dev (validates all targets before writing).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string" },
+                        "edits": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "target": { "type": "string" },
+                                    "replacement": { "type": "string" }
+                                },
+                                "required": ["target", "replacement"]
+                            }
                         }
+                    },
+                    "required": ["path", "edits"]
+                }
+            }),
+            json!({
+                "name": "find_files",
+                "description": "Recursively find files by name/path substring under a ~/dev directory (skips .git, node_modules, target).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "pattern": { "type": "string", "description": "Optional case-insensitive substring to match in relative path" },
+                        "path": { "type": "string", "description": "Relative directory under ~/dev (default '.')" },
+                        "max_results": { "type": "integer", "description": "Max files to return (default 60)" }
                     }
                 }
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "read_file",
-                    "description": "Read a file inside ~/dev (code, docs, or Obsidian vault notes).",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "path": { "type": "string" },
-                            "start_line": { "type": "integer" },
-                            "end_line": { "type": "integer" }
+            }),
+            json!({
+                "name": "search_code",
+                "description": "Fast ripgrep/grep search for a text pattern across code or notes inside ~/dev.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string" },
+                        "path": { "type": "string" },
+                        "glob": { "type": "string", "description": "Optional filename glob filter (e.g. '*.rs', '*.ts')" },
+                        "case_insensitive": { "type": "boolean" }
+                    },
+                    "required": ["query"]
+                }
+            }),
+            json!({
+                "name": "git_status_diff",
+                "description": "Inspect git branch, modified files, recent commits, and optional diff stat for a repo in ~/dev.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Relative repo path under ~/dev (e.g. 'fieldlog-node')" },
+                        "include_diff": { "type": "boolean" }
+                    }
+                }
+            }),
+            json!({
+                "name": "run_command",
+                "description": "Run a shell command (git, cargo, npm, pytest, etc.) inside a ~/dev project directory.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string" },
+                        "cwd": { "type": "string", "description": "Relative directory under ~/dev" }
+                    },
+                    "required": ["command"]
+                }
+            }),
+            json!({
+                "name": "list_field_logs",
+                "description": "List recent recorded video field logs and their transcript previews.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "limit": { "type": "integer", "description": "Max entries to return (default 15)" }
+                    }
+                }
+            }),
+            json!({
+                "name": "search_field_logs",
+                "description": "Search across all recorded video field log transcripts and past voice conversations.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Keyword or phrase to search for" }
+                    },
+                    "required": ["query"]
+                }
+            }),
+            json!({
+                "name": "get_field_log",
+                "description": "Get the full transcript and metadata of a specific video field log by entry_id.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "entry_id": { "type": "string" }
+                    },
+                    "required": ["entry_id"]
+                }
+            }),
+            json!({
+                "name": "save_note",
+                "description": "Save a structured markdown field note with title, tags, and content.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "title": { "type": "string" },
+                        "content": { "type": "string" },
+                        "tags": { "type": "array", "items": { "type": "string" } },
+                        "vault": { "type": "boolean", "description": "Set true to save into ai-obsidian-vault/my notes when available" }
+                    },
+                    "required": ["title", "content"]
+                }
+            }),
+            json!({
+                "name": "memory_remember",
+                "description": "Save or update a persistent fact, preference, project detail, or reminder across sessions.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "key": { "type": "string", "description": "Short snake_case key (e.g. 'preferred_voice', 'current_project')" },
+                        "value": { "type": "string", "description": "The fact to remember" },
+                        "tags": { "type": "array", "items": { "type": "string" } }
+                    },
+                    "required": ["key", "value"]
+                }
+            }),
+            json!({
+                "name": "memory_recall",
+                "description": "Search or list persistent facts remembered across sessions.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Optional search filter (leave empty to list all)" }
+                    }
+                }
+            }),
+            json!({
+                "name": "web_search",
+                "description": "Search the live web using DeepSeek native web search, OpenAI web_search_preview, DuckDuckGo, and Wikipedia.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Search query" },
+                        "domain": { "type": "string", "description": "Optional domain to prioritize/filter (e.g. 'github.com', 'docs.rs')" },
+                        "provider": { "type": "string", "enum": ["auto", "deepseek", "openai"], "description": "Optional search backend override" }
+                    },
+                    "required": ["query"]
+                }
+            }),
+            json!({
+                "name": "deep_web_research",
+                "description": "Run DeepSeek Deep Thinking Search / multi-angle web research with source cross-verification and citations.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "topic": { "type": "string", "description": "Research question or topic" },
+                        "focus_domains": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Optional list of preferred domains"
+                        }
+                    },
+                    "required": ["topic"]
+                }
+            }),
+            json!({
+                "name": "deepseek_reason",
+                "description": "Use DeepSeek Reasoner (deepseek-reasoner / R1) for deep step-by-step math, architecture, debugging, or complex reasoning (falls back to OpenAI deep model if DEEPSEEK_API_KEY is unset).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "prompt": { "type": "string", "description": "The complex reasoning or coding problem to solve" },
+                        "model": { "type": "string", "description": "Optional DeepSeek model override (e.g. 'deepseek-reasoner', 'deepseek-chat')" }
+                    },
+                    "required": ["prompt"]
+                }
+            }),
+            json!({
+                "name": "delegate_to_agy",
+                "description": "Delegate a task directly to the local Antigravity (agy) CLI agent, unlocking Gemini 4 Neon, all 18 MCP servers (Linear, LinkedIn, ArtCraft/DeckCraft/PDFCraft/SoundCraft/FigCraft, Chrome DevTools), and installed AGY skills.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "prompt": { "type": "string", "description": "Clear instruction for AGY to execute" },
+                        "cwd": { "type": "string", "description": "Optional relative directory under ~/dev" },
+                        "mode": { "type": "string", "enum": ["plan", "accept-edits", "auto"], "description": "Execution mode (default 'plan')" }
+                    },
+                    "required": ["prompt"]
+                }
+            }),
+            json!({
+                "name": "github_tool",
+                "description": "Interact with GitHub via gh CLI: view/list/search repos, list/create issues, list/view PRs, or read remote repo files.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": ["repo_view", "list_repos", "search_repos", "list_issues", "create_issue", "list_prs", "view_pr", "view_file"]
                         },
-                        "required": ["path"]
+                        "repo": { "type": "string", "description": "Repository in 'owner/name' format (or owner for list_repos)" },
+                        "query": { "type": "string", "description": "Search query for search_repos" },
+                        "title": { "type": "string", "description": "Issue title for create_issue" },
+                        "body": { "type": "string", "description": "Issue body for create_issue" },
+                        "number": { "type": "integer", "description": "PR number for view_pr" },
+                        "file_path": { "type": "string", "description": "Path inside repo for view_file" }
+                    },
+                    "required": ["action"]
+                }
+            }),
+            json!({
+                "name": "context_palace_query",
+                "description": "Query the shared Context Palace Federated Memory Lake (~/.context_palace/context_lake.db) shared across AGY, Claude Code, Codex, and FieldLog.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Search query or concept keywords" },
+                        "mode": { "type": "string", "enum": ["hybrid", "bm25", "graphrag", "fts5", "cosine"], "description": "Retrieval mode (default 'hybrid')" },
+                        "top_k": { "type": "integer", "description": "Max results (default 6)" }
+                    },
+                    "required": ["query"]
+                }
+            }),
+            json!({
+                "name": "context_palace_upsert",
+                "description": "Create or update a shared concept/belief in the Context Palace Federated Memory Lake so AGY and other agents see it.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "Canonical snake_case concept name" },
+                        "value": { "type": "string", "description": "Fact, decision, or state to store" },
+                        "category": { "type": "string", "description": "Category (e.g. 'fact', 'task', 'architecture', 'decision', 'config')" },
+                        "pinned": { "type": "boolean", "description": "Pin for proactive injection across agents" }
+                    },
+                    "required": ["name", "value"]
+                }
+            }),
+            json!({
+                "name": "list_agy_skills",
+                "description": "List installed AGY skills or read a specific skill's SKILL.md playbook.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Optional substring filter for skill names" },
+                        "read_skill": { "type": "string", "description": "Exact skill name to read its SKILL.md instructions" }
                     }
                 }
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "write_file",
-                    "description": "Create or overwrite a file inside ~/dev (e.g., code or an Obsidian note in ai-obsidian-vault/my notes/).",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "path": { "type": "string" },
-                            "content": { "type": "string" }
+            }),
+            json!({
+                "name": "list_mcp_servers",
+                "description": "List configured AGY MCP servers (Linear, LinkedIn, ArtCraft suite, Chrome DevTools, etc.) or inspect tools on a specific server.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "server": { "type": "string", "description": "Optional MCP server name to list its tools" }
+                    }
+                }
+            }),
+            json!({
+                "name": "background_task",
+                "description": "Manage long-running background shell tasks (dev servers, builds, watchers): start, list, status (with log tail), or kill.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": { "type": "string", "enum": ["start", "list", "status", "kill"] },
+                        "command": { "type": "string", "description": "Shell command for action='start'" },
+                        "cwd": { "type": "string", "description": "Relative directory under ~/dev for action='start'" },
+                        "task_id": { "type": "string", "description": "Task ID for action='status' or 'kill'" }
+                    },
+                    "required": ["action"]
+                }
+            }),
+            json!({
+                "name": "fetch_url",
+                "description": "Fetch and read the text content of a specific web page URL.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": { "type": "string", "description": "Full https:// URL to fetch" }
+                    },
+                    "required": ["url"]
+                }
+            }),
+        ];
+
+        if include_delegate {
+            specs.push(json!({
+                "name": "delegate_coding_task",
+                "description": "Delegate a complex multi-step coding, debugging, refactoring, or research task to the deeper autonomous sub-agent (up to 12 tool steps) and get back a concise summary.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "task": { "type": "string", "description": "Clear description of the coding or research task to execute" }
+                    },
+                    "required": ["task"]
+                }
+            }));
+        }
+
+        if include_ui_control {
+            specs.push(json!({
+                "name": "control_fieldlog",
+                "description": "Control the live FieldLog app UI directly by voice: start/stop video recording, toggle screenshare, toggle split sidekick, switch voice, or open dashboard/transcriptions.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": [
+                                "start_recording",
+                                "stop_recording",
+                                "toggle_screenshare",
+                                "toggle_captions",
+                                "toggle_split_sidekick",
+                                "switch_voice",
+                                "open_dashboard",
+                                "open_transcriptions",
+                                "stop_voice"
+                            ]
                         },
-                        "required": ["path", "content"]
+                        "voice": {
+                            "type": "string",
+                            "description": "Voice ID when action is switch_voice (e.g. 'sage', 'ash', 'coral', 'shimmer', 'verse', 'marin', 'cedar', 'alloy', 'ballad', 'echo', 'nova')"
+                        }
+                    },
+                    "required": ["action"]
+                }
+            }));
+            specs.push(json!({
+                "name": "save_checkpoint",
+                "description": "Save a named Interruption Checkpoint of the current thread/task so the user can chase a tangent and resume cleanly later.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "title": { "type": "string", "description": "Short checkpoint title (e.g. 'Fixing WebRTC barge-in')" },
+                        "summary": { "type": "string", "description": "Where things stand and the next step when resuming" },
+                        "cwd": { "type": "string", "description": "Optional working directory" },
+                        "tags": { "type": "array", "items": { "type": "string" } }
                     }
                 }
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "edit_file",
-                    "description": "Replace an exact target snippet in a file inside ~/dev.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "path": { "type": "string" },
-                            "target": { "type": "string" },
-                            "replacement": { "type": "string" }
-                        },
-                        "required": ["path", "target", "replacement"]
-                    }
+            }));
+            specs.push(json!({
+                "name": "get_return_brief",
+                "description": "Fetch the deterministic zero-LLM Return Visit brief: where the user left off, paused checkpoints, and what changed since last review.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {}
                 }
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "search_code",
-                    "description": "Search for a text pattern across code or notes inside ~/dev.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "query": { "type": "string" },
-                            "path": { "type": "string" }
-                        },
-                        "required": ["query"]
-                    }
+            }));
+            specs.push(json!({
+                "name": "harness_think",
+                "description": "Stream an explicit Chain-of-Thought reasoning step and plan live to the user's Harness tab so they can see how you are thinking and what you are about to do.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "step": { "type": "string", "description": "Short step heading (e.g. 'Inspecting Auth Flow', 'Planning Fix')" },
+                        "thought": { "type": "string", "description": "Your clear chain-of-thought reasoning explaining why you are taking the next action" },
+                        "plan": { "type": "string", "description": "Optional concise next steps" }
+                    },
+                    "required": ["thought"]
                 }
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "run_command",
-                    "description": "Run a shell command (git, cargo, npm, pytest, etc.) inside a ~/dev project directory.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "command": { "type": "string" },
-                            "cwd": { "type": "string", "description": "Relative directory under ~/dev" }
-                        },
-                        "required": ["command"]
-                    }
+            }));
+            specs.push(json!({
+                "name": "harness_shell_run",
+                "description": "Execute a shell command live inside the visible Harness PTY terminal tab so the user watches the command run in real time, and return its output.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "description": "Shell command to run in the visible Harness terminal" },
+                        "cwd": { "type": "string", "description": "Optional relative directory under ~/dev" }
+                    },
+                    "required": ["command"]
                 }
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "list_field_logs",
-                    "description": "List recent recorded video field logs and their transcripts.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {}
+            }));
+        }
+
+        specs
+    }
+
+    /// Chat Completions tool schema (`{ type: "function", function: { ... } }`).
+    fn tool_definitions() -> Value {
+        Value::Array(
+            Self::raw_tool_specs(true, false)
+                .into_iter()
+                .map(|spec| json!({ "type": "function", "function": spec }))
+                .collect(),
+        )
+    }
+
+    fn deep_tool_definitions() -> Value {
+        Value::Array(
+            Self::raw_tool_specs(false, false)
+                .into_iter()
+                .map(|spec| json!({ "type": "function", "function": spec }))
+                .collect(),
+        )
+    }
+
+    /// OpenAI Realtime GA WebRTC flat tool schema (`{ type: "function", name, description, parameters }`).
+    pub fn realtime_tool_definitions() -> Value {
+        Value::Array(
+            Self::raw_tool_specs(true, true)
+                .into_iter()
+                .map(|mut spec| {
+                    if let Some(obj) = spec.as_object_mut() {
+                        obj.insert("type".to_string(), json!("function"));
                     }
-                }
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "web_search",
-                    "description": "Search the live web for current information, documentation, news, or answers.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "query": { "type": "string", "description": "Search query" }
-                        },
-                        "required": ["query"]
-                    }
-                }
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "fetch_url",
-                    "description": "Fetch and read the text content of a specific web page URL.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "url": { "type": "string", "description": "Full https:// URL to fetch" }
-                        },
-                        "required": ["url"]
-                    }
-                }
-            }
-        ])
+                    spec
+                })
+                .collect(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn realtime_tool_schema_is_flat_and_complete() {
+        let tools = AgentHarness::realtime_tool_definitions();
+        let arr = tools.as_array().expect("tools array");
+        assert!(arr.len() >= 27, "expected full AGY+DeepSeek agentic toolset, got {}", arr.len());
+        for t in arr {
+            assert_eq!(t["type"], "function");
+            assert!(t["name"].as_str().is_some());
+            assert!(t["parameters"].is_object());
+        }
+        assert!(arr.iter().any(|t| t["name"] == "control_fieldlog"));
+        assert!(arr.iter().any(|t| t["name"] == "memory_remember"));
+        assert!(arr.iter().any(|t| t["name"] == "delegate_coding_task"));
+        assert!(arr.iter().any(|t| t["name"] == "web_search"));
+        assert!(arr.iter().any(|t| t["name"] == "deep_web_research"));
+        assert!(arr.iter().any(|t| t["name"] == "deepseek_reason"));
+        assert!(arr.iter().any(|t| t["name"] == "delegate_to_agy"));
+        assert!(arr.iter().any(|t| t["name"] == "github_tool"));
+        assert!(arr.iter().any(|t| t["name"] == "context_palace_query"));
+        assert!(arr.iter().any(|t| t["name"] == "background_task"));
+    }
+
+    #[tokio::test]
+    async fn memory_upsert_list_and_delete_roundtrip() {
+        let tmp = env::temp_dir().join(format!("fieldlog_agent_test_{}", Uuid::new_v4()));
+        tokio::fs::create_dir_all(&tmp).await.unwrap();
+        let id = crate::identity::NodeIdentity::load_or_create(&tmp.join("identity.key")).unwrap();
+        let store = Arc::new(CasStore::open(&tmp, id).unwrap());
+        let harness = AgentHarness::from_env(&tmp, store);
+
+        let fact = harness
+            .upsert_memory("fav_stack", "Rust + Axum + WebRTC", vec!["dev".into()])
+            .await
+            .unwrap();
+        assert_eq!(fact.key, "fav_stack");
+
+        let all = harness.list_memories().await;
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].value, "Rust + Axum + WebRTC");
+
+        let removed = harness.delete_memory("fav_stack").await.unwrap();
+        assert!(removed);
+        assert!(harness.list_memories().await.is_empty());
+
+        let _ = tokio::fs::remove_dir_all(&tmp).await;
     }
 }

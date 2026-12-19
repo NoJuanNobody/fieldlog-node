@@ -663,10 +663,12 @@
       transform: translateY(0);
     }
   </style>
+<link rel="icon" type="image/png" href="/signal-bloom.png">
+<style>:root{--bloom:linear-gradient(115deg,#ffef24 4%,#ff721e 28%,#ff1555 56%,#ff159e 71%,#424aff 97%)} .topbar,.header{border-image:var(--bloom) 1;border-bottom-width:2px;border-bottom-style:solid} .brand,.logo{color:#fff1d6}.brand{gap:7px}.brand img{width:25px;height:25px}body{background-color:#07060d}@media(max-width:460px){.brand img{width:20px;height:20px}.brand{gap:4px}}</style>
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">
+    <div class="brand"><img src="/signal-bloom.png" width="30" height="30" alt="" style="flex:none;object-fit:contain">
       <span id="status-dot" class="pulse-dot"></span>
       <span>FieldLog</span>
       <span class="brand-tag">Transcriptions</span>
@@ -767,6 +769,29 @@
     </div>
   </div>
 
+  <div id="social-modal" style="position:fixed;inset:0;background:rgba(4,6,5,0.88);backdrop-filter:blur(16px);display:none;align-items:center;justify-content:center;z-index:70;padding:18px;">
+    <div style="width:100%;max-width:560px;background:var(--surface);border:1px solid var(--border-strong);border-radius:16px;overflow:hidden;display:flex;flex-direction:column;">
+      <div class="modal-bar">
+        <span id="social-modal-title" class="modal-title">Share to TikTok &amp; Instagram</span>
+        <button id="social-modal-close" class="btn sm">Close</button>
+      </div>
+      <div style="padding:16px;display:flex;flex-direction:column;gap:12px;">
+        <div id="social-status-pills" style="display:flex;gap:8px;flex-wrap:wrap;font-size:11px;font-family:var(--mono);"></div>
+        <label style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--muted);">
+          <span>Caption &amp; Hashtags</span>
+          <textarea id="social-caption" rows="4" style="width:100%;background:var(--surface-2);color:var(--text);border:1px solid var(--border-strong);border-radius:10px;padding:10px;font-family:inherit;font-size:13px;resize:vertical;"></textarea>
+        </label>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <button id="btn-social-download" class="btn">Download 9:16 MP4</button>
+          <button id="btn-social-airdrop" class="btn primary">Finder / AirDrop 9:16</button>
+          <button id="btn-social-tiktok" class="btn amber">Post to TikTok Drafts</button>
+          <button id="btn-social-instagram" class="btn amber">Publish Instagram Reel</button>
+        </div>
+        <div id="social-result" style="font-size:12px;font-family:var(--mono);color:var(--muted);white-space:pre-wrap;word-break:break-word;"></div>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast"></div>
 
   <script>
@@ -858,11 +883,30 @@
       return currentSort === 'oldest' ? sessions : sessions.reverse();
     }
 
+    function renderTurns(container, text, query) {
+      container.replaceChildren();
+      const blocks = text.split(/\n\n/);
+      for (const block of blocks) {
+        const match = block.match(/^\[(\d+:\d{2}:\d{2})\] (.{0,50}Speaker (\d+)): (.*)$/s);
+        if (!match) { container.innerHTML = highlight(text, query); return; }
+        const row = document.createElement('div');
+        row.style.cssText = 'padding:8px 0 10px;line-height:1.55';
+        const label = document.createElement('strong');
+        label.style.cssText = 'display:block;font:600 12px ui-monospace,monospace;margin-bottom:4px';
+        label.style.color = ['#ffca65','#87cfff','#ff92c1','#adf59c'][(Number(match[3])-1+(match[2].includes('System')?1:0))%4];
+        label.textContent = match[1]+'  '+match[2];
+        const line = document.createElement('div');
+        line.innerHTML = highlight(match[4],query);
+        row.append(label,line);
+        container.appendChild(row);
+      }
+    }
+
     function openVideoModal(entry) {
       document.getElementById('modal-title').textContent = `${entry.entry_id} · ${fmtDur(entry.total_duration_ms)}`;
       const tx = (entry.transcript || '').trim();
       const modalTx = document.getElementById('modal-tx');
-      modalTx.textContent = tx || 'No transcript yet for this recording.';
+      renderTurns(modalTx, tx || 'No transcript yet for this recording.', '');
       document.getElementById('modal-copy').onclick = () => copyText(tx, 'Transcript copied');
       const v = document.getElementById('modal-video');
       v.src = `/api/entries/${entry.entry_id}/stream?t=${Date.now()}`;
@@ -1037,6 +1081,30 @@
             actions.appendChild(dlBtn);
           }
 
+          if (e.finalized && st !== 'pending' && (e.chunks || []).length) {
+            const speakerBtn = document.createElement('button');
+            speakerBtn.className = 'btn sm';
+            speakerBtn.textContent = 'Speakers';
+            speakerBtn.title = 'Re-transcribe on this device with timestamps and speaker labels';
+            const count = document.createElement('select');
+            count.className = 'btn sm';
+            count.setAttribute('aria-label','Number of speakers');
+            count.add(new Option('Auto',''));
+            if(e.audio_mode !== 'mic+headphones') {
+              for(let n=2;n<=8;n++) count.add(new Option(n+' voices','-'+n));
+              actions.appendChild(count);
+            }
+            speakerBtn.onclick = async () => {
+              speakerBtn.disabled = true;
+              try {
+                const res = await fetch(`/api/entries/${e.entry_id}/transcribe?model=speakers${count.value}`, {method:'POST'});
+                if (!res.ok) throw Error(await res.text());
+                showToast('Detecting speakers locally…');
+                loadAll();
+              } catch (err) { showToast(err.message); speakerBtn.disabled = false; }
+            };
+            actions.appendChild(speakerBtn);
+          }
           if (st !== 'pending' && (e.chunks || []).length > 0) {
             const txBtn = document.createElement('button');
             txBtn.className = 'btn sm' + (st === 'ready' ? '' : ' amber');
@@ -1051,6 +1119,14 @@
             actions.appendChild(txBtn);
           }
 
+          if ((e.chunks || []).length > 0) {
+            const socialBtn = document.createElement('button');
+            socialBtn.className = 'btn sm';
+            socialBtn.textContent = 'TikTok / IG';
+            socialBtn.addEventListener('click', () => openSocialModal(e));
+            actions.appendChild(socialBtn);
+          }
+
           head.appendChild(img);
           head.appendChild(meta);
           head.appendChild(actions);
@@ -1059,9 +1135,9 @@
           const body = document.createElement('div');
           body.className = tx ? 'tx-body' : 'tx-body placeholder';
           if (tx) {
-            body.innerHTML = highlight(tx, searchQuery.trim());
+            renderTurns(body, tx, searchQuery.trim());
           } else if (st === 'pending') {
-            body.textContent = 'Whisper transcription in progress…';
+            body.textContent = 'Transcribing audio…';
           } else if (st === 'failed') {
             body.textContent = 'Transcription failed — click Transcribe to retry.';
           } else {
@@ -1218,6 +1294,102 @@
         window.webkit.messageHandlers.windowDrag.postMessage({});
       });
     }
+
+    // TikTok & Instagram Reels Share / Publish Modal
+    let activeSocialEntry = null;
+    const socialModal = document.getElementById('social-modal');
+    const socialTitle = document.getElementById('social-modal-title');
+    const socialPills = document.getElementById('social-status-pills');
+    const socialCaption = document.getElementById('social-caption');
+    const socialResult = document.getElementById('social-result');
+
+    function closeSocialModal() {
+      socialModal.style.display = 'none';
+      activeSocialEntry = null;
+    }
+    document.getElementById('social-modal-close').addEventListener('click', closeSocialModal);
+    socialModal.addEventListener('click', (e) => {
+      if (e.target === socialModal) closeSocialModal();
+    });
+
+    async function openSocialModal(entry) {
+      activeSocialEntry = entry;
+      socialTitle.textContent = `Share ${entry.entry_id} → TikTok & Instagram`;
+      const tx = (entry.transcript || '').trim();
+      const hook = tx ? tx.split(/[.!?\n]/).map((s) => s.trim()).find((s) => s.length >= 12) || tx.slice(0, 160) : 'Field note captured live on FieldLog.';
+      socialCaption.value = `${hook.slice(0, 180)}\n\n#fieldlog #buildinpublic #reels #tiktok #ai`;
+      socialResult.textContent = '';
+      socialPills.innerHTML = '<span style="color:var(--muted);">Checking TikTok & Instagram API status…</span>';
+      socialModal.style.display = 'flex';
+
+      try {
+        const res = await fetch('/api/social/status');
+        const st = await res.json();
+        const pill = (name, ok) =>
+          `<span style="padding:4px 9px;border-radius:999px;border:1px solid ${ok ? 'rgba(16,185,129,0.5)' : 'rgba(245,158,11,0.45)'};color:${ok ? '#10b981' : '#f59e0b'};">${name}: ${ok ? 'Connected' : 'Add token in ~/.config/fieldlog/env'}</span>`;
+        socialPills.innerHTML = pill('TikTok API', st.tiktok_configured) + pill('Instagram API', st.instagram_configured);
+      } catch (_) {
+        socialPills.innerHTML = '<span style="color:#f59e0b;">Local 9:16 export & AirDrop ready</span>';
+      }
+    }
+
+    document.getElementById('btn-social-download').addEventListener('click', () => {
+      if (!activeSocialEntry) return;
+      socialResult.textContent = 'Rendering 1080x1920 9:16 MP4 (H.264/AAC + loudness normalization)…';
+      window.location.href = `/api/entries/${activeSocialEntry.entry_id}/export-vertical.mp4`;
+    });
+
+    document.getElementById('btn-social-airdrop').addEventListener('click', async () => {
+      if (!activeSocialEntry) return;
+      socialResult.textContent = 'Rendering 9:16 MP4 to ~/Downloads/FieldLog-Social/ and opening Finder for AirDrop…';
+      try {
+        const res = await fetch(`/api/entries/${activeSocialEntry.entry_id}/reveal-vertical`, { method: 'POST' });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.error || JSON.stringify(d));
+        socialResult.textContent = `Ready in Finder (${(d.bytes / 1048576).toFixed(1)} MB):\n${d.path}\nRight-click -> Share -> AirDrop to your iPhone!`;
+        showToast('9:16 MP4 revealed in Finder');
+      } catch (err) {
+        socialResult.textContent = `Export failed: ${err.message}`;
+      }
+    });
+
+    document.getElementById('btn-social-tiktok').addEventListener('click', async () => {
+      if (!activeSocialEntry) return;
+      socialResult.textContent = 'Transcoding 9:16 MP4 and uploading to TikTok Drafts Inbox…';
+      try {
+        const res = await fetch('/api/social/tiktok/publish', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ entry_id: activeSocialEntry.entry_id, caption: socialCaption.value }),
+        });
+        const text = await res.text();
+        if (!res.ok) throw new Error(text);
+        const d = JSON.parse(text);
+        socialResult.textContent = `Uploaded to TikTok Drafts! publish_id=${d.publish_id}\n${d.next_step}`;
+        showToast('Sent to TikTok Drafts!');
+      } catch (err) {
+        socialResult.textContent = `TikTok publish error: ${err.message}`;
+      }
+    });
+
+    document.getElementById('btn-social-instagram').addEventListener('click', async () => {
+      if (!activeSocialEntry) return;
+      socialResult.textContent = 'Publishing 9:16 Reel via Instagram Graph API…';
+      try {
+        const res = await fetch('/api/social/instagram/publish', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ entry_id: activeSocialEntry.entry_id, caption: socialCaption.value }),
+        });
+        const text = await res.text();
+        if (!res.ok) throw new Error(text);
+        const d = JSON.parse(text);
+        socialResult.textContent = `Published Instagram Reel! media_id=${d.media_id}`;
+        showToast('Published to Instagram Reels!');
+      } catch (err) {
+        socialResult.textContent = `Instagram publish error: ${err.message}`;
+      }
+    });
 
     loadAll();
   </script>

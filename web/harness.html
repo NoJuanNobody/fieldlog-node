@@ -1,0 +1,848 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FieldLog · Agentic Coding Harness Shell</title>
+  <link rel="icon" type="image/png" href="/favicon.ico" />
+  <link rel="stylesheet" href="/vendor/xterm.min.css" />
+  <style>
+    :root {
+      --bg: #070a09;
+      --surface: #0d1311;
+      --surface-2: #121b18;
+      --surface-3: #17231f;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(16, 185, 129, 0.35);
+      --text: #e6f2ec;
+      --muted: #8aa396;
+      --emerald: #10b981;
+      --emerald-bright: #34d399;
+      --red: #ef4444;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      overflow: hidden;
+    }
+    .app {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 14px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 650;
+      font-size: 13px;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--emerald);
+      box-shadow: 0 0 8px var(--emerald);
+    }
+    .nav-links { display: flex; align-items: center; gap: 6px; }
+    .nav-link {
+      color: var(--muted);
+      text-decoration: none;
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 4px 10px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+    }
+    .nav-link:hover { color: var(--text); background: var(--surface-2); }
+    .nav-link.active {
+      color: var(--emerald-bright);
+      background: rgba(16, 185, 129, 0.12);
+      border-color: var(--border-strong);
+    }
+    .status-group { display: flex; align-items: center; gap: 8px; }
+    .pill {
+      font-size: 11px;
+      font-family: var(--mono);
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--muted);
+    }
+    .pill.live {
+      color: var(--emerald-bright);
+      border-color: var(--border-strong);
+      background: rgba(16, 185, 129, 0.12);
+    }
+    .tabbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 12px;
+      background: #0a0f0d;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+      overflow-x: auto;
+    }
+    .tabs { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .shell-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      font-size: 11.5px;
+      font-family: var(--mono);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .shell-tab:hover { color: var(--text); border-color: rgba(255,255,255,0.18); }
+    .shell-tab.active {
+      color: var(--text);
+      background: var(--surface-3);
+      border-color: var(--border-strong);
+    }
+    .shell-tab .close-x { opacity: 0.55; font-size: 12px; line-height: 1; padding: 0 2px; }
+    .shell-tab .close-x:hover { opacity: 1; color: var(--red); }
+    .presets { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 11px;
+      font-weight: 500;
+      padding: 4px 9px;
+      border-radius: 7px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn:hover { background: var(--surface-3); border-color: rgba(255,255,255,0.2); }
+    .btn.primary {
+      background: rgba(16, 185, 129, 0.16);
+      border-color: var(--border-strong);
+      color: var(--emerald-bright);
+    }
+    .btn.primary:hover { background: rgba(16, 185, 129, 0.26); }
+    .btn.danger { color: #fca5a5; border-color: rgba(239, 68, 68, 0.3); }
+    .btn.danger:hover { background: rgba(239, 68, 68, 0.16); }
+    .workspace {
+      display: flex;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .term-col {
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+    }
+    .terminal-wrap {
+      flex: 1;
+      min-height: 0;
+      background: #050807;
+      padding: 8px 10px;
+      overflow: hidden;
+    }
+    #terminal {
+      width: 100%;
+      height: 100%;
+    }
+    .xterm { height: 100%; }
+    .xterm-viewport::-webkit-scrollbar { width: 8px; }
+    .xterm-viewport::-webkit-scrollbar-thumb {
+      background: rgba(16, 185, 129, 0.25);
+      border-radius: 4px;
+    }
+    .inputbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .mode-toggle {
+      display: inline-flex;
+      border-radius: 7px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .mode-btn {
+      border: none;
+      background: var(--surface-2);
+      color: var(--muted);
+      font-size: 11px;
+      font-family: var(--mono);
+      font-weight: 600;
+      padding: 6px 10px;
+      cursor: pointer;
+    }
+    .mode-btn.active {
+      background: rgba(16, 185, 129, 0.2);
+      color: var(--emerald-bright);
+    }
+    .cmd-input {
+      flex: 1;
+      background: #060a08;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 7px 11px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      outline: none;
+    }
+    .cmd-input:focus { border-color: var(--border-strong); }
+    .drawer {
+      width: 340px;
+      background: var(--surface);
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      flex-shrink: 0;
+    }
+    .drawer.hidden { display: none; }
+    .drawer-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 7px 10px;
+      border-bottom: 1px solid var(--border);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .drawer-tabs { display: flex; gap: 4px; }
+    .dtab {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .dtab.active {
+      color: var(--emerald-bright);
+      background: rgba(16, 185, 129, 0.14);
+      border-color: var(--border-strong);
+    }
+    .cot-card {
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--muted);
+      font-size: 11.5px;
+      line-height: 1.42;
+    }
+    .cot-card.thought {
+      border-left-color: #34d399;
+      background: rgba(16, 185, 129, 0.08);
+    }
+    .cot-card.tool_start { border-left-color: #60a5fa; }
+    .cot-card.tool_result { border-left-color: #10b981; }
+    .cot-card.tool_result.fail { border-left-color: #ef4444; }
+    .cot-card.shell_exec {
+      border-left-color: #fbbf24;
+      background: rgba(251, 191, 36, 0.06);
+    }
+    .cot-card.reply {
+      border-left-color: #22d3ee;
+      background: rgba(34, 211, 238, 0.07);
+    }
+    .cot-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 3px;
+    }
+    .cot-title { font-weight: 650; color: var(--text); font-size: 11.5px; }
+    .cot-badge {
+      font-family: var(--mono);
+      font-size: 9.5px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: rgba(255,255,255,0.07);
+      color: var(--muted);
+    }
+    .cot-detail {
+      color: #c8ded3;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: var(--mono);
+      font-size: 11px;
+    }
+    .cot-card.thought .cot-detail { font-family: var(--sans); font-size: 11.5px; color: #e2f5ec; }
+    .cot-empty {
+      color: var(--muted);
+      font-size: 11.5px;
+      padding: 14px 10px;
+      text-align: center;
+      line-height: 1.5;
+    }
+    .runs-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .run-item {
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      font-size: 11.5px;
+    }
+    .run-prompt { color: var(--text); font-weight: 600; margin-bottom: 4px; }
+    .run-reply { color: var(--muted); line-height: 1.38; margin-top: 4px; }
+    .run-time { font-family: var(--mono); font-size: 10px; color: #647d70; margin-top: 4px; }
+    .tool-chip {
+      display: inline-block;
+      font-size: 10.5px;
+      padding: 1px 6px;
+      margin: 2px 4px 2px 0;
+      border-radius: 4px;
+      background: rgba(255,255,255,0.07);
+      color: #a7f3d0;
+      font-family: var(--mono);
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="dot"></span>
+        <span>Agentic Coding Harness</span>
+      </div>
+      <nav class="nav-links">
+        <a class="nav-link" href="/dashboard">Dashboard</a>
+        <a class="nav-link" href="/transcriptions">Transcripts</a>
+        <a class="nav-link active" href="/harness">Harness Shell</a>
+      </nav>
+      <div class="status-group">
+        <span id="cwd-pill" class="pill">~/dev</span>
+        <span id="status-pill" class="pill live">xterm PTY</span>
+        <button id="btn-toggle-drawer" class="btn primary">✦ Live CoT</button>
+      </div>
+    </header>
+
+    <div class="tabbar">
+      <div class="tabs" id="shell-tabs"></div>
+      <div class="presets">
+        <button id="btn-new-shell" class="btn primary">+ Shell</button>
+        <button id="btn-checkpoint" class="btn" title="Save an Interruption Checkpoint of this thread">📌 Checkpoint</button>
+        <button class="btn" data-launch="agy" title="Launch AGY CLI">AGY</button>
+        <button class="btn" data-launch="claude" title="Launch Claude Code">Claude</button>
+        <button class="btn" data-launch="codex" title="Launch Codex CLI">Codex</button>
+        <button class="btn" data-launch="context-palace tui" title="Open Context Palace TUI">Palace</button>
+        <button id="btn-ctrl-c" class="btn danger" title="Send Ctrl+C">Ctrl+C</button>
+        <button id="btn-clear" class="btn" title="Clear terminal">Clear</button>
+      </div>
+    </div>
+
+    <div class="workspace">
+      <div class="term-col">
+        <div class="terminal-wrap">
+          <div id="terminal"></div>
+        </div>
+        <form id="cmd-form" class="inputbar">
+          <div class="mode-toggle">
+            <button type="button" class="mode-btn active" id="mode-shell">$ Shell</button>
+            <button type="button" class="mode-btn" id="mode-agent">✦ Agent</button>
+          </div>
+          <input id="cmd-input" class="cmd-input" type="text" autocomplete="off" spellcheck="false"
+                 placeholder="Type directly in the terminal above, or run a command / ✦ Agent prompt here..." />
+          <button id="btn-run" type="submit" class="btn primary">Run</button>
+        </form>
+      </div>
+
+      <aside id="runs-drawer" class="drawer">
+        <div class="drawer-head">
+          <div class="drawer-tabs">
+            <button id="dtab-cot" class="dtab active">✦ Live CoT</button>
+            <button id="dtab-runs" class="dtab">History</button>
+          </div>
+          <div style="display:flex;gap:4px;">
+            <button id="btn-clear-cot" class="btn" title="Clear live CoT">Clear</button>
+            <button id="btn-refresh-runs" class="btn" title="Refresh history">↻</button>
+            <button id="btn-collapse-cot" class="btn" title="Collapse CoT panel">⇥</button>
+          </div>
+        </div>
+        <div id="cot-list" class="runs-list">
+          <div class="cot-empty">Watching live Chain-of-Thought &amp; tool work…<br/>Speak to FieldLog or run a ✦ Agent prompt to watch it think and work here.</div>
+        </div>
+        <div id="runs-list" class="runs-list" style="display:none;"></div>
+      </aside>
+    </div>
+  </div>
+
+  <script src="/vendor/xterm.min.js"></script>
+  <script src="/vendor/addon-fit.min.js"></script>
+  <script>
+    const termContainer = document.getElementById('terminal');
+    const tabsEl = document.getElementById('shell-tabs');
+    const cwdPill = document.getElementById('cwd-pill');
+    const statusPill = document.getElementById('status-pill');
+    const cmdInput = document.getElementById('cmd-input');
+    const cmdForm = document.getElementById('cmd-form');
+    const modeShellBtn = document.getElementById('mode-shell');
+    const modeAgentBtn = document.getElementById('mode-agent');
+    const runsDrawer = document.getElementById('runs-drawer');
+    const runsList = document.getElementById('runs-list');
+    const cotList = document.getElementById('cot-list');
+    const dtabCot = document.getElementById('dtab-cot');
+    const dtabRuns = document.getElementById('dtab-runs');
+    const btnToggleDrawer = document.getElementById('btn-toggle-drawer');
+
+    // Real VT100/xterm-256color/truecolor terminal emulator
+    const term = new Terminal({
+      cursorBlink: true,
+      cursorStyle: 'block',
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+      fontSize: 12.5,
+      lineHeight: 1.28,
+      scrollback: 5000,
+      convertEol: false,
+      allowProposedApi: true,
+      theme: {
+        background: '#050807',
+        foreground: '#d8ece2',
+        cursor: '#10b981',
+        cursorAccent: '#050807',
+        selectionBackground: 'rgba(16, 185, 129, 0.28)',
+        black: '#1f2937',
+        red: '#f87171',
+        green: '#34d399',
+        yellow: '#fbbf24',
+        blue: '#60a5fa',
+        magenta: '#c084fc',
+        cyan: '#22d3ee',
+        white: '#e5e7eb',
+        brightBlack: '#6b7280',
+        brightRed: '#fca5a5',
+        brightGreen: '#6ee7b7',
+        brightYellow: '#fde68a',
+        brightBlue: '#93c5fd',
+        brightMagenta: '#d8b4fe',
+        brightCyan: '#67e8f9',
+        brightWhite: '#ffffff',
+      },
+    });
+    const fitAddon = new FitAddon.FitAddon();
+    term.loadAddon(fitAddon);
+    term.open(termContainer);
+
+    let sessions = [];
+    let activeId = null;
+    let eventSource = null;
+    let mode = 'shell';
+    let cmdHistory = [];
+    let historyIdx = -1;
+
+    // Strictly ordered FIFO input queue so rapid keystrokes never race or reorder
+    let inputQueue = '';
+    let flushing = false;
+    function enqueueInput(data) {
+      if (!data) return;
+      inputQueue += data;
+      if (!flushing) flushInput();
+    }
+    async function flushInput() {
+      if (flushing) return;
+      flushing = true;
+      try {
+        while (inputQueue.length > 0) {
+          if (!activeId) await createSession('Shell 1');
+          if (!activeId) break;
+          const chunk = inputQueue;
+          inputQueue = '';
+          await fetch(`/api/shell/sessions/${encodeURIComponent(activeId)}/input`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ data: chunk }),
+          });
+        }
+      } catch (_) {
+      } finally {
+        flushing = false;
+        if (inputQueue.length > 0) flushInput();
+      }
+    }
+
+    term.onData((data) => enqueueInput(data));
+
+    let resizeTimer = null;
+    function syncResize() {
+      try { fitAddon.fit(); } catch (_) {}
+      if (!activeId || !term.cols || !term.rows) return;
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        fetch(`/api/shell/sessions/${encodeURIComponent(activeId)}/resize`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ cols: term.cols, rows: term.rows }),
+        }).catch(() => {});
+      }, 60);
+    }
+
+    const ro = new ResizeObserver(() => syncResize());
+    ro.observe(termContainer);
+    window.addEventListener('resize', syncResize);
+
+    function escHtml(s) {
+      return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    function renderTabs() {
+      tabsEl.innerHTML = '';
+      for (const s of sessions) {
+        const el = document.createElement('div');
+        el.className = 'shell-tab' + (s.id === activeId ? ' active' : '');
+        el.innerHTML = `<span>${s.alive ? '●' : '○'} ${escHtml(s.title)}</span><span class="close-x" title="Close shell">×</span>`;
+        el.addEventListener('click', (e) => {
+          if (e.target.classList.contains('close-x')) {
+            e.stopPropagation();
+            killSession(s.id);
+          } else {
+            selectSession(s.id);
+          }
+        });
+        tabsEl.appendChild(el);
+      }
+    }
+
+    async function loadSessions(autoCreate = true) {
+      const r = await fetch('/api/shell/sessions');
+      if (!r.ok) return;
+      sessions = await r.json();
+      if (sessions.length === 0 && autoCreate) {
+        await createSession('Shell 1');
+        return;
+      }
+      renderTabs();
+      if (!activeId || !sessions.some((s) => s.id === activeId)) {
+        if (sessions.length > 0) selectSession(sessions[0].id);
+      }
+    }
+
+    async function createSession(title = null, initialCmd = null) {
+      statusPill.textContent = 'Starting PTY…';
+      const r = await fetch('/api/shell/sessions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title, initial_cmd: initialCmd }),
+      });
+      if (!r.ok) {
+        statusPill.textContent = 'Shell Error';
+        return;
+      }
+      const created = await r.json();
+      sessions.push(created);
+      renderTabs();
+      selectSession(created.id);
+    }
+
+    async function killSession(id) {
+      await fetch(`/api/shell/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      sessions = sessions.filter((s) => s.id !== id);
+      if (activeId === id) {
+        if (eventSource) { eventSource.close(); eventSource = null; }
+        activeId = null;
+        term.reset();
+      }
+      if (sessions.length === 0) {
+        await createSession('Shell 1');
+      } else {
+        renderTabs();
+        if (!activeId) selectSession(sessions[0].id);
+      }
+    }
+
+    function selectSession(id) {
+      activeId = id;
+      renderTabs();
+      const s = sessions.find((x) => x.id === id);
+      if (s) {
+        cwdPill.textContent = s.cwd.replace(/^\/Users\/[^/]+/, '~');
+        statusPill.textContent = s.alive ? `PTY pid:${s.pid}` : 'Exited';
+      }
+      if (eventSource) {
+        eventSource.close();
+        eventSource = null;
+      }
+      term.reset();
+      eventSource = new EventSource(`/api/shell/sessions/${encodeURIComponent(id)}/stream`);
+      eventSource.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.data) term.write(msg.data);
+          if (msg.eof) {
+            statusPill.textContent = 'Exited';
+            if (s) s.alive = false;
+            renderTabs();
+          }
+        } catch (_) {}
+      };
+      eventSource.onerror = () => {
+        statusPill.textContent = 'Reconnecting…';
+      };
+      setTimeout(() => {
+        syncResize();
+        term.focus();
+      }, 40);
+    }
+
+    cmdForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const val = cmdInput.value;
+      if (!val.trim() && mode === 'agent') return;
+      cmdInput.value = '';
+      if (val.trim()) {
+        cmdHistory.unshift(val);
+        if (cmdHistory.length > 100) cmdHistory.pop();
+        historyIdx = -1;
+      }
+      if (mode === 'shell') {
+        enqueueInput(val + '\r');
+        term.focus();
+      } else {
+        statusPill.textContent = 'Running Agent…';
+        term.writeln(`\r\n\x1b[32m✦ Agent:\x1b[0m ${val}`);
+        try {
+          const r = await fetch('/api/agent/run', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ prompt: val }),
+          });
+          if (!r.ok) {
+            term.writeln(`\x1b[31m[agent error: ${await r.text()}]\x1b[0m`);
+          } else {
+            const run = await r.json();
+            const tools = (run.tools_used || []).map((t) => `${t.tool}${t.ok ? '✓' : '✗'}`).join(', ');
+            if (tools) term.writeln(`\x1b[90m  tools: ${tools}\x1b[0m`);
+            term.writeln(`\x1b[36m${(run.reply || '').replace(/\n/g, '\r\n')}\x1b[0m\r\n`);
+            loadRuns();
+          }
+        } catch (err) {
+          term.writeln(`\x1b[31m[agent error: ${err.message}]\x1b[0m`);
+        } finally {
+          const s = sessions.find((x) => x.id === activeId);
+          statusPill.textContent = s && s.alive ? `PTY pid:${s.pid}` : 'xterm PTY';
+        }
+      }
+    });
+
+    cmdInput.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowUp' && cmdHistory.length) {
+        e.preventDefault();
+        historyIdx = Math.min(cmdHistory.length - 1, historyIdx + 1);
+        cmdInput.value = cmdHistory[historyIdx];
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        historyIdx = Math.max(-1, historyIdx - 1);
+        cmdInput.value = historyIdx === -1 ? '' : cmdHistory[historyIdx];
+      }
+    });
+
+    function setMode(next) {
+      mode = next;
+      modeShellBtn.classList.toggle('active', mode === 'shell');
+      modeAgentBtn.classList.toggle('active', mode === 'agent');
+      cmdInput.placeholder = mode === 'shell'
+        ? 'Type directly in the terminal above, or run a command / ✦ Agent prompt here...'
+        : 'Ask the 28-tool Agentic Coding Harness to inspect, edit, search GraphRAG, or run tasks...';
+      cmdInput.focus();
+    }
+    modeShellBtn.addEventListener('click', () => setMode('shell'));
+    modeAgentBtn.addEventListener('click', () => setMode('agent'));
+
+    document.getElementById('btn-new-shell').addEventListener('click', () => createSession());
+    document.getElementById('btn-checkpoint').addEventListener('click', async () => {
+      const btn = document.getElementById('btn-checkpoint');
+      const note = window.prompt('Checkpoint title (leave blank to auto-capture latest thread):', '');
+      if (note === null) return;
+      btn.disabled = true;
+      try {
+        const s = sessions.find((x) => x.id === activeId);
+        await fetch('/api/continuity/checkpoints', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: note.trim() || null, cwd: s ? s.cwd : '~/dev' }),
+        });
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    document.getElementById('btn-ctrl-c').addEventListener('click', () => { enqueueInput('\x03'); term.focus(); });
+    document.getElementById('btn-clear').addEventListener('click', () => { term.clear(); enqueueInput('\x0c'); term.focus(); });
+
+    document.querySelectorAll('[data-launch]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const cmd = btn.getAttribute('data-launch');
+        enqueueInput(cmd + '\r');
+        term.focus();
+      });
+    });
+
+    async function loadRuns() {
+      try {
+        const r = await fetch('/api/agent/runs');
+        if (!r.ok) return;
+        const runs = await r.json();
+        runsList.innerHTML = '';
+        for (const run of runs.slice(-25).reverse()) {
+          const item = document.createElement('div');
+          item.className = 'run-item';
+          const tools = (run.tools_used || []).map((t) => `<span class="tool-chip">${escHtml(t.tool)}</span>`).join('');
+          item.innerHTML = `
+            <div class="run-prompt">${escHtml((run.prompt || '').slice(0, 140))}</div>
+            ${tools ? `<div>${tools}</div>` : ''}
+            <div class="run-reply">${escHtml((run.reply || '').slice(0, 220))}</div>
+            <div class="run-time">${escHtml((run.timestamp || '').slice(0, 19).replace('T', ' '))}</div>
+          `;
+          runsList.appendChild(item);
+        }
+      } catch (_) {}
+    }
+
+    // Live Chain-of-Thought & Work SSE stream (/api/agent/stream)
+    let workSource = null;
+    let cotHasItems = false;
+    let unreadCot = 0;
+
+    function applyCotCollapsed(collapsed) {
+      runsDrawer.classList.toggle('hidden', collapsed);
+      try { localStorage.setItem('fieldlog_cot_collapsed', collapsed ? '1' : '0'); } catch (_) {}
+      if (!collapsed) {
+        unreadCot = 0;
+        btnToggleDrawer.textContent = '⇥ Hide CoT';
+        btnToggleDrawer.classList.add('primary');
+        if (runsList.style.display !== 'none') loadRuns();
+      } else {
+        btnToggleDrawer.textContent = unreadCot > 0 ? `⇤ CoT (${unreadCot})` : '⇤ Show CoT';
+        btnToggleDrawer.classList.remove('primary');
+      }
+      setTimeout(syncResize, 50);
+    }
+
+    function renderCotEvent(ev) {
+      if (!cotHasItems) {
+        cotList.innerHTML = '';
+        cotHasItems = true;
+      }
+      if (runsDrawer.classList.contains('hidden')) {
+        unreadCot += 1;
+        btnToggleDrawer.textContent = `⇤ CoT (${unreadCot})`;
+      }
+      const card = document.createElement('div');
+      const kind = ev.kind || 'thought';
+      const failCls = ev.ok === false ? ' fail' : '';
+      card.className = `cot-card ${kind}${failCls}`;
+      const badgeParts = [];
+      if (kind === 'thought') badgeParts.push('THINK');
+      else if (kind === 'shell_exec') badgeParts.push('SHELL');
+      else if (kind === 'tool_start') badgeParts.push('RUN');
+      else if (kind === 'tool_result') badgeParts.push(ev.ok === false ? 'ERR' : 'OK');
+      else if (kind === 'reply') badgeParts.push('REPLY');
+      else badgeParts.push(kind.toUpperCase());
+      if (typeof ev.duration_ms === 'number') badgeParts.push(`${ev.duration_ms}ms`);
+      const timeStr = (ev.timestamp || '').slice(11, 19);
+
+      card.innerHTML = `
+        <div class="cot-head">
+          <span class="cot-title">${escHtml(ev.title || kind)}</span>
+          <span class="cot-badge">${escHtml(badgeParts.join(' · '))} ${escHtml(timeStr)}</span>
+        </div>
+        ${ev.detail ? `<div class="cot-detail">${escHtml(ev.detail)}</div>` : ''}
+      `;
+      cotList.appendChild(card);
+      while (cotList.childNodes.length > 120) cotList.removeChild(cotList.firstChild);
+      cotList.scrollTop = cotList.scrollHeight;
+    }
+
+    function connectWorkStream() {
+      if (workSource) workSource.close();
+      workSource = new EventSource('/api/agent/stream');
+      workSource.onmessage = (e) => {
+        try {
+          const ev = JSON.parse(e.data);
+          renderCotEvent(ev);
+          if (ev.kind === 'shell_exec') {
+            // Ensure shell list reflects any newly auto-created Agent Shell tab
+            loadSessions(false);
+          }
+        } catch (_) {}
+      };
+    }
+
+    function setDrawerTab(which) {
+      const isCot = which === 'cot';
+      dtabCot.classList.toggle('active', isCot);
+      dtabRuns.classList.toggle('active', !isCot);
+      cotList.style.display = isCot ? 'flex' : 'none';
+      runsList.style.display = isCot ? 'none' : 'flex';
+      if (!isCot) loadRuns();
+    }
+    dtabCot.addEventListener('click', () => setDrawerTab('cot'));
+    dtabRuns.addEventListener('click', () => setDrawerTab('runs'));
+    document.getElementById('btn-clear-cot').addEventListener('click', () => {
+      cotHasItems = false;
+      cotList.innerHTML = '<div class="cot-empty">Cleared. Waiting for next Chain-of-Thought step…</div>';
+    });
+
+    btnToggleDrawer.addEventListener('click', () => {
+      applyCotCollapsed(!runsDrawer.classList.contains('hidden'));
+    });
+    document.getElementById('btn-collapse-cot').addEventListener('click', () => {
+      applyCotCollapsed(true);
+    });
+    document.getElementById('btn-refresh-runs').addEventListener('click', loadRuns);
+
+    // Restore persisted collapse state (defaults to open)
+    applyCotCollapsed(localStorage.getItem('fieldlog_cot_collapsed') === '1');
+    loadSessions(true);
+    connectWorkStream();
+
+    // If navigated from Dashboard "Resume →", resume that checkpoint into Live CoT
+    const resumeId = new URLSearchParams(window.location.search).get('resume');
+    if (resumeId) {
+      applyCotCollapsed(false);
+      fetch(`/api/continuity/checkpoints/${encodeURIComponent(resumeId)}/resume`, { method: 'POST' }).catch(() => {});
+    }
+  </script>
+</body>
+</html>

@@ -812,15 +812,47 @@
       font-size: 12px;
       padding: 8px 0;
     }
+    .credits-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+      margin-bottom: 18px;
+      padding: 14px 16px;
+      border-radius: 14px;
+      background: rgba(239, 68, 68, 0.14);
+      border: 1px solid rgba(239, 68, 68, 0.55);
+      color: #fecaca;
+    }
+    .credits-banner.active { display: flex; }
+    .credits-banner-left { display: flex; flex-direction: column; gap: 4px; }
+    .credits-banner-title {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #f87171;
+    }
+    .credits-banner-detail { font-size: 12px; color: #fee2e2; }
+    .btn.danger {
+      background: rgba(239, 68, 68, 0.2);
+      border-color: rgba(239, 68, 68, 0.6);
+      color: #fecaca;
+    }
   </style>
+<link rel="icon" type="image/png" href="/signal-bloom.png">
+<style>:root{--bloom:linear-gradient(115deg,#ffef24 4%,#ff721e 28%,#ff1555 56%,#ff159e 71%,#424aff 97%)} .topbar,.header{border-image:var(--bloom) 1;border-bottom-width:2px;border-bottom-style:solid} .brand,.logo{color:#fff1d6}.brand{gap:7px}.brand img{width:25px;height:25px}body{background-color:#07060d}@media(max-width:460px){.brand img{width:20px;height:20px}.brand{gap:4px}}</style>
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">
+    <div class="brand"><img src="/signal-bloom.png" width="30" height="30" alt="" style="flex:none;object-fit:contain">
       <span class="pulse-dot"></span>
       <span>FieldLog Node</span>
     </div>
     <div class="top-actions">
+      <button id="btn-credits-flag" class="btn" title="Toggle Out of Credits local-only mode">Credits OK</button>
       <a href="/epk" class="btn">EPK</a>
       <a href="/transcriptions" class="btn">Transcriptions</a>
       <button id="btn-refresh" class="btn">Refresh</button>
@@ -829,6 +861,14 @@
   </header>
 
   <main class="wrap">
+    <section id="credits-banner" class="credits-banner" role="alert" aria-live="assertive">
+      <div class="credits-banner-left">
+        <span id="credits-banner-title" class="credits-banner-title">OUT OF CREDITS FLAG ACTIVE</span>
+        <span id="credits-banner-detail" class="credits-banner-detail">Cloud AI credits exhausted — falling back to local Whisper / Ollama / Kokoro.</span>
+      </div>
+      <button id="btn-clear-credits" class="btn danger">Clear Flag</button>
+    </section>
+
     <section class="stats-grid">
       <div class="stat">
         <div class="stat-label">Field Logs</div>
@@ -837,8 +877,11 @@
       </div>
       <div class="stat">
         <div class="stat-label">Node Identity</div>
-        <div id="stat-node" class="stat-val" style="font-size:14px;font-family:var(--mono);cursor:pointer;" title="Click to copy full Ed25519 Node ID">—</div>
-        <div class="stat-sub">Ed25519 Signed CAS</div>
+        <div style="display:flex;align-items:center;gap:6px;margin-top:2px;">
+          <div id="stat-node" class="stat-val" style="font-size:14px;font-family:var(--mono);cursor:pointer;user-select:all;-webkit-user-select:all;overflow:hidden;text-overflow:ellipsis;" title="Click to copy full Ed25519 Node ID">—</div>
+          <button id="btn-copy-node" class="btn" style="padding:3px 8px;font-size:11px;flex-shrink:0;" title="Copy full Ed25519 Node ID">Copy</button>
+        </div>
+        <div id="stat-node-sub" class="stat-sub">Ed25519 Signed CAS</div>
       </div>
       <div class="stat">
         <div class="stat-label">Voice Pipeline</div>
@@ -852,31 +895,44 @@
       </div>
     </section>
 
+    <section class="card" id="return-visit-card">
+      <div class="card-head">
+        <span class="card-title">Return Visit &amp; Interruption Checkpoints</span>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <span id="rv-idle-pill" class="badge on">0m idle · zero-LLM</span>
+          <button id="btn-rv-reviewed" class="btn" title="Mark current changes as reviewed">✓ Reviewed</button>
+        </div>
+      </div>
+      <div id="rv-where" style="font-size:13.5px;color:#e6f2ec;line-height:1.45;margin-bottom:8px;">Loading return brief…</div>
+      <div id="rv-changes" class="badges" style="margin-bottom:10px;"></div>
+      <div class="agent-bar" style="margin-bottom:10px;">
+        <input id="cp-title-input" class="agent-input" type="text" placeholder="Optional checkpoint note before switching topics (blank = auto-capture latest thread)..." />
+        <button id="btn-save-cp" class="btn primary">📌 Checkpoint</button>
+      </div>
+      <div id="rv-checkpoints" style="display:flex;flex-direction:column;gap:8px;"></div>
+    </section>
+
     <section class="card">
       <div class="card-head">
         <span class="card-title">Call Any Peer by Node ID (Any Signal)</span>
-        <span class="badge on">Ed25519 Verified WebRTC</span>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button id="btn-copy-my-node" class="btn" style="padding:4px 9px;font-size:11.5px;" title="Copy your full Ed25519 Node ID to share with a peer">Copy My Node ID</button>
+          <span class="badge on">Ed25519 Verified WebRTC</span>
+        </div>
+      </div>
+      <div class="agent-bar">
+        <input id="my-node-id-display" class="agent-input" type="text" readonly value="Loading Node ID…" style="font-family:var(--mono);font-size:11.5px;color:var(--muted);cursor:text;" title="Your full Ed25519 Node ID (click to select or use Copy)" />
+        <button id="btn-copy-my-node-inline" class="btn">Copy</button>
       </div>
       <div class="agent-bar">
         <input id="call-peer-id" class="agent-input" type="text" placeholder="Paste peer Node ID (64-char hex or fl:...)..." />
         <button id="btn-dial-peer" class="btn primary">Call</button>
       </div>
-      <div class="agent-bar" style="margin-bottom:0;">
-        <input id="call-relay-url" class="agent-input" type="text" placeholder="Signal Relay URL (blank = local node relay, or any http(s)://... relay)" />
+      <div class="agent-bar" style="margin-bottom:6px;">
+        <input id="call-relay-url" class="agent-input" type="text" placeholder="Signal Relay URL (blank = node default relay, or any http(s)://... relay)" />
         <button id="btn-save-relay" class="btn">Set Signal</button>
       </div>
-    </section>
-
-    <section class="card">
-      <div class="card-head">
-        <span class="card-title">Agentic Coding Harness (Voice + Tools)</span>
-        <span id="agent-pill" class="badge on">~/dev</span>
-      </div>
-      <div class="agent-bar">
-        <input id="agent-input" class="agent-input" type="text" placeholder="Run a coding or journal task (or speak on the Camera screen)..." />
-        <button id="btn-agent-run" class="btn primary">Run</button>
-      </div>
-      <div id="agent-runs" class="transcript-list"></div>
+      <div id="call-relay-status" style="font-size:11.5px;color:var(--muted);font-family:var(--mono);min-height:16px;">Active signal: loading…</div>
     </section>
 
     <section class="card">
@@ -1105,15 +1161,81 @@
         dashVideoGain.gain.setTargetAtTime(mixerState.voiceBoost, dashAudioCtx.currentTime, 0.02);
       } catch (_) {}
     }
+    const modal = document.getElementById('modal');
+    const modalVideo = document.getElementById('modal-video');
     modalVideo.addEventListener('play', ensureModalVoiceBoost);
 
     let fullNodeId = '';
-    document.getElementById('stat-node').addEventListener('click', () => {
-      if (fullNodeId) navigator.clipboard?.writeText(fullNodeId).catch(() => {});
+    async function copyTextReliable(text) {
+      if (!text) return false;
+      let copied = false;
+      try {
+        if (window.webkit?.messageHandlers?.copyText) {
+          window.webkit.messageHandlers.copyText.postMessage(text);
+          copied = true;
+        }
+      } catch (_) {}
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(text);
+          copied = true;
+        }
+      } catch (_) {}
+      if (!copied) {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.top = '-9999px';
+          ta.style.left = '-9999px';
+          document.body.appendChild(ta);
+          ta.focus();
+          ta.select();
+          ta.setSelectionRange(0, text.length);
+          copied = document.execCommand('copy');
+          document.body.removeChild(ta);
+        } catch (_) {}
+      }
+      return copied;
+    }
+
+    async function copyMyNodeId(triggerBtn) {
+      if (!fullNodeId) return;
+      const ok = await copyTextReliable(fullNodeId);
+      const sub = document.getElementById('stat-node-sub');
+      const copyBtn = document.getElementById('btn-copy-node');
+      const callCopyBtn = document.getElementById('btn-copy-my-node');
+      const inlineCopyBtn = document.getElementById('btn-copy-my-node-inline');
+      if (ok) {
+        if (sub) {
+          sub.textContent = '✓ Full Node ID copied';
+          sub.style.color = '#10b981';
+          setTimeout(() => { sub.textContent = 'Ed25519 Signed CAS'; sub.style.color = ''; }, 1800);
+        }
+        [triggerBtn, copyBtn, callCopyBtn, inlineCopyBtn].forEach((b) => {
+          if (!b) return;
+          if (!b.dataset.origLabel) b.dataset.origLabel = b.textContent;
+          if (b === triggerBtn || !triggerBtn) {
+            b.textContent = '✓ Copied';
+            setTimeout(() => { b.textContent = b.dataset.origLabel; }, 1600);
+          }
+        });
+      }
+    }
+
+    document.getElementById('stat-node').addEventListener('click', () => copyMyNodeId(document.getElementById('btn-copy-node')));
+    document.getElementById('btn-copy-node')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      copyMyNodeId(e.currentTarget);
+    });
+    document.getElementById('btn-copy-my-node')?.addEventListener('click', (e) => copyMyNodeId(e.currentTarget));
+    document.getElementById('btn-copy-my-node-inline')?.addEventListener('click', (e) => copyMyNodeId(e.currentTarget));
+    document.getElementById('my-node-id-display')?.addEventListener('click', (e) => {
+      e.currentTarget.select();
+      copyMyNodeId(document.getElementById('btn-copy-my-node-inline'));
     });
 
-    const modal = document.getElementById('modal');
-    const modalVideo = document.getElementById('modal-video');
     document.getElementById('modal-close').addEventListener('click', () => {
       modalVideo.pause();
       modalVideo.removeAttribute('src');
@@ -1147,13 +1269,124 @@
       }
     }
 
+    async function loadReturnVisit() {
+      try {
+        const r = await fetch('/api/continuity/brief');
+        if (!r.ok) return;
+        const b = await r.json();
+        const idleMin = b.idle_minutes || 0;
+        const idleTxt = idleMin >= 60 ? `${Math.floor(idleMin / 60)}h ${idleMin % 60}m idle` : `${idleMin}m idle`;
+        const pill = document.getElementById('rv-idle-pill');
+        if (pill) pill.textContent = `${idleTxt} · zero-LLM`;
+        const whereEl = document.getElementById('rv-where');
+        if (whereEl) whereEl.textContent = b.where_you_were || 'Ready for a fresh FieldLog session.';
+
+        const chEl = document.getElementById('rv-changes');
+        if (chEl) {
+          chEl.innerHTML = '';
+          const ch = b.changes || {};
+          const mk = (txt, cls = 'badge') => {
+            const s = document.createElement('span');
+            s.className = cls;
+            s.textContent = txt;
+            chEl.appendChild(s);
+          };
+          mk(`+${ch.new_videos || 0} videos`, (ch.new_videos || 0) > 0 ? 'badge on' : 'badge');
+          mk(`+${ch.new_voice_turns || 0} voice turns`, (ch.new_voice_turns || 0) > 0 ? 'badge on' : 'badge');
+          mk(`+${ch.new_agent_runs || 0} agent runs`, (ch.new_agent_runs || 0) > 0 ? 'badge cyan' : 'badge');
+          for (const topic of (b.top_topics || []).slice(0, 3)) {
+            mk(topic, 'badge');
+          }
+        }
+
+        const cpEl = document.getElementById('rv-checkpoints');
+        if (cpEl) {
+          cpEl.innerHTML = '';
+          const cps = b.active_checkpoints || [];
+          if (!cps.length) {
+            cpEl.innerHTML = '<div style="font-size:12px;color:var(--muted);">No paused checkpoints. Click 📌 Checkpoint before chasing a tangent so you never lose your thread.</div>';
+          } else {
+            for (const cp of cps) {
+              const row = document.createElement('div');
+              row.style.cssText = 'display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:9px 11px;border-radius:9px;background:var(--surface-2);border:1px solid var(--border);';
+              const left = document.createElement('div');
+              left.style.minWidth = '0';
+              const title = document.createElement('div');
+              title.style.cssText = 'font-size:12.5px;font-weight:650;color:var(--text);';
+              title.textContent = `📌 ${cp.title}`;
+              const sum = document.createElement('div');
+              sum.style.cssText = 'font-size:11.5px;color:var(--muted);margin-top:2px;line-height:1.4;';
+              sum.textContent = cp.summary || cp.last_prompt || '';
+              left.append(title, sum);
+
+              const btns = document.createElement('div');
+              btns.style.cssText = 'display:flex;gap:5px;flex-shrink:0;';
+              const resBtn = document.createElement('a');
+              resBtn.className = 'btn primary';
+              resBtn.style.textDecoration = 'none';
+              resBtn.href = `/harness?resume=${encodeURIComponent(cp.id)}`;
+              resBtn.textContent = 'Resume →';
+              const doneBtn = document.createElement('button');
+              doneBtn.className = 'btn';
+              doneBtn.textContent = '✓';
+              doneBtn.title = 'Mark checkpoint done';
+              doneBtn.onclick = async () => {
+                await fetch(`/api/continuity/checkpoints/${encodeURIComponent(cp.id)}/done`, { method: 'POST' });
+                loadReturnVisit();
+              };
+              const delBtn = document.createElement('button');
+              delBtn.className = 'btn';
+              delBtn.textContent = '×';
+              delBtn.title = 'Delete checkpoint';
+              delBtn.onclick = async () => {
+                await fetch(`/api/continuity/checkpoints/${encodeURIComponent(cp.id)}`, { method: 'DELETE' });
+                loadReturnVisit();
+              };
+              btns.append(resBtn, doneBtn, delBtn);
+              row.append(left, btns);
+              cpEl.appendChild(row);
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    const btnSaveCp = document.getElementById('btn-save-cp');
+    const cpTitleInput = document.getElementById('cp-title-input');
+    if (btnSaveCp) {
+      btnSaveCp.addEventListener('click', async () => {
+        btnSaveCp.disabled = true;
+        try {
+          const title = (cpTitleInput?.value || '').trim();
+          await fetch('/api/continuity/checkpoints', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title: title || null })
+          });
+          if (cpTitleInput) cpTitleInput.value = '';
+          await loadReturnVisit();
+        } finally {
+          btnSaveCp.disabled = false;
+        }
+      });
+    }
+    const btnRvReviewed = document.getElementById('btn-rv-reviewed');
+    if (btnRvReviewed) {
+      btnRvReviewed.addEventListener('click', async () => {
+        await fetch('/api/continuity/reviewed', { method: 'POST' });
+        await loadReturnVisit();
+      });
+    }
+
     async function loadAll() {
-      const [info, primaryEntries, primaryTranscripts, syncLog, agentRuns, localEntries, localTranscripts] = await Promise.all([
+      loadReturnVisit();
+      const [info, primaryEntries, primaryTranscripts, syncLog, agentRuns, agentMemories, localEntries, localTranscripts] = await Promise.all([
         fetch('/api/node/info').then((r) => r.json()),
         fetch('/api/entries').then((r) => r.json()),
         fetch('/api/transcripts').then((r) => r.json()).catch(() => []),
         fetch('/api/sync/log').then((r) => r.json()).catch(() => []),
         fetch('/api/agent/runs').then((r) => r.json()).catch(() => []),
+        fetch('/api/agent/memory').then((r) => r.json()).catch(() => []),
         fetchLocalFederated('/api/entries'),
         fetchLocalFederated('/api/transcripts')
       ]);
@@ -1183,10 +1416,34 @@
       }
       transcripts.sort((a, b) => new Date(a.timestamp || 0) - new Date(b.timestamp || 0));
 
-      document.getElementById('agent-pill').textContent = info.agent_harness_enabled
-        ? `9 tools · web + ${info.workspace_root || '~/dev'}`
-        : 'Harness offline';
+      const toolCount = info.agent_tool_count || 17;
+      renderCreditsFlag(info.out_of_credits || (info.voice && info.voice.out_of_credits) || { active: false });
+      const elAgentPill = document.getElementById('agent-pill');
+      if (elAgentPill) {
+        elAgentPill.textContent = info.agent_harness_enabled
+          ? `${toolCount} tools · Realtime + web + ${info.workspace_root || '~/dev'}`
+          : 'Harness offline';
+      }
+      const elMem = document.getElementById('agent-memories');
+      if (elMem) {
+        elMem.innerHTML = '';
+        if (Array.isArray(agentMemories) && agentMemories.length) {
+          for (const m of agentMemories.slice().reverse().slice(0, 12)) {
+            const chip = document.createElement('span');
+            chip.className = 'badge cyan';
+            chip.style.cursor = 'pointer';
+            chip.title = `${m.value} (click to forget)`;
+            chip.textContent = `${m.key}: ${String(m.value || '').slice(0, 38)} ×`;
+            chip.addEventListener('click', async () => {
+              await fetch(`/api/agent/memory/${encodeURIComponent(m.key)}`, { method: 'DELETE' });
+              loadAll();
+            });
+            elMem.appendChild(chip);
+          }
+        }
+      }
       const elRuns = document.getElementById('agent-runs');
+      if (elRuns) {
       elRuns.innerHTML = '';
       if (!agentRuns.length) {
         elRuns.innerHTML = '<div class="empty">No agent runs yet. Talk on the Camera screen or enter a task above.</div>';
@@ -1221,12 +1478,20 @@
           elRuns.appendChild(item);
         }
       }
+      }
 
       fullNodeId = info.node_id || '';
+      if (typeof updateRelayStatus === 'function') {
+        defaultSignalUrl = info.signal_url || '';
+        updateRelayStatus();
+      }
       const totalBytesAll = entries.reduce((acc, e) => acc + (e.total_bytes || 0), 0);
       document.getElementById('stat-count').textContent = entries.length;
       document.getElementById('stat-bytes').textContent = fmtBytes(totalBytesAll || info.total_bytes || 0);
       document.getElementById('stat-node').textContent = fullNodeId.slice(0, 12) + '…';
+      document.getElementById('stat-node').title = fullNodeId ? `Click to copy: ${fullNodeId}` : 'Node Identity';
+      const myNodeDisplay = document.getElementById('my-node-id-display');
+      if (myNodeDisplay) myNodeDisplay.value = fullNodeId || 'Unavailable';
       document.getElementById('stat-voice').textContent = info.voice?.openai_configured
         ? `OpenAI ${info.voice.openai_model}`
         : `Ollama ${info.voice?.ollama_model || ''}`;
@@ -1390,6 +1655,16 @@
             `${(e.chunks || []).length} chunks`,
           ];
           if (wordCount > 0) telemParts.push(`${wordCount.toLocaleString()} words`);
+          const audioSourceLabel = (Array.isArray(entry.audio_sources) && entry.audio_sources.length)
+            ? `🎙️ ${entry.audio_sources.join(' + ')}`
+            : (entry.audio_mode === 'mic+headphones'
+              ? '🎙️ Mic + System Audio'
+              : entry.audio_mode === 'mic+caller'
+              ? '🎙️ Mic + Caller'
+              : entry.audio_mode === 'multi-mic'
+              ? '🎙️ Multi-Mic'
+              : '🎙️ Mic');
+          telemParts.push(audioSourceLabel);
           telemParts.forEach((part, idx) => {
             if (idx > 0) {
               const sep = document.createElement('span');
@@ -1511,6 +1786,20 @@
           aiPop.className = 'action-popover';
 
           if (txStatus !== 'pending') {
+            if (e.finalized) {
+              const speakers = document.createElement('button');
+              speakers.className = 'pop-item';
+              speakers.textContent = 'Transcribe with speaker labels · Local';
+              speakers.onclick = async () => {
+                closeAllPopovers();
+                try {
+                  const response = await fetch(`${base}/api/entries/${e.entry_id}/transcribe?model=speakers`,{method:'POST'});
+                  if (!response.ok) throw Error(await response.text());
+                  loadAll();
+                } catch (err) { txPill.textContent = err.message; }
+              };
+              aiPop.appendChild(speakers);
+            }
             const proTxItem = document.createElement('button');
             proTxItem.className = 'pop-item amber';
             proTxItem.innerHTML = '<span>✦ Retranscribe with GPT-4o</span><span class="pop-sub">PRO</span>';
@@ -1530,7 +1819,7 @@
               closeAllPopovers();
               txPill.className = 'tx-pill pending';
               txPill.textContent = '◌ Transcribing…';
-              await fetch(`${base}/api/entries/${e.entry_id}/transcribe`, { method: 'POST' });
+              await fetch(`${base}/api/entries/${e.entry_id}/transcribe?model=local`, { method: 'POST' });
               loadAll();
             });
             aiPop.appendChild(txItem);
@@ -1608,6 +1897,55 @@
       }
     }
 
+    let currentCreditsFlag = { active: false };
+    function renderCreditsFlag(flag) {
+      currentCreditsFlag = flag || { active: false };
+      const banner = document.getElementById('credits-banner');
+      const title = document.getElementById('credits-banner-title');
+      const detail = document.getElementById('credits-banner-detail');
+      const btn = document.getElementById('btn-credits-flag');
+      if (!banner || !btn) return;
+      if (currentCreditsFlag.active) {
+        banner.classList.add('active');
+        const prov = currentCreditsFlag.provider ? ` (${currentCreditsFlag.provider.toUpperCase()})` : '';
+        title.textContent = `OUT OF CREDITS${prov} — LOCAL FALLBACK ACTIVE`;
+        detail.textContent = currentCreditsFlag.reason || 'Cloud AI credits exhausted — falling back to local Whisper / Ollama / Kokoro.';
+        btn.textContent = 'Out of Credits';
+        btn.classList.add('danger');
+      } else {
+        banner.classList.remove('active');
+        btn.textContent = 'Credits OK';
+        btn.classList.remove('danger');
+      }
+    }
+
+    async function setCreditsFlagState(active) {
+      try {
+        const r = await fetch('/api/credits/flag', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            active,
+            provider: active ? 'manual' : null,
+            reason: active ? 'Out of credits flag enabled from dashboard' : null
+          })
+        });
+        if (r.ok) {
+          const updated = await r.json();
+          renderCreditsFlag(updated);
+        }
+      } catch (e) {
+        console.error('Failed to update credits flag', e);
+      }
+    }
+
+    document.getElementById('btn-credits-flag').addEventListener('click', () => {
+      setCreditsFlagState(!currentCreditsFlag.active);
+    });
+    document.getElementById('btn-clear-credits').addEventListener('click', () => {
+      setCreditsFlagState(false);
+    });
+
     document.getElementById('btn-refresh').addEventListener('click', loadAll);
     const runDashboardAgent = async () => {
       const inp = document.getElementById('agent-input');
@@ -1629,8 +1967,10 @@
         btn.textContent = 'Run';
       }
     };
-    document.getElementById('btn-agent-run').addEventListener('click', runDashboardAgent);
-    document.getElementById('agent-input').addEventListener('keydown', (e) => {
+    const btnAgentRunEl = document.getElementById('btn-agent-run');
+    const agentInputEl = document.getElementById('agent-input');
+    if (btnAgentRunEl) btnAgentRunEl.addEventListener('click', runDashboardAgent);
+    if (agentInputEl) agentInputEl.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') runDashboardAgent();
     });
     document.getElementById('btn-tx-all').addEventListener('click', async () => {
@@ -1650,16 +1990,77 @@
     }
 
     // Signal Relay & Dial-by-Node-ID controls
+    let defaultSignalUrl = '';
     const elRelay = document.getElementById('call-relay-url');
+    const elRelayStatus = document.getElementById('call-relay-status');
+    const btnSaveRelay = document.getElementById('btn-save-relay');
     elRelay.value = localStorage.getItem('fieldlog_signal_relay') || '';
-    document.getElementById('btn-save-relay').addEventListener('click', () => {
-      localStorage.setItem('fieldlog_signal_relay', elRelay.value.trim());
+
+    function updateRelayStatus(flashMsg, isError = false) {
+      if (!elRelayStatus) return;
+      if (flashMsg) {
+        elRelayStatus.textContent = flashMsg;
+        elRelayStatus.style.color = isError ? '#f87171' : '#10b981';
+        return;
+      }
+      const saved = (localStorage.getItem('fieldlog_signal_relay') || '').trim();
+      elRelayStatus.style.color = 'var(--muted)';
+      if (saved) {
+        elRelayStatus.textContent = `Active signal: ${saved} (custom)`;
+      } else if (defaultSignalUrl) {
+        elRelayStatus.textContent = `Active signal: ${defaultSignalUrl} (node default)`;
+      } else {
+        elRelayStatus.textContent = 'Active signal: local node relay (default)';
+      }
+    }
+    updateRelayStatus();
+
+    function saveSignalRelay() {
+      const raw = elRelay.value.trim().replace(/\/+$/, '');
+      if (raw && !/^https?:\/\//i.test(raw)) {
+        updateRelayStatus('Invalid URL — must start with http:// or https://', true);
+        return;
+      }
+      elRelay.value = raw;
+      localStorage.setItem('fieldlog_signal_relay', raw);
+      if (btnSaveRelay) {
+        btnSaveRelay.textContent = '✓ Signal Set';
+        btnSaveRelay.style.borderColor = '#10b981';
+        btnSaveRelay.style.color = '#10b981';
+        setTimeout(() => {
+          btnSaveRelay.textContent = 'Set Signal';
+          btnSaveRelay.style.borderColor = '';
+          btnSaveRelay.style.color = '';
+        }, 1800);
+      }
+      const confirmMsg = raw
+        ? `✓ Signal relay set to ${raw}`
+        : `✓ Signal relay reset to node default${defaultSignalUrl ? ` (${defaultSignalUrl})` : ''}`;
+      updateRelayStatus(confirmMsg, false);
+      setTimeout(() => updateRelayStatus(), 3000);
+    }
+
+    btnSaveRelay.addEventListener('click', saveSignalRelay);
+    elRelay.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') saveSignalRelay();
     });
     document.getElementById('btn-dial-peer').addEventListener('click', () => {
       const target = document.getElementById('call-peer-id').value.trim().replace(/^fl:/, '');
-      if (!target) return;
-      const relay = elRelay.value.trim();
+      if (!target) {
+        updateRelayStatus('Paste a peer Node ID first.', true);
+        return;
+      }
+      if (fullNodeId && target === fullNodeId) {
+        updateRelayStatus('That is your own Node ID! If both of you are on Cloud, switch at least one to Local so each has a unique Node ID.', true);
+        return;
+      }
+      const relay = elRelay.value.trim().replace(/\/+$/, '');
       localStorage.setItem('fieldlog_signal_relay', relay);
+      if (window.webkit?.messageHandlers?.startCall) {
+        window.webkit.messageHandlers.startCall.postMessage({ peerId: target, relay });
+        updateRelayStatus(`✓ Calling ${target.slice(0, 12)}… on camera pane`, false);
+        return;
+      }
       const q = relay
         ? `?call=${encodeURIComponent(target)}&relay=${encodeURIComponent(relay)}`
         : `?call=${encodeURIComponent(target)}`;

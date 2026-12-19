@@ -1,0 +1,1 @@
+curl -fsSL https://raw.githubusercontent.com/NoJuanNobody/fieldlog-node/main/install.sh|bash

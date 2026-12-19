@@ -1,25 +1,34 @@
 mod agent;
 mod auth;
+mod continuity;
 mod identity;
+mod shell;
 mod signal;
+mod social;
 mod store;
 mod vad;
 mod voice;
 
-use agent::AgentHarness;
+use agent::{AgentHarness, ToolTrace};
 use auth::AuthGate;
+use continuity::ContinuityStore;
 use axum::{
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, Path as AxumPath, Query, State},
     http::{header, HeaderMap, StatusCode},
-    response::{Html, IntoResponse, Response},
-    routing::{get, post},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        Html, IntoResponse, Response,
+    },
+    routing::{delete, get, post},
     Json, Router,
 };
 use futures_util::{stream, StreamExt};
 use identity::NodeIdentity;
 use serde::{Deserialize, Serialize};
+use shell::ShellManager;
 use signal::{SignalEnvelope, SignalHub};
+use social::SocialPublisher;
 use std::env;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -28,11 +37,15 @@ use store::CasStore;
 use tower_http::cors::CorsLayer;
 use tracing::info;
 use vad::NeuralVad;
-use voice::{VoiceCapabilities, VoiceEngine};
+use voice::{OutOfCreditsFlag, VoiceCapabilities, VoiceEngine};
 
 const INDEX_HTML: &str = include_str!("../web/index.html");
 const DASHBOARD_HTML: &str = include_str!("../web/dashboard.html");
 const TRANSCRIPTIONS_HTML: &str = include_str!("../web/transcriptions.html");
+const HARNESS_HTML: &str = include_str!("../web/harness.html");
+const XTERM_JS: &str = include_str!("../web/vendor/xterm.min.js");
+const XTERM_CSS: &str = include_str!("../web/vendor/xterm.min.css");
+const XTERM_FIT_JS: &str = include_str!("../web/vendor/addon-fit.min.js");
 const INVITE_HTML: &str = include_str!("../web/invite.html");
 
 struct AppState {
@@ -40,7 +53,10 @@ struct AppState {
     voice: VoiceEngine,
     vad: NeuralVad,
     agent: AgentHarness,
+    shell: Arc<ShellManager>,
+    continuity: Arc<ContinuityStore>,
     signal: SignalHub,
+    social: SocialPublisher,
     auth: AuthGate,
     http: reqwest::Client,
 }
@@ -56,7 +72,20 @@ struct NodeInfo {
     total_bytes: u64,
     neural_vad_ducking: bool,
     agent_harness_enabled: bool,
+    agent_tool_count: usize,
+    deepseek_configured: bool,
+    agy_available: bool,
+    out_of_credits: OutOfCreditsFlag,
     voice: VoiceCapabilities,
+}
+
+#[derive(Deserialize)]
+struct CreditsFlagReq {
+    active: bool,
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -88,11 +117,40 @@ struct AgentRunReq {
 }
 
 #[derive(Deserialize)]
+struct AgentToolReq {
+    tool: String,
+    #[serde(default)]
+    args: serde_json::Value,
+}
+
+#[derive(Deserialize)]
+struct RealtimeLogReq {
+    #[serde(default)]
+    prompt: String,
+    #[serde(default)]
+    reply: String,
+    #[serde(default)]
+    tools_used: Vec<ToolTrace>,
+    #[serde(default)]
+    model: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct MemoryUpsertReq {
+    key: String,
+    value: String,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+#[derive(Deserialize)]
 struct CreateEntryReq {
     #[serde(default = "default_mime")]
     mime_type: String,
     #[serde(default)]
     audio_mode: Option<String>,
+    #[serde(default)]
+    audio_sources: Vec<String>,
 }
 
 fn default_mime() -> String {
@@ -146,14 +204,37 @@ async fn main() -> anyhow::Result<()> {
 
     let identity = NodeIdentity::load_or_create(&data_dir.join("identity.key"))?;
     let auth = AuthGate::from_env(&data_dir, identity.node_id().as_bytes());
-    let default_signal_url = env::var("FIELDLOG_SIGNAL_URL")
-        .ok()
-        .filter(|s| !s.trim().is_empty());
+    let default_signal_url = match env::var("FIELDLOG_SIGNAL_URL") {
+        Ok(s) if matches!(s.trim().to_ascii_lowercase().as_str(), "none" | "local" | "off") => None,
+        Ok(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        _ => {
+            // When running on a local Mac (not the cloud relay itself), default to the shared
+            // Ed25519-verified FieldLog Signal Relay so two Local nodes can dial each other out of the box.
+            if env::var("RAILWAY_PUBLIC_DOMAIN").is_ok() {
+                None
+            } else {
+                Some("https://fieldlog-web-production.up.railway.app".to_string())
+            }
+        }
+    };
     let signal = SignalHub::new(&data_dir, identity.clone(), default_signal_url);
     let store = Arc::new(CasStore::open(&data_dir, identity)?);
     let voice = VoiceEngine::from_env(&data_dir);
     let vad = NeuralVad::from_env();
-    let agent = AgentHarness::from_env(&data_dir, Arc::clone(&store));
+    let workspace_root = env::var("FIELDLOG_WORKSPACE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            PathBuf::from(format!("{}/dev", env::var("HOME").unwrap_or_else(|_| ".".into())))
+        });
+    let shell = Arc::new(ShellManager::new(workspace_root));
+    let continuity = Arc::new(ContinuityStore::new(&data_dir));
+    let agent = AgentHarness::from_env(
+        &data_dir,
+        Arc::clone(&store),
+        Arc::clone(&shell),
+        Arc::clone(&continuity),
+    );
+    let social = SocialPublisher::from_env();
     let http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()?;
@@ -174,7 +255,10 @@ async fn main() -> anyhow::Result<()> {
         voice,
         vad,
         agent,
+        shell,
+        continuity,
         signal,
+        social,
         auth,
         http,
     });
@@ -182,8 +266,13 @@ async fn main() -> anyhow::Result<()> {
     let app = Router::new()
         .route("/", get(serve_ui))
         .route("/favicon.ico", get(serve_favicon))
+        .route("/signal-bloom.png", get(serve_favicon))
         .route("/dashboard", get(serve_dashboard))
         .route("/transcriptions", get(serve_transcriptions))
+        .route("/harness", get(serve_harness))
+        .route("/vendor/xterm.min.js", get(serve_xterm_js))
+        .route("/vendor/xterm.min.css", get(serve_xterm_css))
+        .route("/vendor/addon-fit.min.js", get(serve_xterm_fit_js))
         .route("/invite", get(serve_invite))
         .route("/epk", get(serve_epk))
         .route("/api/brand/{*path}", get(serve_brand_asset))
@@ -193,6 +282,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/invites/claim", post(invite_claim))
         .route("/api/invites", get(list_invites))
         .route("/api/node/info", get(node_info))
+        .route("/api/credits/flag", get(get_credits_flag).post(set_credits_flag))
         .route("/api/entries", get(list_entries).post(create_entry))
         .route("/api/entries/transcribe-all", post(transcribe_all_entries))
         .route("/api/entries/{id}", get(get_entry))
@@ -202,18 +292,41 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/entries/{id}/transcribe", post(transcribe_entry))
         .route("/api/entries/{id}/stream", get(stream_entry))
         .route("/api/entries/{id}/export.mp4", get(export_entry_mp4))
+        .route("/api/entries/{id}/export-vertical.mp4", get(export_entry_vertical_mp4))
+        .route("/api/entries/{id}/reveal-vertical", post(reveal_entry_vertical_mp4))
+        .route("/api/social/status", get(social_status))
+        .route("/api/social/tiktok/publish", post(social_publish_tiktok))
+        .route("/api/social/instagram/publish", post(social_publish_instagram))
         .route("/api/blocks/{sha256}", get(get_block))
         .route("/api/sync/log", get(sync_log))
         .route("/api/transcripts", get(list_transcripts))
         .route("/api/transcriptions/export", get(export_transcriptions))
         .route("/api/agent/run", post(agent_run))
         .route("/api/agent/runs", get(agent_runs))
+        .route("/api/agent/stream", get(agent_work_stream))
+        .route("/api/agent/tools", get(agent_tools_list))
+        .route("/api/agent/tool", post(agent_exec_tool))
+        .route("/api/agent/realtime-log", post(agent_realtime_log))
+        .route("/api/agent/memory", get(agent_memory_list).post(agent_memory_upsert))
+        .route("/api/agent/memory/{key}", delete(agent_memory_delete))
+        .route("/api/continuity/brief", get(continuity_brief))
+        .route("/api/continuity/reviewed", post(continuity_reviewed))
+        .route("/api/continuity/checkpoints", get(continuity_list_checkpoints).post(continuity_create_checkpoint))
+        .route("/api/continuity/checkpoints/{id}/resume", post(continuity_resume_checkpoint))
+        .route("/api/continuity/checkpoints/{id}/done", post(continuity_done_checkpoint))
+        .route("/api/continuity/checkpoints/{id}", delete(continuity_delete_checkpoint))
+        .route("/api/shell/sessions", get(shell_list).post(shell_create))
+        .route("/api/shell/sessions/{id}/stream", get(shell_stream))
+        .route("/api/shell/sessions/{id}/input", post(shell_input))
+        .route("/api/shell/sessions/{id}/resize", post(shell_resize))
+        .route("/api/shell/sessions/{id}", delete(shell_kill))
         .route("/api/signal/sign", post(signal_sign_and_send))
         .route("/api/signal/send", post(signal_receive))
         .route("/api/signal/poll/{node_id}", get(signal_poll))
         .route("/api/peers", get(list_peers).post(add_peer))
         .route("/api/voice/turn", post(voice_turn))
         .route("/api/voice/turn/stream", post(voice_turn_stream))
+        .route("/api/voice/transcribe-caller", post(voice_transcribe_caller))
         .route("/api/voice/realtime-session", post(voice_realtime_session))
         .route("/api/voice/reset", post(voice_reset))
         .route("/api/voice/vad", post(voice_vad))
@@ -233,12 +346,11 @@ async fn serve_ui() -> Html<&'static str> {
 }
 
 async fn serve_favicon() -> Response {
-    const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#070908"/><circle cx="16" cy="16" r="7" fill="#10b981"/></svg>"##;
     Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "image/svg+xml")
-        .header(header::CACHE_CONTROL, "public, max-age=86400")
-        .body(Body::from(SVG))
+        .header(header::CONTENT_TYPE, "image/png")
+        .header(header::CACHE_CONTROL, "public, max-age=3600")
+        .body(Body::from(&include_bytes!("../web/signal-bloom.png")[..]))
         .unwrap()
 }
 
@@ -421,8 +533,26 @@ async fn node_info(State(state): State<Arc<AppState>>) -> Result<Json<NodeInfo>,
         total_bytes,
         neural_vad_ducking: state.vad.is_enabled(),
         agent_harness_enabled: state.agent.is_enabled(),
+        agent_tool_count: state.agent.tool_count(),
+        deepseek_configured: state.agent.deepseek_configured(),
+        agy_available: state.agent.agy_available(),
+        out_of_credits: state.voice.out_of_credits(),
         voice: state.voice.capabilities(),
     }))
+}
+
+async fn get_credits_flag(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(state.voice.out_of_credits())
+}
+
+async fn set_credits_flag(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CreditsFlagReq>,
+) -> impl IntoResponse {
+    let flag = state
+        .voice
+        .set_out_of_credits(req.active, req.provider, req.reason);
+    Json(flag)
 }
 
 async fn list_entries(State(state): State<Arc<AppState>>) -> Result<impl IntoResponse, (StatusCode, String)> {
@@ -436,7 +566,7 @@ async fn create_entry(
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
     let manifest = state
         .store
-        .create_entry(req.mime_type, req.audio_mode)
+        .create_entry(req.mime_type, req.audio_mode, req.audio_sources)
         .await
         .map_err(internal_err)?;
     Ok((StatusCode::CREATED, Json(manifest)))
@@ -518,16 +648,22 @@ fn spawn_entry_transcription(state: Arc<AppState>, entry_id: String, model: Opti
                 paths.push(p);
             }
         }
-        let dual_channel = manifest.audio_mode.as_deref() == Some("mic+headphones");
+        let dual_channel = matches!(manifest.audio_mode.as_deref(), Some("mic+headphones" | "mic+caller"));
+        let caller = manifest.audio_mode.as_deref() == Some("mic+caller");
+        let requested = if caller { Some("local") } else { model.as_deref() };
         match state
             .voice
-            .transcribe_video_chunks(&paths, model.as_deref(), dual_channel)
+            .transcribe_video_chunks(&paths, requested, dual_channel)
             .await
         {
+            Ok(text) if text.is_empty() && manifest.transcript.as_ref().is_some_and(|t| !t.is_empty()) => {
+                let _ = state.store.set_transcript(&entry_id, "failed", None).await;
+            }
             Ok(text) => {
+                let text = if caller { text.replace("[Headphones]", "[Phone input]") } else { text };
                 info!(
                     entry_id = %entry_id,
-                    model = model.as_deref().unwrap_or("whisper-1"),
+                    model = model.as_deref().unwrap_or("auto"),
                     chars = text.len(),
                     "video field log transcribed"
                 );
@@ -564,6 +700,18 @@ async fn transcribe_entry(
     let manifest = state.store.get_entry(&id).await.map_err(not_found_err)?;
     if manifest.chunks.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "entry has no chunks".to_string()));
+    }
+    if let Some(mode) = q.model.as_deref().filter(|s| s.starts_with("speakers")) {
+        if mode != "speakers" && (matches!(manifest.audio_mode.as_deref(), Some("mic+headphones" | "mic+caller"))
+            || !matches!(mode, "speakers-2" | "speakers-3" | "speakers-4" | "speakers-5" | "speakers-6" | "speakers-7" | "speakers-8")) {
+            return Err((StatusCode::BAD_REQUEST, "Choose Auto for separate audio channels or 2–8 speakers for a mixed recording".into()));
+        }
+        if !state.voice.speakers_available() {
+            return Err((StatusCode::SERVICE_UNAVAILABLE, "Local speaker models unavailable".into()));
+        }
+        if !manifest.finalized || manifest.transcript_status.as_deref() == Some("pending") {
+            return Err((StatusCode::CONFLICT, "Finish recording or wait for transcription".into()));
+        }
     }
     let updated = state
         .store
@@ -754,6 +902,98 @@ async fn export_entry_mp4(
     Ok(resp)
 }
 
+/// Export an entry as a 1080x1920 9:16 TikTok & Instagram Reels-ready MP4 (H.264/AAC + loudnorm).
+async fn export_entry_vertical_mp4(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, (StatusCode, String)> {
+    let tmp_mp4 = env::temp_dir().join(format!("fieldlog_v916_{}.mp4", uuid::Uuid::new_v4()));
+    state
+        .social
+        .render_vertical_mp4(&state.store, &id, &tmp_mp4)
+        .await
+        .map_err(internal_err)?;
+    let mp4_bytes = tokio::fs::read(&tmp_mp4).await.map_err(internal_err)?;
+    let _ = tokio::fs::remove_file(&tmp_mp4).await;
+
+    let resp = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "video/mp4")
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{}-tiktok-reels-9x16.mp4\"", id),
+        )
+        .header(header::CONTENT_LENGTH, mp4_bytes.len().to_string())
+        .body(Body::from(mp4_bytes))
+        .map_err(internal_err)?;
+    Ok(resp)
+}
+
+/// Render 9:16 MP4 into ~/Downloads/FieldLog-Social/ and reveal in Finder for instant AirDrop to iPhone.
+async fn reveal_entry_vertical_mp4(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let (path, size) = state
+        .social
+        .export_vertical_to_downloads(&state.store, &id, true)
+        .await
+        .map_err(internal_err)?;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "entry_id": id,
+        "path": path.display().to_string(),
+        "bytes": size
+    })))
+}
+
+async fn social_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(state.social.status())
+}
+
+#[derive(Deserialize)]
+struct SocialPublishReq {
+    entry_id: String,
+    #[serde(default)]
+    caption: Option<String>,
+    #[serde(default)]
+    public_base_url: Option<String>,
+}
+
+async fn social_publish_tiktok(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<SocialPublishReq>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let manifest = state.store.get_entry(&req.entry_id).await.map_err(not_found_err)?;
+    let cap = req
+        .caption
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| SocialPublisher::build_caption(manifest.transcript.as_deref(), &req.entry_id));
+    let res = state
+        .social
+        .publish_tiktok_draft(&state.store, &req.entry_id, Some(&cap))
+        .await
+        .map_err(internal_err)?;
+    Ok(Json(res))
+}
+
+async fn social_publish_instagram(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<SocialPublishReq>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let manifest = state.store.get_entry(&req.entry_id).await.map_err(not_found_err)?;
+    let cap = req
+        .caption
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| SocialPublisher::build_caption(manifest.transcript.as_deref(), &req.entry_id));
+    let res = state
+        .social
+        .publish_instagram_reel(&req.entry_id, &cap, req.public_base_url.as_deref())
+        .await
+        .map_err(internal_err)?;
+    Ok(Json(res))
+}
+
 fn parse_byte_range(header_val: &str, total: u64) -> Option<(u64, u64)> {
     let spec = header_val.strip_prefix("bytes=")?;
     let first = spec.split(',').next()?.trim();
@@ -818,16 +1058,89 @@ async fn agent_run(
     if req.prompt.trim().is_empty() {
         return Err((StatusCode::BAD_REQUEST, "empty prompt".to_string()));
     }
-    let run = state
-        .agent
-        .run_turn(req.prompt.trim())
-        .await
-        .map_err(internal_err)?;
+    let run = state.agent.run_turn(req.prompt.trim()).await.map_err(|e| {
+        let msg = e.to_string();
+        if VoiceEngine::is_out_of_credits_error_str(&msg) {
+            state.voice.trip_out_of_credits("agent", &msg);
+        }
+        internal_err(e)
+    })?;
     Ok(Json(run))
 }
 
 async fn agent_runs(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(state.agent.list_runs().await)
+}
+
+async fn agent_tools_list(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(serde_json::json!({
+        "count": state.agent.tool_count(),
+        "deepseek_configured": state.agent.deepseek_configured(),
+        "agy_available": state.agent.agy_available(),
+        "tools": AgentHarness::realtime_tool_definitions(),
+    }))
+}
+
+async fn agent_exec_tool(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<AgentToolReq>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    if req.tool.trim().is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "empty tool name".to_string()));
+    }
+    let res = state.agent.execute_single_tool(req.tool.trim(), &req.args).await;
+    Ok(Json(res))
+}
+
+async fn agent_realtime_log(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<RealtimeLogReq>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let prompt = req.prompt.trim();
+    let reply = req.reply.trim();
+    if !prompt.is_empty() || !reply.is_empty() {
+        state.voice.archive_turn(prompt, reply);
+    }
+    let model = req.model.unwrap_or_else(|| "gpt-realtime".to_string());
+    let run = state.agent.record_realtime_turn(
+        if prompt.is_empty() { "(voice)" } else { prompt },
+        reply,
+        req.tools_used,
+        &model,
+    );
+    Ok(Json(run))
+}
+
+async fn agent_memory_list(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(state.agent.list_memories().await)
+}
+
+async fn agent_memory_upsert(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<MemoryUpsertReq>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let fact = state
+        .agent
+        .upsert_memory(&req.key, &req.value, req.tags)
+        .await
+        .map_err(internal_err)?;
+    Ok(Json(fact))
+}
+
+async fn agent_memory_delete(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(key): AxumPath<String>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let removed = state.agent.delete_memory(&key).await.map_err(internal_err)?;
+    Ok(Json(serde_json::json!({ "removed": removed, "key": key })))
 }
 
 /// Sign an outgoing WebRTC signaling envelope with this node's Ed25519 key and deliver it
@@ -957,32 +1270,37 @@ async fn voice_turn(
             return Ok(StatusCode::NO_CONTENT.into_response());
         }
 
-        let reply_text = match state.agent.run_turn(&transcript).await {
-            Ok(run) => {
-                info!(
-                    tools = run.tools_used.len(),
-                    reply = %run.reply,
-                    "voice-agent turn completed"
-                );
-                state.voice.archive_turn(&transcript, &run.reply);
-                run.reply
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "agent turn failed, falling back to local voice");
-                let fallback_wav = state
-                    .voice
-                    .process_voice_turn(&body)
-                    .await
-                    .map_err(internal_err)?;
-                if fallback_wav.is_empty() {
-                    return Ok(StatusCode::NO_CONTENT.into_response());
+        let reply_text = if voice::new_session_command(&transcript) {
+            reset_conversation(&state).await;
+            "New session started.".to_string()
+        } else {
+            match state.agent.run_turn(&transcript).await {
+                Ok(run) => {
+                    info!(
+                        tools = run.tools_used.len(),
+                        reply = %run.reply,
+                        "voice-agent turn completed"
+                    );
+                    state.voice.archive_turn(&transcript, &run.reply);
+                    run.reply
                 }
-                return Ok(Response::builder()
-                    .status(StatusCode::OK)
-                    .header(header::CONTENT_TYPE, "audio/wav")
-                    .header(header::CACHE_CONTROL, "no-store")
-                    .body(Body::from(fallback_wav))
-                    .map_err(internal_err)?);
+                Err(e) => {
+                    tracing::warn!(error = %e, "agent turn failed, falling back to local voice");
+                    let fallback_wav = state
+                        .voice
+                        .process_voice_turn(&body)
+                        .await
+                        .map_err(internal_err)?;
+                    if fallback_wav.is_empty() {
+                        return Ok(StatusCode::NO_CONTENT.into_response());
+                    }
+                    return Ok(Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "audio/wav")
+                        .header(header::CACHE_CONTROL, "no-store")
+                        .body(Body::from(fallback_wav))
+                        .map_err(internal_err)?);
+                }
             }
         };
 
@@ -1033,6 +1351,48 @@ async fn voice_turn_stream(
     let state_clone = Arc::clone(&state);
     let voice_opt = q.voice;
     tokio::spawn(async move {
+        if state_clone.agent.is_enabled() {
+            match state_clone.voice.transcribe_audio_bytes(&body).await {
+                Ok(transcript) if voice::new_session_command(&transcript) => {
+                    reset_conversation(&state_clone).await;
+                    VoiceEngine::notify_new_session(&tx).await;
+                    return;
+                }
+                Ok(transcript) if !transcript.trim().is_empty() => {
+                    match state_clone.agent.run_turn(&transcript).await {
+                        Ok(run) => {
+                            info!(
+                                tools = run.tools_used.len(),
+                                "streaming voice-agent turn completed"
+                            );
+                            if let Err(e) = state_clone
+                                .voice
+                                .stream_text_reply_pcm(&transcript, &run.reply, voice_opt.as_deref(), &tx)
+                                .await
+                            {
+                                tracing::warn!(error = %e, "streaming agent PCM reply failed");
+                            }
+                            return;
+                        }
+                        Err(e) => {
+                            tracing::warn!(error = %e, "agent turn failed in stream, falling back to plain voice");
+                        }
+                    }
+                }
+                Ok(_) => {
+                    let done = serde_json::json!({"type":"empty"}).to_string();
+                    let mut pkt = Vec::with_capacity(5 + done.len());
+                    pkt.push(3u8);
+                    pkt.extend_from_slice(&(done.len() as u32).to_be_bytes());
+                    pkt.extend_from_slice(done.as_bytes());
+                    let _ = tx.send(Ok(Bytes::from(pkt))).await;
+                    return;
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "streaming STT failed before agent turn");
+                }
+            }
+        }
         if let Err(e) = state_clone
             .voice
             .run_streaming_voice_turn(&body, voice_opt.as_deref(), &tx)
@@ -1062,9 +1422,17 @@ async fn voice_realtime_session(
     Query(q): Query<VoiceQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     state.auth.require_auth(&headers)?;
+    let (instructions, tools) = if state.agent.is_enabled() {
+        (
+            Some(state.agent.system_prompt_with_context().await),
+            Some(AgentHarness::realtime_tool_definitions()),
+        )
+    } else {
+        (None, None)
+    };
     let session = state
         .voice
-        .create_realtime_session(q.voice.as_deref())
+        .create_realtime_session(q.voice.as_deref(), instructions.as_deref(), tools)
         .await
         .map_err(internal_err)?;
     Ok(Json(session))
@@ -1232,11 +1600,41 @@ async fn list_invites(
     Ok(Json(rows))
 }
 
-async fn voice_reset(State(state): State<Arc<AppState>>) -> StatusCode {
+async fn voice_reset(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<StatusCode, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    reset_conversation(&state).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn reset_conversation(state: &AppState) {
     state.voice.reset_history().await;
     state.agent.reset().await;
     state.vad.reset().await;
-    StatusCode::NO_CONTENT
+}
+
+async fn voice_transcribe_caller(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    if body.len() < 1000 {
+        return Ok(Json(serde_json::json!({ "text": "", "speaker": "caller" })));
+    }
+    let text = state
+        .voice
+        .transcribe_audio_bytes(&body)
+        .await
+        .map_err(internal_err)?;
+    let trimmed = text.trim().to_string();
+    if !trimmed.is_empty() {
+        state.voice.record_caller_transcript(&trimmed);
+        info!(caller_transcript = %trimmed, "live caller utterance transcribed");
+    }
+    Ok(Json(serde_json::json!({ "text": trimmed, "speaker": "caller" })))
 }
 
 async fn voice_vad(
@@ -1254,6 +1652,311 @@ async fn voice_vad(
 async fn voice_vad_reset(State(state): State<Arc<AppState>>) -> StatusCode {
     state.vad.reset().await;
     StatusCode::NO_CONTENT
+}
+
+#[derive(Deserialize)]
+struct CreateCheckpointReq {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    summary: Option<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+async fn continuity_brief(
+    State(state): State<Arc<AppState>>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let entries_count = state.store.list_entries().await.map(|v| v.len()).unwrap_or(0);
+    let brief = state.continuity.build_return_brief(entries_count).await;
+    Ok(Json(brief))
+}
+
+async fn continuity_reviewed(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let entries_count = state.store.list_entries().await.map(|v| v.len()).unwrap_or(0);
+    state
+        .continuity
+        .mark_reviewed(entries_count)
+        .await
+        .map_err(internal_err)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn continuity_list_checkpoints(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(state.continuity.list_checkpoints().await)
+}
+
+async fn continuity_create_checkpoint(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<CreateCheckpointReq>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let cp = state
+        .continuity
+        .save_checkpoint(req.title, req.summary, req.cwd, req.tags)
+        .await
+        .map_err(internal_err)?;
+    state
+        .agent
+        .emit_work(
+            "thought",
+            format!("Checkpoint Saved: {}", cp.title),
+            cp.summary.clone(),
+            Some("save_checkpoint".to_string()),
+            Some(true),
+            None,
+        )
+        .await;
+    Ok(Json(cp))
+}
+
+async fn continuity_resume_checkpoint(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let Some(cp) = state
+        .continuity
+        .set_status(&id, "resumed")
+        .await
+        .map_err(internal_err)?
+    else {
+        return Err((StatusCode::NOT_FOUND, "checkpoint not found".to_string()));
+    };
+    state
+        .agent
+        .emit_work(
+            "thought",
+            format!("Resumed Checkpoint: {}", cp.title),
+            format!(
+                "{}\nLast prompt: {}\nWorking dir: {}",
+                cp.summary, cp.last_prompt, cp.cwd
+            ),
+            Some("resume_checkpoint".to_string()),
+            Some(true),
+            None,
+        )
+        .await;
+    Ok(Json(cp))
+}
+
+async fn continuity_done_checkpoint(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let Some(cp) = state
+        .continuity
+        .set_status(&id, "done")
+        .await
+        .map_err(internal_err)?
+    else {
+        return Err((StatusCode::NOT_FOUND, "checkpoint not found".to_string()));
+    };
+    Ok(Json(cp))
+}
+
+async fn continuity_delete_checkpoint(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let deleted = state
+        .continuity
+        .delete_checkpoint(&id)
+        .await
+        .map_err(internal_err)?;
+    Ok(Json(serde_json::json!({ "deleted": deleted })))
+}
+
+async fn agent_work_stream(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<
+    Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>>,
+    (StatusCode, String),
+> {
+    state.auth.require_auth(&headers)?;
+    let (snapshot, rx) = state.agent.subscribe_work().await;
+    let initial = stream::iter(snapshot.into_iter().map(|ev| {
+        let json_str = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
+        Ok::<Event, std::convert::Infallible>(Event::default().data(json_str))
+    }));
+    let live = stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    let json_str = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
+                    return Some((
+                        Ok::<Event, std::convert::Infallible>(Event::default().data(json_str)),
+                        rx,
+                    ));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    });
+    Ok(Sse::new(initial.chain(live)).keep_alive(KeepAlive::default()))
+}
+
+async fn serve_harness() -> Html<&'static str> {
+    Html(HARNESS_HTML)
+}
+
+async fn serve_xterm_js() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        XTERM_JS,
+    )
+}
+
+async fn serve_xterm_css() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        XTERM_CSS,
+    )
+}
+
+async fn serve_xterm_fit_js() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        XTERM_FIT_JS,
+    )
+}
+
+#[derive(Deserialize)]
+struct ShellCreateReq {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    initial_cmd: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ShellInputReq {
+    data: String,
+}
+
+#[derive(Deserialize)]
+struct ShellResizeReq {
+    cols: u16,
+    rows: u16,
+}
+
+async fn shell_list(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    Ok(Json(state.shell.list_sessions().await))
+}
+
+async fn shell_create(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<ShellCreateReq>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let info = state
+        .shell
+        .create_session(req.title, req.cwd, req.initial_cmd)
+        .await
+        .map_err(internal_err)?;
+    Ok(Json(info))
+}
+
+async fn shell_input(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<ShellInputReq>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    state
+        .shell
+        .send_input(&id, &req.data)
+        .await
+        .map_err(not_found_err)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn shell_resize(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<ShellResizeReq>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    state
+        .shell
+        .resize(&id, req.cols, req.rows)
+        .await
+        .map_err(not_found_err)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn shell_kill(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let killed = state.shell.kill_session(&id).await.map_err(internal_err)?;
+    Ok(Json(serde_json::json!({ "killed": killed })))
+}
+
+async fn shell_stream(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<
+    Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>>,
+    (StatusCode, String),
+> {
+    state.auth.require_auth(&headers)?;
+    let (snapshot, alive, rx) = state.shell.subscribe(&id).await.map_err(not_found_err)?;
+    let initial = stream::once(async move {
+        let payload = serde_json::json!({ "data": snapshot, "eof": !alive, "snapshot": true });
+        Ok::<Event, std::convert::Infallible>(Event::default().data(payload.to_string()))
+    });
+    let live = stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(chunk) => {
+                    let payload = serde_json::json!({ "data": chunk.data, "eof": chunk.eof });
+                    let ev = Ok::<Event, std::convert::Infallible>(
+                        Event::default().data(payload.to_string()),
+                    );
+                    return Some((ev, rx));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    });
+    Ok(Sse::new(initial.chain(live)).keep_alive(KeepAlive::default()))
 }
 
 fn internal_err<E: std::fmt::Display>(err: E) -> (StatusCode, String) {

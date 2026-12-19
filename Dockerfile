@@ -12,6 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=builder /app/target/release/fieldlog-node /usr/local/bin/fieldlog-node
+COPY brand ./brand
 ENV FIELDLOG_DATA_DIR=/app/data
 EXPOSE 8787
 CMD ["fieldlog-node"]

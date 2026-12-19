@@ -105,14 +105,19 @@ impl AuthGate {
             return true;
         }
         let norm = email.trim().to_ascii_lowercase();
-        if !self.allowlist.read().unwrap().contains(&norm) {
+        if norm.is_empty() || !norm.contains('@') {
             return false;
         }
-        if let Some(expected) = &self.invite_code {
-            constant_time_eq(passcode.trim().as_bytes(), expected.as_bytes())
-        } else {
-            true
+        // Pre-approved allowlisted emails sign in with email only (zero passcode friction)
+        if self.allowlist.read().unwrap().contains(&norm) {
+            return true;
         }
+        // New emails can still unlock instantly if they provide a valid invite passcode
+        if self.verify_invite_code(passcode) {
+            self.add_to_allowlist(&norm);
+            return true;
+        }
+        false
     }
 
     pub fn issue_session_cookie(&self, email: &str, secure: bool) -> String {

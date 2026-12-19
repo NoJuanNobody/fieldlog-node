@@ -163,12 +163,20 @@ final class SystemAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    func start(separateMusicApps: Bool, captureVideo: Bool = false) {
+    func start(separateMusicApps: Bool, captureVideo: Bool = false, allowSystemPrompt: Bool = false) {
         stop()
         captureVideoEnabled = captureVideo
         let hasPerm = CGPreflightScreenCaptureAccess()
-        logApp("SystemAudioCapture.start(separateMusic=\(separateMusicApps), captureVideo=\(captureVideo), cgPreflight=\(hasPerm))")
-        // Always attempt SCShareableContent directly — macOS 15+/26 ScreenCaptureKit may be granted even if CGPreflight is cached false
+        logApp("SystemAudioCapture.start(separateMusic=\(separateMusicApps), captureVideo=\(captureVideo), cgPreflight=\(hasPerm), allowPrompt=\(allowSystemPrompt))")
+        // Only invoke SCShareableContent when permission is already granted OR on the very first prompt attempt.
+        // Calling SCShareableContent without permission forces macOS to pop the "Open System Settings / Deny" dialog every time.
+        if !hasPerm && !allowSystemPrompt {
+            logApp("Skipping SCShareableContent to avoid repeated macOS Screen Recording prompt (already prompted once)")
+            DispatchQueue.main.async {
+                self.onStatusChange?(false, "perm_needed")
+            }
+            return
+        }
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { [weak self] content, error in
             guard let self = self else { return }
             if let error = error {
@@ -567,9 +575,12 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
     private var sysAudioCaptureObj: AnyObject?
 
     private let compactWidth: CGFloat = 390
+    private let screenShareWidth: CGFloat = 940
     private let splitWidth: CGFloat = 980
     private let panelHeight: CGFloat = 660
     private let toolbarHeight: CGFloat = 38
+    private var preScreenShareFrame: NSRect?
+    private var preScreenShareSidekickOpen = false
 
     private let cloudBaseURL = "https://fieldlog-web-production.up.railway.app"
     private let localBaseURL = "http://localhost:8787"
@@ -579,6 +590,12 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
     private let kUseCloud = "FieldLogUseCloud"
     private let kCaptureHeadphones = "FieldLogCaptureHeadphones"
     private let kSeparateMusic = "FieldLogSeparateMusic"
+    private let kHasPromptedScreenPerm = "FieldLogHasPromptedScreenPerm"
+
+    private var hasPromptedScreenPerm: Bool {
+        get { UserDefaults.standard.bool(forKey: kHasPromptedScreenPerm) }
+        set { UserDefaults.standard.set(newValue, forKey: kHasPromptedScreenPerm) }
+    }
 
     private var captureHeadphones: Bool {
         get { UserDefaults.standard.object(forKey: kCaptureHeadphones) == nil ? true : UserDefaults.standard.bool(forKey: kCaptureHeadphones) }
@@ -636,6 +653,7 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Toolbar / Menu Bar utility app (no Dock clutter)
         NSApp.setActivationPolicy(.accessory)
+        setupMainMenu()
         setupMenuBarItem()
         setupWindow()
         applyFloatingState(isFloating)
@@ -673,6 +691,9 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
             guard let self = self else { return }
             self.systemAudioActive = active
             self.systemAudioStatus = status
+            if active {
+                self.hasPromptedScreenPerm = true
+            }
             if !active && (status.hasPrefix("perm_needed") || status.hasPrefix("start_failed")) {
                 self.screenVideoActive = false
             }
@@ -681,24 +702,29 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         }
         self.sysAudioCaptureObj = cap
         if captureHeadphones {
-            cap.start(separateMusicApps: separateMusicApps, captureVideo: screenVideoActive)
+            let allowPrompt = !hasPromptedScreenPerm
+            if allowPrompt && !CGPreflightScreenCaptureAccess() {
+                hasPromptedScreenPerm = true
+            }
+            cap.start(separateMusicApps: separateMusicApps, captureVideo: screenVideoActive, allowSystemPrompt: allowPrompt)
         }
     }
 
     private func updateAudioButtonTitle() {
+        let showFirstTimePerm = systemAudioStatus.hasPrefix("perm_needed") && !hasPromptedScreenPerm
         if let btn = audioBtn {
             if !captureHeadphones {
                 btn.title = "Mics"
             } else if systemAudioActive {
                 btn.title = separateMusicApps ? "Mix+🎧" : "Mix+All"
-            } else if systemAudioStatus.hasPrefix("perm_needed") {
+            } else if showFirstTimePerm {
                 btn.title = "🎧 Perm"
             } else {
                 btn.title = "Mix…"
             }
         }
         if let sbtn = screenBtn {
-            if systemAudioStatus.hasPrefix("perm_needed") {
+            if showFirstTimePerm {
                 sbtn.title = "🖥 Perm"
             } else {
                 sbtn.title = screenVideoActive ? "🖥 Live" : "🖥 Off"
@@ -711,7 +737,7 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         if #available(macOS 13.0, *), let cap = sysAudioCaptureObj as? SystemAudioCapture, screenVideoActive, cap.screenServer.port > 0 {
             streamUrlJs = "\"http://127.0.0.1:\(cap.screenServer.port)/screen.mjpg\""
         }
-        let js = "window.__fieldlogSystemAudioState && window.__fieldlogSystemAudioState({native:true, enabled:\(captureHeadphones ? "true" : "false"), active:\(systemAudioActive ? "true" : "false"), screenActive:\(screenVideoActive ? "true" : "false"), screenStreamUrl:\(streamUrlJs), separateMusic:\(separateMusicApps ? "true" : "false"), status:\(systemAudioStatus.debugDescription)});"
+        let js = "window.__fieldlogSystemAudioState && window.__fieldlogSystemAudioState({native:true, enabled:\(captureHeadphones ? "true" : "false"), active:\(systemAudioActive ? "true" : "false"), screenActive:\(screenVideoActive ? "true" : "false"), screenStreamUrl:\(streamUrlJs), separateMusic:\(separateMusicApps ? "true" : "false"), permPrompted:\(hasPromptedScreenPerm ? "true" : "false"), status:\(systemAudioStatus.debugDescription)});"
         cameraWebView?.evaluateJavaScript(js, completionHandler: nil)
     }
 
@@ -720,9 +746,12 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         if screenVideoActive {
             captureHeadphones = true
         }
+        applyScreenShareWindowLayout(active: screenVideoActive)
         if #available(macOS 13.0, *), let cap = sysAudioCaptureObj as? SystemAudioCapture {
             if captureHeadphones || screenVideoActive {
-                cap.start(separateMusicApps: separateMusicApps, captureVideo: screenVideoActive)
+                // Explicit user click on Screen Share always attempts ScreenCaptureKit
+                // (with stable Apple Development signing, macOS remembers the grant across rebuilds)
+                cap.start(separateMusicApps: separateMusicApps, captureVideo: screenVideoActive, allowSystemPrompt: screenVideoActive)
             } else {
                 cap.stop()
             }
@@ -731,16 +760,69 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         pushAudioStateToWebView()
     }
 
-    @objc private func toggleHeadphoneCapture() {
-        if systemAudioStatus.hasPrefix("perm_needed") {
-            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-                NSWorkspace.shared.open(url)
+    private func applyScreenShareWindowLayout(active: Bool) {
+        if active {
+            if preScreenShareFrame == nil {
+                preScreenShareFrame = window.frame
+                preScreenShareSidekickOpen = isSidekickOpen
             }
+            // Give the shared screen the full widescreen canvas (hide sidekick if open)
+            if isSidekickOpen {
+                isSidekickOpen = false
+                sidekickContainer.isHidden = true
+                sidekickTabControl.isHidden = true
+                sidekickToggleBtn.title = "Sidekick"
+                pushSidekickStateToWebView()
+            }
+
+            let screenFrame = (window.screen ?? NSScreen.main)?.visibleFrame
+                ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+            let targetW = min(max(screenShareWidth, window.frame.width), screenFrame.width - 32)
+            let targetH = min(max(620, window.frame.height), screenFrame.height - 40)
+
+            // Expand horizontally from current center and keep fully inside visible screen
+            var frame = window.frame
+            let midX = frame.midX
+            let maxY = frame.maxY
+            frame.size = NSSize(width: targetW, height: targetH)
+            frame.origin.x = max(screenFrame.minX + 16, min(midX - targetW / 2, screenFrame.maxX - targetW - 16))
+            frame.origin.y = max(screenFrame.minY + 16, min(maxY - targetH, screenFrame.maxY - targetH - 16))
+
+            window.setFrame(frame, display: true, animate: true)
+            if let root = window.contentView {
+                splitView.frame = NSRect(x: 0, y: 0, width: root.bounds.width, height: root.bounds.height - toolbarHeight)
+            }
+            splitView.adjustSubviews()
+            splitView(splitView, resizeSubviewsWithOldSize: splitView.bounds.size)
+        } else {
+            let restoreSidekick = preScreenShareSidekickOpen
+            let savedFrame = preScreenShareFrame
+            preScreenShareFrame = nil
+            preScreenShareSidekickOpen = false
+
+            if restoreSidekick {
+                isSidekickOpen = true
+                applySidekickState(true, animate: true)
+            } else if let prev = savedFrame {
+                window.setFrame(prev, display: true, animate: true)
+                if let root = window.contentView {
+                    splitView.frame = NSRect(x: 0, y: 0, width: root.bounds.width, height: root.bounds.height - toolbarHeight)
+                }
+                splitView.adjustSubviews()
+                splitView(splitView, resizeSubviewsWithOldSize: splitView.bounds.size)
+            }
+        }
+    }
+
+    @objc private func toggleHeadphoneCapture() {
+        let allowPrompt = !hasPromptedScreenPerm
+        if allowPrompt && !CGPreflightScreenCaptureAccess() {
+            hasPromptedScreenPerm = true
         }
         captureHeadphones.toggle()
         if #available(macOS 13.0, *), let cap = sysAudioCaptureObj as? SystemAudioCapture {
             if captureHeadphones || screenVideoActive {
-                cap.start(separateMusicApps: separateMusicApps, captureVideo: screenVideoActive)
+                cap.start(separateMusicApps: separateMusicApps, captureVideo: screenVideoActive, allowSystemPrompt: allowPrompt)
             } else {
                 cap.stop()
             }
@@ -758,13 +840,38 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         pushAudioStateToWebView()
     }
 
+    // MARK: - Main Menu (enables Cmd+C/V/X/A/Z in WKWebView inputs & terminal)
+    private func setupMainMenu() {
+        let mainMenu = NSMenu()
+        let appItem = NSMenuItem()
+        mainMenu.addItem(appItem)
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Quit FieldLog", action: #selector(quitApp), keyEquivalent: "q")
+        appItem.submenu = appMenu
+
+        let editItem = NSMenuItem()
+        mainMenu.addItem(editItem)
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addItem(NSMenuItem.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+
+        NSApp.mainMenu = mainMenu
+    }
+
     // MARK: - Menu Bar Toolbar Item
     private func setupMenuBarItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
-            if #available(macOS 11.0, *),
-               let img = NSImage(systemSymbolName: "waveform.circle.fill", accessibilityDescription: "FieldLog") {
-                img.isTemplate = true
+            if let url = Bundle.main.url(forResource: "SignalBloom", withExtension: "png"),
+               let img = NSImage(contentsOf: url) {
+                img.size = NSSize(width: 19, height: 19)
+                img.isTemplate = false
                 button.image = img
             } else {
                 button.title = "FL"
@@ -852,6 +959,13 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         borderLine.autoresizingMask = [.width]
         borderLine.wantsLayer = true
         borderLine.layer?.backgroundColor = NSColor(white: 1.0, alpha: 0.1).cgColor
+        let spectrum = CAGradientLayer()
+        spectrum.colors = [NSColor.systemBlue, .systemPink, .systemOrange, .systemYellow].map { $0.cgColor }
+        spectrum.startPoint = CGPoint(x: 0, y: 0.5)
+        spectrum.endPoint = CGPoint(x: 1, y: 0.5)
+        spectrum.frame = borderLine.bounds
+        spectrum.autoresizingMask = [.layerWidthSizable]
+        borderLine.layer?.addSublayer(spectrum)
         toolbar.addSubview(borderLine)
 
         // Cloud / Local mode toggle button (placed to the right of traffic lights)
@@ -880,11 +994,11 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         screenBtn.frame = NSRect(x: 214, y: 7, width: 64, height: 24)
         toolbar.addSubview(screenBtn)
 
-        // Sidekick tab switcher (Dashboard | Transcriptions)
-        sidekickTabControl = NSSegmentedControl(labels: ["Dashboard", "Transcripts"], trackingMode: .selectOne, target: self, action: #selector(sidekickTabChanged(_:)))
+        // Sidekick tab switcher (Dashboard | Transcripts | Harness)
+        sidekickTabControl = NSSegmentedControl(labels: ["Dashboard", "Transcripts", "Harness"], trackingMode: .selectOne, target: self, action: #selector(sidekickTabChanged(_:)))
         sidekickTabControl.selectedSegment = 0
         sidekickTabControl.controlSize = .small
-        sidekickTabControl.frame = NSRect(x: 286, y: 7, width: 164, height: 24)
+        sidekickTabControl.frame = NSRect(x: 286, y: 7, width: 228, height: 24)
         sidekickTabControl.isHidden = !isSidekickOpen
         toolbar.addSubview(sidekickTabControl)
 
@@ -917,12 +1031,15 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         camConfig.userContentController.add(self, name: "systemAudioToggle")
         camConfig.userContentController.add(self, name: "separateMusicToggle")
         camConfig.userContentController.add(self, name: "screenCaptureToggle")
+        camConfig.userContentController.add(self, name: "copyText")
 
         let sideConfig = WKWebViewConfiguration()
         sideConfig.websiteDataStore = sharedStore
         sideConfig.mediaTypesRequiringUserActionForPlayback = []
         sideConfig.setURLSchemeHandler(LocalNodeSchemeHandler(), forURLScheme: "fieldlog-local")
         sideConfig.userContentController.addUserScript(localBridgeScript)
+        sideConfig.userContentController.add(self, name: "copyText")
+        sideConfig.userContentController.add(self, name: "startCall")
 
         // Split view below toolbar
         let splitRect = NSRect(x: 0, y: 0, width: root.bounds.width, height: root.bounds.height - toolbarHeight)
@@ -999,7 +1116,8 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         pushSidekickStateToWebView()
 
         var frame = window.frame
-        let targetW = open ? max(splitWidth, frame.width) : compactWidth
+        let collapsedW = screenVideoActive ? screenShareWidth : compactWidth
+        let targetW = open ? max(splitWidth, frame.width) : collapsedW
         let delta = targetW - frame.width
         frame.size.width = targetW
         // Keep right edge anchored if near right side of screen
@@ -1025,7 +1143,12 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
     }
 
     private func loadSidekickPane() {
-        let path = sidekickTabControl.selectedSegment == 0 ? "/dashboard" : "/transcriptions"
+        let path: String
+        switch sidekickTabControl.selectedSegment {
+        case 1: path = "/transcriptions"
+        case 2: path = "/harness"
+        default: path = "/dashboard"
+        }
         if let url = URL(string: activeBaseURL + path) {
             sidekickWebView.load(URLRequest(url: url))
         }
@@ -1138,6 +1261,22 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
             toggleSeparateMusicApps()
         } else if message.name == "screenCaptureToggle" {
             toggleScreenCapture()
+        } else if message.name == "copyText" {
+            if let text = message.body as? String, !text.isEmpty {
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setString(text, forType: .string)
+            }
+        } else if message.name == "startCall" {
+            if let dict = message.body as? [String: Any],
+               let peerId = dict["peerId"] as? String, !peerId.isEmpty {
+                let relay = (dict["relay"] as? String) ?? ""
+                if let pData = try? JSONSerialization.data(withJSONObject: [peerId, relay]),
+                   let pJson = String(data: pData, encoding: .utf8) {
+                    let js = "(() => { const [p, r] = \(pJson); if (window.fieldlogStartCall) window.fieldlogStartCall(p, r || undefined); })()"
+                    cameraWebView.evaluateJavaScript(js, completionHandler: nil)
+                }
+            }
         }
     }
 

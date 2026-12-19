@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
   <meta name="theme-color" content="#070908" />
-  <title></title>
+  <title>FieldLog</title>
   <style>
     :root {
       --bg: #070908;
@@ -148,7 +148,9 @@
       top: max(64px, calc(env(safe-area-inset-top) + 48px));
       right: 18px;
       width: min(300px, calc(100vw - 36px));
-      background: rgba(12, 16, 14, 0.92);
+      max-height: calc(100vh - 96px);
+      overflow-y: auto;
+      background: rgba(12, 16, 14, 0.94);
       backdrop-filter: blur(22px);
       -webkit-backdrop-filter: blur(22px);
       border: 1px solid rgba(255, 255, 255, 0.16);
@@ -337,15 +339,21 @@
       display: block;
     }
 
-    /* Top-right headphone/system audio toggle button */
+    /* Top-right Audio & Video Sources button */
     #btn-headphones {
       position: fixed;
       top: max(16px, env(safe-area-inset-top));
       right: 92px;
-      width: 40px;
-      height: 40px;
+      width: auto;
+      height: 38px;
+      padding: 0 11px;
+      gap: 6px;
+      border-radius: 999px;
       z-index: 25;
-      background: var(--glass);
+      background: rgba(12, 18, 15, 0.82);
+      border: 1px solid rgba(16, 185, 129, 0.42);
+      color: #e6f2ec;
+      font: 600 11px/1 -apple-system, BlinkMacSystemFont, Inter, sans-serif;
       backdrop-filter: blur(18px);
       -webkit-backdrop-filter: blur(18px);
     }
@@ -390,6 +398,84 @@
 
     body.sidekick-open #btn-headphones {
       right: 44px;
+    }
+
+    #btn-captions {
+      position: fixed;
+      top: max(16px, env(safe-area-inset-top));
+      right: 188px;
+      width: 40px;
+      height: 40px;
+      z-index: 25;
+      background: var(--glass);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      font: 700 11px/1 -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+      letter-spacing: 0.04em;
+      color: rgba(255, 255, 255, 0.72);
+    }
+
+    #btn-captions.active {
+      color: #10b981;
+      border-color: rgba(16, 185, 129, 0.55);
+      box-shadow: 0 0 14px rgba(16, 185, 129, 0.25);
+    }
+
+    body.sidekick-open #btn-captions {
+      right: 140px;
+    }
+
+    #live-captions {
+      position: fixed;
+      left: 50%;
+      bottom: 108px;
+      transform: translateX(-50%) translateY(8px);
+      z-index: 36;
+      width: min(720px, 88vw);
+      padding: 10px 16px;
+      border-radius: 16px;
+      background: rgba(8, 12, 10, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      color: #f3f7f5;
+      font: 500 15px/1.45 -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+      text-align: center;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.22s ease, transform 0.22s ease, border-color 0.22s ease;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+    }
+
+    #live-captions.visible {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    #live-captions.role-ai {
+      border-color: rgba(16, 185, 129, 0.45);
+    }
+
+    #live-captions .cap-badge {
+      display: inline-block;
+      margin-right: 8px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font: 700 10px/1.2 -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      vertical-align: middle;
+      background: rgba(255, 255, 255, 0.14);
+      color: #e5e7eb;
+    }
+
+    #live-captions.role-ai .cap-badge {
+      background: rgba(16, 185, 129, 0.22);
+      color: #34d399;
+    }
+
+    #live-captions .cap-interim {
+      color: rgba(255, 255, 255, 0.62);
     }
 
     body.sidekick-open #btn-screen {
@@ -458,6 +544,60 @@
       transform: scale(0.75);
       transition: opacity 0.35s ease, transform 0.2s ease, background 0.4s ease;
       z-index: 15;
+    }
+
+    #agent-hud {
+      position: fixed;
+      top: 18px;
+      left: 50%;
+      transform: translateX(-50%) translateY(-8px);
+      z-index: 42;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 14px;
+      border-radius: 999px;
+      background: rgba(10, 14, 12, 0.82);
+      border: 1px solid rgba(16, 185, 129, 0.42);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      color: #e6f4ee;
+      font: 500 12px/1 -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+      letter-spacing: 0.02em;
+      text-decoration: none;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.25s ease, transform 0.25s ease, border-color 0.25s ease;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+
+    #agent-hud.visible {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+      pointer-events: auto;
+    }
+
+    #agent-hud .hud-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #10b981;
+      box-shadow: 0 0 10px #10b981;
+      animation: hudPulse 1.1s ease-in-out infinite;
+    }
+
+    #agent-hud.err {
+      border-color: rgba(239, 68, 68, 0.55);
+    }
+
+    #agent-hud.err .hud-dot {
+      background: #ef4444;
+      box-shadow: 0 0 10px #ef4444;
+    }
+
+    @keyframes hudPulse {
+      0%, 100% { transform: scale(1); opacity: 0.95; }
+      50% { transform: scale(1.35); opacity: 0.55; }
     }
 
     #voice-halo.listening {
@@ -902,14 +1042,30 @@
       display: none;
     }
   </style>
+<link rel="icon" type="image/png" href="/signal-bloom.png">
+<style>:root{--bloom:linear-gradient(115deg,#ffef24 4%,#ff721e 28%,#ff1555 56%,#ff159e 71%,#424aff 97%)} .topbar,.header{border-image:var(--bloom) 1;border-bottom-width:2px;border-bottom-style:solid} .brand,.logo{color:#fff1d6}
+.bloom-intro{position:fixed;inset:0;background:#07060e;z-index:9999;display:grid;place-items:center;pointer-events:none;animation:bloomOut .95s both}
+.bloom-intro img{animation:bloomReveal .62s both}
+@keyframes bloomReveal{from{clip-path:inset(0 100% 0 0);transform:scale(.9)}to{clip-path:inset(0);transform:scale(1)}}
+@keyframes bloomOut{0%,68%{opacity:1}100%{opacity:0;visibility:hidden}}
+#btn-record{background:linear-gradient(#09070f,#09070f) padding-box,var(--bloom) border-box;border-color:transparent}
+#btn-record .core{background:#09070f url(/signal-bloom.png) center/95% no-repeat;box-shadow:none}
+#btn-record.recording .core{background:#ff234a;box-shadow:0 0 28px #ff2244}
+#btn-record.recording:after{content:"";position:absolute;inset:-4px;border-radius:50%;border:2px solid #ff4242;animation:signalPulse 1.4s ease-out infinite;pointer-events:none}
+#btn-record{position:relative}
+@keyframes signalPulse{to{transform:scale(1.25);opacity:0}}
+@media(prefers-reduced-motion:reduce){.bloom-intro,#btn-record.recording:after{display:none}}
+</style>
 </head>
 <body>
+  <div class="bloom-intro" aria-hidden="true"><img src="/signal-bloom.png" width="102" height="102"></div>
   <div id="stage">
     <video id="remote-video" autoplay playsinline></video>
     <video id="preview" autoplay playsinline muted></video>
     <canvas id="screen-canvas" width="1920" height="1080"></canvas>
   </div>
   <div id="call-bar">
+    <span id="call-status-pill" style="display:none;padding:6px 12px;border-radius:999px;background:rgba(12,18,16,0.88);border:1px solid rgba(16,185,129,0.45);color:#e6f2ec;font:600 12px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:0.02em;backdrop-filter:blur(8px);">Calling…</span>
     <button id="btn-call-accept" class="icon-btn call-accept" style="display:none;" aria-label="Accept incoming call">
       <svg viewBox="0 0 24 24">
         <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"></path>
@@ -930,6 +1086,7 @@
       <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6a1 1 0 0 1 1-1h1V3H7v2h1a1 1 0 0 1 1 1z"></path>
     </svg>
   </button>
+  <button id="btn-captions" class="icon-btn active" aria-label="Toggle live transcription captions" title="Live Transcription Captions (CC)">CC</button>
   <button id="btn-screen" class="icon-btn" aria-label="Toggle screen recording for YouTube clips" title="Screen Record + Camera PiP (YouTube-ready)">
     <svg viewBox="0 0 24 24">
       <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
@@ -937,16 +1094,20 @@
       <line x1="12" y1="17" x2="12" y2="21"></line>
     </svg>
   </button>
-  <button id="btn-headphones" class="icon-btn" aria-label="Open simultaneous multi-input audio mixer" title="Simultaneous Audio Inputs (Mac + Bluetooth + Phone + Headphones)">
+  <button id="btn-headphones" class="icon-btn" aria-label="Open Audio & Video Source selector and mixer" title="Audio & Video Sources (Camera, Mics, Screen, System Audio)">
     <svg viewBox="0 0 24 24">
       <path d="M3 18v-6a9 9 0 0 1 18 0v6"></path>
       <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"></path>
     </svg>
+    <span>Sources</span>
   </button>
-  <div id="mixer-popover" aria-label="Audio input mixer">
+  <div id="mixer-popover" aria-label="Audio and video source selector">
     <div class="mixer-title">
-      <span>Live Audio Mix</span>
-      <span id="mixer-count">0 active</span>
+      <span>Audio &amp; Video Sources</span>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <button id="btn-refresh-devices" type="button" title="Rescan cameras and microphones" style="background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.14);color:#e6f2ec;border-radius:6px;padding:1px 6px;font-size:11px;cursor:pointer;">↻</button>
+        <span id="mixer-count">0 active</span>
+      </div>
     </div>
     <div id="mixer-list"></div>
   </div>
@@ -958,7 +1119,14 @@
     </svg>
   </a>
   <div id="status-dot" aria-label="Node status"></div>
+  <a id="agent-hud" href="/dashboard" aria-live="polite" title="Open agent activity in Dashboard">
+    <span class="hud-dot"></span>
+    <span id="agent-hud-text">Agent ready</span>
+  </a>
   <div id="voice-halo"></div>
+  <div id="live-captions" aria-live="polite" aria-atomic="true">
+    <span id="cap-badge" class="cap-badge">LIVE</span><span id="cap-final"></span><span id="cap-interim" class="cap-interim"></span>
+  </div>
 
   <!-- Minimal 3-button zero-text dock with Genie hover reveal -->
   <div id="dock-hotspot" class="revealed">
@@ -978,7 +1146,7 @@
         <span class="core"></span>
       </button>
 
-      <button id="btn-voice" class="icon-btn" aria-label="Speak with AI companion">
+      <button id="btn-voice" title="While listening, say “Start a new session” to clear conversation context" class="icon-btn" aria-label="Speak with AI companion">
         <svg viewBox="0 0 24 24">
           <path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"></path>
           <path d="M19 11a7 7 0 0 1-14 0"></path>
@@ -1094,26 +1262,143 @@
       statusDot.className = mode || '';
     }
 
-    async function ensureCamera() {
-      if (mediaStream) return mediaStream;
+    let selectedVideoDeviceId = localStorage.getItem('fieldlog_video_source') || '';
+    let selectedPrimaryMicId = localStorage.getItem('fieldlog_primary_mic') || '';
+    let selectedAudioOutputId = localStorage.getItem('fieldlog_audio_output') || '';
+    let detectedVideoInputs = [];
+    let detectedAudioOutputs = [];
+
+    async function ensureCamera(forceReacquire = false) {
+      const hasLiveVideo = mediaStream && mediaStream.getVideoTracks().some((t) => t.readyState === 'live');
+      const hasLiveAudio = mediaStream && mediaStream.getAudioTracks().some((t) => t.readyState === 'live');
+      if (!forceReacquire && hasLiveVideo && hasLiveAudio) return mediaStream;
+      if (mediaStream) {
+        try { mediaStream.getTracks().forEach((t) => t.stop()); } catch (_) {}
+        mediaStream = null;
+      }
       let videoConstraint = { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } };
+      let audioConstraint = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
       try {
         const devices = await navigator.mediaDevices.enumerateDevices();
         const isBuiltIn = (d) => /macbook|built-in|facetime|internal/i.test(d.label || '');
         const cams = devices.filter((d) => d.kind === 'videoinput' && d.deviceId);
-        const preferredCam = cams.find((d) => isBuiltIn(d)) || cams[0];
+        const savedCam = selectedVideoDeviceId && cams.find((d) => d.deviceId === selectedVideoDeviceId);
+        const preferredCam = savedCam || cams.find((d) => isBuiltIn(d)) || cams[0];
         if (preferredCam) {
+          selectedVideoDeviceId = preferredCam.deviceId;
           videoConstraint = { deviceId: { ideal: preferredCam.deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } };
         }
+        const mics = devices.filter((d) => d.kind === 'audioinput' && d.deviceId);
+        const savedMic = selectedPrimaryMicId && mics.find((d) => d.deviceId === selectedPrimaryMicId);
+        if (savedMic) {
+          audioConstraint = { deviceId: { ideal: savedMic.deviceId }, echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+        }
       } catch (_) {}
-      mediaStream = await navigator.mediaDevices.getUserMedia({
-        video: videoConstraint,
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
-      });
+      try {
+        mediaStream = await navigator.mediaDevices.getUserMedia({
+          video: videoConstraint,
+          audio: audioConstraint
+        });
+      } catch (_) {
+        // Fallback to unconstrained default camera + mic if saved device was unplugged
+        mediaStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      }
+      // Auto-recover if macOS sleep/wake or device unplug kills a track
+      for (const track of mediaStream.getTracks()) {
+        track.addEventListener('ended', () => {
+          if (mediaStream && !mediaStream.getVideoTracks().some((t) => t.readyState === 'live')) {
+            setTimeout(() => ensureCamera(true).catch(() => {}), 800);
+          }
+        });
+      }
       preview.srcObject = mediaStream;
+      preview.play().catch(() => {});
       preview.classList.add('ready');
       refreshAudioInputDevices().catch(() => {});
       return mediaStream;
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        ensureCamera(false).catch(() => {});
+      }
+    });
+
+    async function switchVideoSource(deviceId) {
+      selectedVideoDeviceId = deviceId || '';
+      try { localStorage.setItem('fieldlog_video_source', selectedVideoDeviceId); } catch (_) {}
+      try {
+        const videoConstraint = deviceId
+          ? { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+          : { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } };
+        const fresh = await navigator.mediaDevices.getUserMedia({ video: videoConstraint, audio: false });
+        const newTrack = fresh.getVideoTracks()[0];
+        if (!newTrack) return;
+        if (mediaStream) {
+          for (const old of mediaStream.getVideoTracks()) {
+            mediaStream.removeTrack(old);
+            old.stop();
+          }
+          mediaStream.addTrack(newTrack);
+          preview.srcObject = mediaStream;
+        } else {
+          mediaStream = fresh;
+          preview.srcObject = mediaStream;
+          preview.classList.add('ready');
+        }
+        showAgentHud(`Camera: ${newTrack.label || 'Switched'}`, false, 2000);
+      } catch (err) {
+        showAgentHud(`Camera switch failed: ${err.message}`, true, 2600);
+      }
+      renderMixerPopover();
+    }
+
+    async function switchPrimaryMic(deviceId) {
+      selectedPrimaryMicId = deviceId || '';
+      try { localStorage.setItem('fieldlog_primary_mic', selectedPrimaryMicId); } catch (_) {}
+      try {
+        const audioConstraint = deviceId
+          ? { deviceId: { exact: deviceId }, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+          : { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+        const fresh = await navigator.mediaDevices.getUserMedia({ video: false, audio: audioConstraint });
+        const newTrack = fresh.getAudioTracks()[0];
+        if (!newTrack) return;
+        if (mediaStream) {
+          for (const old of mediaStream.getAudioTracks()) {
+            mediaStream.removeTrack(old);
+            old.stop();
+          }
+          mediaStream.addTrack(newTrack);
+        }
+        // Hot-swap live OpenAI Realtime WebRTC uplink mic without dropping the call!
+        if (realtimePc) {
+          const sender = realtimePc.getSenders().find((s) => s.track && s.track.kind === 'audio');
+          if (sender) {
+            const rtTrack = newTrack.clone();
+            await sender.replaceTrack(rtTrack);
+            if (realtimeMicTrack) realtimeMicTrack.stop();
+            realtimeMicTrack = rtTrack;
+          }
+        }
+        showAgentHud(`Mic: ${newTrack.label || 'Switched'}`, false, 2000);
+      } catch (err) {
+        showAgentHud(`Mic switch failed: ${err.message}`, true, 2600);
+      }
+      renderMixerPopover();
+    }
+
+    async function switchAudioOutput(deviceId) {
+      selectedAudioOutputId = deviceId || '';
+      try { localStorage.setItem('fieldlog_audio_output', selectedAudioOutputId); } catch (_) {}
+      if (realtimeAudioEl && typeof realtimeAudioEl.setSinkId === 'function' && deviceId) {
+        try {
+          await realtimeAudioEl.setSinkId(deviceId);
+          showAgentHud('Audio output switched', false, 1800);
+        } catch (err) {
+          showAgentHud(`Output switch failed: ${err.message}`, true, 2400);
+        }
+      }
+      renderMixerPopover();
     }
 
     function pickVideoMime() {
@@ -1232,7 +1517,9 @@
       if (audioCtx) {
         const at = audioCtx.currentTime;
         if (aiGainNode) aiGainNode.gain.setTargetAtTime(vb, at, 0.02);
-        if (realtimeGainNode) realtimeGainNode.gain.setTargetAtTime(vb, at, 0.02);
+      }
+      if (realtimeAudioEl) {
+        realtimeAudioEl.volume = Math.max(0.2, Math.min(1.0, vb / 1.7));
       }
     }
 
@@ -1246,11 +1533,23 @@
       try {
         const all = await navigator.mediaDevices.enumerateDevices();
         const rawMics = all.filter((d) => d.kind === 'audioinput' && d.deviceId);
-        // Deduplicate synthetic 'default'/'communications' aliases when specific physical devices exist
         const realMics = rawMics.filter((d) => d.deviceId !== 'default' && d.deviceId !== 'communications');
         detectedAudioInputs = realMics.length > 0 ? realMics : rawMics;
+        detectedVideoInputs = all.filter((d) => d.kind === 'videoinput' && d.deviceId);
+        detectedAudioOutputs = all.filter((d) => d.kind === 'audiooutput' && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications');
         renderMixerPopover();
       } catch (_) {}
+    }
+
+    const btnRefreshDevices = document.getElementById('btn-refresh-devices');
+    if (btnRefreshDevices) {
+      btnRefreshDevices.addEventListener('click', (e) => {
+        e.stopPropagation();
+        refreshAudioInputDevices();
+      });
+    }
+    if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+      navigator.mediaDevices.addEventListener('devicechange', () => refreshAudioInputDevices());
     }
 
     if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
@@ -1381,6 +1680,49 @@
         mixerList.appendChild(wrap);
       };
 
+      // --- SOURCE PICKER SECTION (Camera, Screen, Primary Voice Mic, Output) ---
+      const addDeviceSelect = (labelText, devices, currentId, defaultLabel, onPick) => {
+        const box = document.createElement('label');
+        box.style.cssText = 'display:grid;gap:4px;padding:6px 4px;font-size:11.5px;color:#cfe4da;';
+        const lbl = document.createElement('span');
+        lbl.textContent = labelText;
+        lbl.style.fontWeight = '600';
+        const sel = document.createElement('select');
+        sel.style.cssText = 'width:100%;max-width:100%;padding:5px 8px;border-radius:7px;border:1px solid rgba(255,255,255,0.14);background:rgba(10,16,14,0.92);color:#e6f2ec;font-size:11.5px;cursor:pointer;';
+        sel.add(new Option(defaultLabel, ''));
+        for (const d of devices) {
+          sel.add(new Option(d.label || `${d.kind} (${d.deviceId.slice(0, 6)})`, d.deviceId));
+        }
+        if (currentId && Array.from(sel.options).some((o) => o.value === currentId)) {
+          sel.value = currentId;
+        }
+        sel.onchange = () => onPick(sel.value);
+        box.append(lbl, sel);
+        mixerList.appendChild(box);
+      };
+
+      const activeVidId = mediaStream?.getVideoTracks?.()[0]?.getSettings?.()?.deviceId || selectedVideoDeviceId;
+      const activeMicId = mediaStream?.getAudioTracks?.()[0]?.getSettings?.()?.deviceId || selectedPrimaryMicId;
+      addDeviceSelect('📹 Video Source (Camera)', detectedVideoInputs, activeVidId, 'Auto (Default Camera)', switchVideoSource);
+      addDeviceSelect('🎙️ Primary Mic (Voice Assistant)', detectedAudioInputs, activeMicId, 'System Default Mic', switchPrimaryMic);
+      if (detectedAudioOutputs.length > 0 && typeof HTMLMediaElement !== 'undefined' && 'setSinkId' in HTMLMediaElement.prototype) {
+        addDeviceSelect('🔊 Audio Output (Speakers)', detectedAudioOutputs, selectedAudioOutputId, 'System Default Output', switchAudioOutput);
+      }
+
+      const screenToggleRow = document.createElement('label');
+      screenToggleRow.className = 'mixer-row';
+      const screenOn = Boolean(screenModeActive || (sysAudioState.native && sysAudioState.screenActive));
+      screenToggleRow.innerHTML = `<span>🖥 Screen Share + Camera PiP</span><input type="checkbox" ${screenOn ? 'checked' : ''} />`;
+      screenToggleRow.querySelector('input').addEventListener('change', () => {
+        if (btnScreen) btnScreen.click();
+        setTimeout(renderMixerPopover, 250);
+      });
+      mixerList.appendChild(screenToggleRow);
+
+      const srcDiv = document.createElement('div');
+      srcDiv.className = 'mixer-divider';
+      mixerList.appendChild(srcDiv);
+
       addSlider('🎙️ Microphones', 'micGain', '2.5');
       addSlider('🎧 System / Calls', 'sysGain', '1.5');
       addSlider(`🎵 Music Apps${musicPacketSeen ? ' (live)' : ''}`, 'musicGain', '1.0');
@@ -1414,12 +1756,32 @@
       if (mixerCfg.musicEnabled && sysOn) activeCount++;
       const sysRow = document.createElement('label');
       sysRow.className = 'mixer-row';
-      const sysStatusTag = sysAudioState.status && sysAudioState.status.startsWith('perm_needed')
+      const sysStatusTag = sysAudioState.status && sysAudioState.status.startsWith('perm_needed') && !sysAudioState.permPrompted
         ? ' (Grant Perm)'
         : '';
       sysRow.innerHTML = `<span>🎧 System Audio Bus${sysStatusTag}</span><input type="checkbox" ${sysOn ? 'checked' : ''} />`;
       sysRow.querySelector('input').addEventListener('change', () => toggleHeadphoneAudioSource());
       mixerList.appendChild(sysRow);
+
+      const callerRow = document.createElement('label');
+      callerRow.style.cssText = 'display:grid;gap:5px;padding:8px;font-size:12px';
+      callerRow.textContent = 'Phone on speaker · next recording';
+      const callerSelect = document.createElement('select');
+      callerSelect.style.maxWidth = '100%';
+      callerSelect.add(new Option('Off · normal mix', ''));
+      for (const dev of detectedAudioInputs) {
+        if (!disabledInputIds.has(dev.deviceId))
+          callerSelect.add(new Option(dev.label || 'Audio input', dev.deviceId));
+      }
+      if (mixerCfg.callerInput && !Array.from(callerSelect.options).some(o=>o.value===mixerCfg.callerInput))
+        callerSelect.add(new Option('Unavailable · choose another mic', mixerCfg.callerInput));
+      callerSelect.value = mixerCfg.callerInput || '';
+      callerSelect.onchange = () => {
+        mixerCfg.callerInput = callerSelect.value;
+        saveMixerCfg();
+      };
+      callerRow.append(callerSelect, 'Place the phone by this mic. It replaces Mac output on the right track. Keep a second mic enabled for yourself.');
+      mixerList.appendChild(callerRow);
 
       // 2. All detected physical microphones (Built-in + Bluetooth + iPhone/Phone + USB) simultaneously!
       for (const dev of detectedAudioInputs) {
@@ -1633,10 +1995,107 @@
       return f32;
     }
 
+    // --- LIVE CALLER TRANSCRIPTION (System Audio Bus 16kHz PCM -> RMS VAD -> /api/voice/transcribe-caller) ---
+    let callerSpeechChunks = [];
+    let callerSpeechSamples = 0;
+    let callerSilenceSamples = 0;
+    let callerSpeaking = false;
+    let callerFlushInFlight = false;
+    const CALLER_SR = 16000;
+    const CALLER_RMS_THRESH = 0.015;
+    const CALLER_MIN_SAMPLES = CALLER_SR * 0.65;   // >= 650ms speech
+    const CALLER_MAX_SAMPLES = CALLER_SR * 9.0;    // flush at 9s max
+    const CALLER_SILENCE_FLUSH = CALLER_SR * 0.85; // 850ms silence ends utterance
+
+    function encodeWav16kMono(chunks, totalSamples) {
+      const buf = new ArrayBuffer(44 + totalSamples * 2);
+      const v = new DataView(buf);
+      const ws = (off, str) => { for (let i = 0; i < str.length; i++) v.setUint8(off + i, str.charCodeAt(i)); };
+      ws(0, 'RIFF');
+      v.setUint32(4, 36 + totalSamples * 2, true);
+      ws(8, 'WAVE');
+      ws(12, 'fmt ');
+      v.setUint32(16, 16, true);
+      v.setUint16(20, 1, true);
+      v.setUint16(22, 1, true);
+      v.setUint32(24, CALLER_SR, true);
+      v.setUint32(28, CALLER_SR * 2, true);
+      v.setUint16(32, 2, true);
+      v.setUint16(34, 16, true);
+      ws(36, 'data');
+      v.setUint32(40, totalSamples * 2, true);
+      let off = 44;
+      for (const ch of chunks) {
+        for (let i = 0; i < ch.length; i++) {
+          const s = Math.max(-1, Math.min(1, ch[i]));
+          v.setInt16(off, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+          off += 2;
+        }
+      }
+      return buf;
+    }
+
+    async function flushCallerUtterance() {
+      if (callerFlushInFlight || callerSpeechSamples < CALLER_MIN_SAMPLES) {
+        callerSpeechChunks = [];
+        callerSpeechSamples = 0;
+        callerSilenceSamples = 0;
+        callerSpeaking = false;
+        return;
+      }
+      const chunks = callerSpeechChunks;
+      const total = callerSpeechSamples;
+      callerSpeechChunks = [];
+      callerSpeechSamples = 0;
+      callerSilenceSamples = 0;
+      callerSpeaking = false;
+      callerFlushInFlight = true;
+      try {
+        const wav = encodeWav16kMono(chunks, total);
+        const r = await fetch('/api/voice/transcribe-caller', {
+          method: 'POST',
+          headers: { 'Content-Type': 'audio/wav' },
+          body: wav,
+        });
+        if (r.ok) {
+          const d = await r.json();
+          if (d && d.text && d.text.trim()) {
+            showLiveCaption('caller', d.text.trim(), '', false);
+          }
+        }
+      } catch (_) {
+      } finally {
+        callerFlushInFlight = false;
+      }
+    }
+
+    function feedCallerTranscriber(f32) {
+      let sum = 0;
+      for (let i = 0; i < f32.length; i++) sum += f32[i] * f32[i];
+      const rms = Math.sqrt(sum / Math.max(1, f32.length));
+      if (rms >= CALLER_RMS_THRESH) {
+        callerSpeaking = true;
+        callerSilenceSamples = 0;
+        callerSpeechChunks.push(f32);
+        callerSpeechSamples += f32.length;
+        if (callerSpeechSamples >= CALLER_MAX_SAMPLES) {
+          flushCallerUtterance();
+        }
+      } else if (callerSpeaking) {
+        callerSpeechChunks.push(f32);
+        callerSpeechSamples += f32.length;
+        callerSilenceSamples += f32.length;
+        if (callerSilenceSamples >= CALLER_SILENCE_FLUSH) {
+          flushCallerUtterance();
+        }
+      }
+    }
+
     window.__fieldlogPushSystemAudio = function(b64) {
       if (!b64) return;
       try {
         const f32 = decodePcm16Base64(b64);
+        feedCallerTranscriber(f32);
         sysAudioQueue.push(f32);
         sysAudioQueueSamples += f32.length;
         while (sysAudioQueueSamples > MAX_SYS_QUEUE_SAMPLES && sysAudioQueue.length > 1) {
@@ -1747,7 +2206,8 @@
     async function buildRecordingStream(camStream) {
       teardownRecordingMixer();
       await refreshAudioInputDevices();
-      const useHeadphones = hasHeadphoneAudioSource();
+      const callerInput = mixerCfg.callerInput || '';
+      const useHeadphones = !callerInput && hasHeadphoneAudioSource();
 
       try {
         const Ctx = window.AudioContext || window.webkitAudioContext;
@@ -1778,7 +2238,7 @@
         micComp.connect(liveMicGainNode);
         liveMicGainNode.connect(micAnalyser);
         liveMicGainNode.connect(merger, 0, 0);
-        if (!useHeadphones) {
+        if (!useHeadphones && !callerInput) {
           liveMicGainNode.connect(merger, 0, 1);
         }
         mixerNodes.push(micBus, micHp, micComp, liveMicGainNode, micAnalyser);
@@ -1791,26 +2251,40 @@
             navigator.mediaDevices.getUserMedia({
               audio: {
                 deviceId: { exact: dev.deviceId },
-                echoCancellation: true,
-                noiseSuppression: true,
-                autoGainControl: true
+                echoCancellation: dev.deviceId !== callerInput,
+                noiseSuppression: dev.deviceId !== callerInput,
+                autoGainControl: dev.deviceId !== callerInput
               }
             }).catch(() => null)
           )
         );
-        for (const s of openedStreams) {
+        let callerTrack = null;
+        const recordedAudioSources = [];
+        for (const [i,s] of openedStreams.entries()) {
           if (!s || s.getAudioTracks().length === 0) continue;
           activeExtraMicStreams.push(s);
           const src = mixerCtx.createMediaStreamSource(s);
+          const lbl = enabledMics[i].label || s.getAudioTracks()[0].label || 'Mic';
+          if (enabledMics[i].deviceId === callerInput) {
+            callerTrack = s.getAudioTracks()[0];
+            src.connect(merger, 0, 1);
+            mixerNodes.push(src);
+            recordedAudioSources.push(`Caller (${lbl})`);
+            continue;
+          }
           src.connect(micBus);
           mixerNodes.push(src);
+          recordedAudioSources.push(lbl);
           connectedMics++;
         }
+        if (callerInput && (!callerTrack || callerTrack.readyState !== 'live' || !connectedMics))
+          throw new Error('Two live inputs required');
         // Fallback to primary camera mic track if no explicit device streams opened
         if (connectedMics === 0 && camStream.getAudioTracks().length > 0) {
           const fallbackSrc = mixerCtx.createMediaStreamSource(new MediaStream(camStream.getAudioTracks()));
           fallbackSrc.connect(micBus);
           mixerNodes.push(fallbackSrc);
+          recordedAudioSources.push(camStream.getAudioTracks()[0].label || 'Default Mic');
           connectedMics = 1;
         }
         // Normalize mic bus gain gently when multiple mics are active simultaneously
@@ -1820,6 +2294,7 @@
 
         // Channel 1 (Right): Headphone/System Audio Bus + Dedicated Auto-Ducked Music Apps Bus
         if (useHeadphones) {
+          recordedAudioSources.push('System Audio Bus');
           liveSysGainNode = mixerCtx.createGain();
           liveSysGainNode.gain.value = mixerCfg.sysGain;
           const sysAnalyser = mixerCtx.createAnalyser();
@@ -1934,6 +2409,20 @@
           duckMeterRaf = requestAnimationFrame(duckTick);
         }
 
+        // Also tap live OpenAI Realtime AI Voice stream into Channel 1 (Right) of the video recording
+        // (never connected to mixerCtx.destination so hardware AEC on <audio> stays 100% intact)
+        if (realtimeAudioEl && realtimeAudioEl.srcObject && realtimeAudioEl.srcObject.getAudioTracks().length > 0) {
+          try {
+            const aiSrc = mixerCtx.createMediaStreamSource(realtimeAudioEl.srcObject);
+            const aiGain = mixerCtx.createGain();
+            aiGain.gain.value = 1.0;
+            aiSrc.connect(aiGain);
+            aiGain.connect(merger, 0, 1);
+            mixerNodes.push(aiSrc, aiGain);
+            recordedAudioSources.push('AI Voice');
+          } catch (_) {}
+        }
+
         // Choose video source: Screen + Camera PiP canvas when Screen mode is ON, else Camera
         let videoTracks = camStream.getVideoTracks();
         if (screenModeActive && screenCanvas && screenCanvas.captureStream) {
@@ -1953,12 +2442,22 @@
         ];
         return {
           stream: new MediaStream(combinedTracks),
-          audioMode: useHeadphones ? 'mic+headphones' : (connectedMics > 1 ? 'multi-mic' : 'mic'),
+          audioMode: callerInput ? 'mic+caller' : useHeadphones ? 'mic+headphones' : (connectedMics > 1 ? 'multi-mic' : 'mic'),
+          audioSources: recordedAudioSources,
           videoBitrate: screenModeActive ? 8000000 : 1800000
         };
       } catch (_) {
         teardownRecordingMixer();
-        return { stream: camStream, audioMode: 'mic', videoBitrate: 1800000 };
+        if (callerInput) {
+          alert('Phone input unavailable. Enable two separate microphones or turn off Phone on speaker in the mixer.');
+          throw new Error('Phone input unavailable');
+        }
+        return {
+          stream: camStream,
+          audioMode: 'mic',
+          audioSources: [camStream.getAudioTracks()[0]?.label || 'Default Mic'],
+          videoBitrate: 1800000
+        };
       }
     }
 
@@ -1966,13 +2465,17 @@
     async function startRecording() {
       try {
         const camStream = await ensureCamera();
-        const { stream, audioMode, videoBitrate } = await buildRecordingStream(camStream);
+        const { stream, audioMode, audioSources, videoBitrate } = await buildRecordingStream(camStream);
         const mimeType = pickVideoMime();
 
         const res = await fetch('/api/entries', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ mime_type: mimeType.split(';')[0], audio_mode: audioMode })
+          body: JSON.stringify({
+            mime_type: mimeType.split(';')[0],
+            audio_mode: audioMode,
+            audio_sources: audioSources || []
+          })
         });
         if (!res.ok) throw new Error('create failed');
         const manifest = await res.json();
@@ -2017,6 +2520,7 @@
         recAura.classList.add('active');
         setStatus('recording');
         chime(520, 0.1);
+        if (captionsEnabled && !realtimePc) startLiveSpeechRec();
       } catch (_) {
         setStatus('error');
       }
@@ -2025,6 +2529,7 @@
     async function stopRecording() {
       if (!videoRecorder || !isRecording) return;
       isRecording = false;
+      stopLiveSpeechRec();
       btnRecord.classList.remove('recording');
       recAura.classList.remove('active');
       chime(360, 0.12);
@@ -2380,7 +2885,18 @@
             if (pending.length < 5 + len) break;
             const payload = pending.slice(5, 5 + len);
             pending = pending.slice(5 + len);
-            if (kind === 2) {
+            if (kind === 1) {
+              try {
+                const evt = JSON.parse(new TextDecoder().decode(payload));
+                if (evt.type === 'new_session') {
+                  announceFreshSession();
+                } else if (evt.type === 'transcript' && evt.text) {
+                  showLiveCaption('you', evt.text, '', false);
+                } else if (evt.type === 'sentence' && evt.text) {
+                  showLiveCaption('ai', evt.text, '', true);
+                }
+              } catch (_) {}
+            } else if (kind === 2) {
               await beginSpeakingState();
               schedulePcmChunk(payload);
             }
@@ -2406,9 +2922,281 @@
       }
     }
 
-    // Optional Ultra-Low-Latency OpenAI Realtime WebRTC mode (~400ms TTFA)
+    // --- LIVE TRANSCRIPTION / CAPTIONS ENGINE (Realtime WebRTC + Streaming PCM + Recording Web Speech) ---
+    const btnCaptions = document.getElementById('btn-captions');
+    const liveCaptionsEl = document.getElementById('live-captions');
+    const capBadgeEl = document.getElementById('cap-badge');
+    const capFinalEl = document.getElementById('cap-final');
+    const capInterimEl = document.getElementById('cap-interim');
+    let captionsEnabled = localStorage.getItem('fieldlog_live_captions') !== '0';
+    let captionFadeTimer = null;
+    let captionAccumRole = '';
+    let captionAccumText = '';
+    let liveSpeechRec = null;
+    let liveSpeechWanted = false;
+
+    function syncCaptionsBtn() {
+      if (btnCaptions) btnCaptions.classList.toggle('active', captionsEnabled);
+      if (!captionsEnabled && liveCaptionsEl) liveCaptionsEl.classList.remove('visible');
+    }
+    syncCaptionsBtn();
+
+    function showLiveCaption(role, finalText, interimText = '', append = false) {
+      if (!captionsEnabled || !liveCaptionsEl) return;
+      if (captionFadeTimer) { clearTimeout(captionFadeTimer); captionFadeTimer = null; }
+      if (append && captionAccumRole === role && finalText) {
+        captionAccumText = (captionAccumText + ' ' + finalText).trim();
+      } else if (finalText !== null && finalText !== undefined) {
+        captionAccumRole = role;
+        captionAccumText = String(finalText);
+      }
+      const displayFinal = captionAccumText.length > 220
+        ? '…' + captionAccumText.slice(-220).trimStart()
+        : captionAccumText;
+      const displayInterim = interimText ? (displayFinal ? ' ' + interimText : interimText) : '';
+      if (!displayFinal && !displayInterim) return;
+
+      liveCaptionsEl.classList.toggle('role-ai', role === 'ai');
+      if (capBadgeEl) capBadgeEl.textContent = role === 'ai' ? 'FIELDLOG' : (role === 'caller' ? 'CALLER' : (role === 'live' ? 'LIVE' : 'YOU'));
+      if (capFinalEl) capFinalEl.textContent = displayFinal;
+      if (capInterimEl) capInterimEl.textContent = displayInterim;
+      liveCaptionsEl.classList.add('visible');
+
+      captionFadeTimer = setTimeout(() => {
+        liveCaptionsEl.classList.remove('visible');
+      }, 6500);
+    }
+
+    function startLiveSpeechRec() {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR || liveSpeechRec) return;
+      liveSpeechWanted = true;
+      try {
+        const rec = new SR();
+        rec.continuous = true;
+        rec.interimResults = true;
+        rec.lang = 'en-US';
+        let sessionFinal = '';
+        rec.onresult = (ev) => {
+          let interim = '';
+          for (let i = ev.resultIndex; i < ev.results.length; i++) {
+            const txt = ev.results[i][0]?.transcript || '';
+            if (ev.results[i].isFinal) {
+              sessionFinal = (sessionFinal + ' ' + txt).trim();
+              if (sessionFinal.length > 260) sessionFinal = sessionFinal.slice(-220).trimStart();
+            } else {
+              interim += txt;
+            }
+          }
+          showLiveCaption(isRecording ? 'live' : 'you', sessionFinal, interim.trim(), false);
+        };
+        rec.onerror = (ev) => {
+          if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+            liveSpeechWanted = false;
+          }
+        };
+        rec.onend = () => {
+          liveSpeechRec = null;
+          if (liveSpeechWanted && captionsEnabled && !realtimePc) {
+            setTimeout(() => {
+              if (liveSpeechWanted && captionsEnabled && !realtimePc) startLiveSpeechRec();
+            }, 250);
+          }
+        };
+        rec.start();
+        liveSpeechRec = rec;
+      } catch (_) {
+        liveSpeechRec = null;
+      }
+    }
+
+    function stopLiveSpeechRec() {
+      liveSpeechWanted = false;
+      if (liveSpeechRec) {
+        try { liveSpeechRec.stop(); } catch (_) {}
+        liveSpeechRec = null;
+      }
+    }
+
+    function toggleLiveCaptions() {
+      captionsEnabled = !captionsEnabled;
+      localStorage.setItem('fieldlog_live_captions', captionsEnabled ? '1' : '0');
+      syncCaptionsBtn();
+      if (captionsEnabled) {
+        if (!realtimePc) startLiveSpeechRec();
+        showAgentHud('Live captions ON', false, 1600);
+      } else {
+        stopLiveSpeechRec();
+        showAgentHud('Live captions OFF', false, 1600);
+      }
+      return captionsEnabled;
+    }
+
+    if (btnCaptions) {
+      btnCaptions.addEventListener('click', () => {
+        chime(560, 0.05, 0.04);
+        toggleLiveCaptions();
+      });
+    }
+
+    // Live Agent Tool HUD helper
+    const agentHud = document.getElementById('agent-hud');
+    const agentHudText = document.getElementById('agent-hud-text');
+    let agentHudTimer = null;
+    function showAgentHud(label, isErr = false, persistMs = 0) {
+      if (!agentHud || !agentHudText) return;
+      if (agentHudTimer) { clearTimeout(agentHudTimer); agentHudTimer = null; }
+      agentHudText.textContent = label;
+      agentHud.classList.toggle('err', Boolean(isErr));
+      agentHud.classList.add('visible');
+      if (persistMs > 0) {
+        agentHudTimer = setTimeout(() => {
+          agentHud.classList.remove('visible');
+        }, persistMs);
+      }
+    }
+
+    // Execute client-side UI actions requested by the voice agent (`control_fieldlog`)
+    async function executeClientControlAction(args) {
+      const action = (args && args.action) || '';
+      switch (action) {
+        case 'start_recording':
+          if (!isRecording) await startRecording();
+          return { ok: true, output: 'Started video field log recording.' };
+        case 'stop_recording':
+          if (isRecording) await stopRecording();
+          return { ok: true, output: 'Stopped video field log recording and saved entry.' };
+        case 'toggle_screenshare':
+          if (btnScreen) btnScreen.click();
+          return { ok: true, output: 'Toggled screen recording mode.' };
+        case 'toggle_captions': {
+          const on = toggleLiveCaptions();
+          return { ok: true, output: on ? 'Enabled live transcription captions.' : 'Disabled live transcription captions.' };
+        }
+        case 'toggle_split_sidekick':
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.sidekickToggle) {
+            window.webkit.messageHandlers.sidekickToggle.postMessage({});
+          } else {
+            document.body.classList.toggle('sidekick-open');
+          }
+          return { ok: true, output: 'Toggled split sidekick view.' };
+        case 'switch_voice': {
+          const v = String((args && args.voice) || '').trim().toLowerCase();
+          if (!v) return { ok: false, output: 'Missing voice name.' };
+          mixerCfg.voiceName = v;
+          saveMixerCfg();
+          if (realtimeDc && realtimeDc.readyState === 'open') {
+            realtimeDc.send(JSON.stringify({
+              type: 'session.update',
+              session: { type: 'realtime', audio: { output: { voice: v } } }
+            }));
+          }
+          return { ok: true, output: `Switched voice to ${v}.` };
+        }
+        case 'open_dashboard':
+          window.open('/dashboard', '_blank');
+          return { ok: true, output: 'Opened FieldLog Dashboard.' };
+        case 'open_transcriptions':
+          window.open('/transcriptions', '_blank');
+          return { ok: true, output: 'Opened FieldLog Transcriptions.' };
+        case 'stop_voice':
+          setTimeout(() => window.fieldlogStopRealtime(), 1400);
+          return { ok: true, output: 'Ending voice session after this reply.' };
+        default:
+          return { ok: false, output: `Unknown UI action: ${action}` };
+      }
+    }
+
+    // Execute a server-side agent tool (prefers local Mac node in Cloud mode for workspace tools)
+    const LOCAL_WORKSPACE_TOOLS = new Set([
+      'list_dir', 'read_file', 'write_file', 'edit_file',
+      'search_code', 'git_status_diff', 'run_command', 'delegate_coding_task'
+    ]);
+    async function invokeAgentTool(toolName, args) {
+      if (toolName === 'control_fieldlog') {
+        const res = await executeClientControlAction(args);
+        return {
+          tool: toolName,
+          ok: res.ok,
+          output: res.output,
+          output_preview: res.output.slice(0, 280)
+        };
+      }
+      const payload = JSON.stringify({ tool: toolName, args: args || {} });
+      const endpoints = [];
+      if (isCloudOrigin() && LOCAL_WORKSPACE_TOOLS.has(toolName)) {
+        endpoints.push(`${LOCAL_NODE_BASE}/api/agent/tool`);
+      }
+      endpoints.push('/api/agent/tool');
+
+      let lastErr = 'Tool execution failed';
+      for (const ep of endpoints) {
+        try {
+          const r = await fetch(ep, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: payload
+          });
+          if (r.ok) return await r.json();
+          lastErr = `HTTP ${r.status}: ${await r.text()}`;
+        } catch (e) {
+          lastErr = e.message || String(e);
+        }
+      }
+      return {
+        tool: toolName,
+        ok: false,
+        output: `Error: ${lastErr}`,
+        output_preview: `Error: ${lastErr}`.slice(0, 280)
+      };
+    }
+
+    // Ultra-Low-Latency OpenAI Realtime WebRTC mode (~350ms TTFA) with full Agentic Tool-Calling DataChannel
     let realtimePc = null;
+    let realtimeDc = null;
     let realtimeAudioEl = null;
+    let realtimeMicTrack = null;
+    let realtimeUnmuteTimer = null;
+    let startingFresh = false;
+    function isNewSessionCommand(text) {
+      const words = text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+      return /^(?:(?:hey )?field ?log )?(?:please )?(?:start (?:a )?)?new (?:session|conversation|chat)(?: please)?$/.test(words);
+    }
+
+    function announceFreshSession() {
+      clearTimeout(captionFadeTimer);
+      captionAccumText = captionAccumRole = '';
+      capFinalEl.textContent = capInterimEl.textContent = '';
+      liveCaptionsEl.classList.remove('visible');
+      showAgentHud('New session · Listening', false, 2600);
+      chime(770, 0.13, 0.05);
+    }
+
+    async function restartVoiceConversation() {
+      if (startingFresh) return;
+      startingFresh = true;
+      window.fieldlogStopRealtime();
+      setVoiceUI('thinking');
+      try {
+        const r = await fetch('/api/voice/reset', {method:'POST', signal:AbortSignal.timeout(8000)});
+        if (!r.ok) throw Error('Reset unavailable');
+        try {
+          await window.fieldlogStartRealtime();
+        } catch (_) {
+          window.fieldlogStopRealtime();
+          voiceSessionActive = true;
+          await startVoiceListenTurn();
+        }
+        announceFreshSession();
+      } catch (_) {
+        window.fieldlogStopRealtime();
+        voiceSessionActive = false;
+        showAgentHud('Could not resume · tap the mic to retry', true, 4500);
+      } finally {
+        startingFresh = false;
+      }
+    }
+
     window.fieldlogStartRealtime = async function() {
       if (realtimePc) return { active: true };
       const vParam = encodeURIComponent(getSelectedVoice());
@@ -2420,30 +3208,217 @@
 
       const pc = new RTCPeerConnection();
       realtimePc = pc;
+      // Play remote WebRTC audio directly via <audio> (NOT AudioContext) so WebKit/browser
+      // hardware AEC receives the far-end reference signal and cancels speaker echo.
       realtimeAudioEl = document.createElement('audio');
       realtimeAudioEl.autoplay = true;
-      pc.ontrack = async (e) => {
+      realtimeAudioEl.playsInline = true;
+      realtimeAudioEl.muted = false;
+      realtimeAudioEl.volume = Math.max(0.2, Math.min(1.0, getVoiceBoostGain() / 1.7));
+      realtimeAudioEl.style.display = 'none';
+      document.body.appendChild(realtimeAudioEl);
+      pc.ontrack = (e) => {
+        if (pc !== realtimePc) return;
         realtimeAudioEl.srcObject = e.streams[0];
-        try {
-          if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-          if (audioCtx.state === 'suspended') await audioCtx.resume();
-          const rtSrc = audioCtx.createMediaStreamSource(e.streams[0]);
-          realtimeGainNode = audioCtx.createGain();
-          realtimeGainNode.gain.setValueAtTime(getVoiceBoostGain(), audioCtx.currentTime);
-          const rtLimiter = audioCtx.createDynamicsCompressor();
-          rtLimiter.threshold.setValueAtTime(-3, audioCtx.currentTime);
-          rtLimiter.ratio.setValueAtTime(12, audioCtx.currentTime);
-          rtSrc.connect(realtimeGainNode);
-          realtimeGainNode.connect(rtLimiter);
-          rtLimiter.connect(audioCtx.destination);
-          realtimeAudioEl.muted = true;
-        } catch (_) {
-          realtimeAudioEl.muted = false;
+        realtimeAudioEl.play().catch(() => {});
+      };
+
+      // Stop standalone SpeechRecognition while Realtime WebRTC handles transcription natively
+      stopLiveSpeechRec();
+      // OpenAI Realtime Events DataChannel for live tool calls, transcripts & HUD status
+      const dc = pc.createDataChannel('oai-events');
+      realtimeDc = dc;
+      let rtUserTranscript = '';
+      let rtUserInterim = '';
+      let rtAssistantTranscript = '';
+      let rtTurnTools = [];
+      let rtPendingCalls = 0;
+      let rtAiSpeaking = false;
+      let rtSawOutputAudioStart = false;
+
+      const setRealtimeMicMuted = (muted) => {
+        if (realtimeMicTrack) {
+          realtimeMicTrack.enabled = !muted;
+        }
+      };
+
+      const cancelPendingUnmute = () => {
+        if (realtimeUnmuteTimer) {
+          clearTimeout(realtimeUnmuteTimer);
+          realtimeUnmuteTimer = null;
+        }
+      };
+
+      const scheduleMicUnmute = (delayMs) => {
+        cancelPendingUnmute();
+        realtimeUnmuteTimer = setTimeout(() => {
+          realtimeUnmuteTimer = null;
+          rtAiSpeaking = false;
+          rtSawOutputAudioStart = false;
+          if (dc.readyState === 'open') {
+            try { dc.send(JSON.stringify({ type: 'input_audio_buffer.clear' })); } catch (_) {}
+          }
+          setRealtimeMicMuted(false);
+          if (realtimePc === pc && rtPendingCalls === 0) {
+            setVoiceUI('listening');
+          }
+        }, delayMs);
+      };
+
+      const freshConnection = startingFresh;
+      dc.onopen = () => {
+        if (pc !== realtimePc) return;
+        setVoiceUI('listening');
+        if (!freshConnection) showAgentHud('Agentic Voice · Ready', false, 1800);
+      };
+
+      dc.onmessage = async (ev) => {
+        if (pc !== realtimePc) return;
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch (_) { return; }
+        const type = msg.type || '';
+
+        if (type === 'input_audio_buffer.speech_started') {
+          if (rtAiSpeaking) {
+            rtAiSpeaking = false;
+            rtSawOutputAudioStart = false;
+            if (dc.readyState === 'open') {
+              try { dc.send(JSON.stringify({ type: 'response.cancel' })); } catch (_) {}
+              try { dc.send(JSON.stringify({ type: 'output_audio_buffer.clear' })); } catch (_) {}
+            }
+          }
+          rtUserInterim = '';
+          setVoiceUI('listening');
+        } else if (type === 'conversation.item.input_audio_transcription.delta') {
+          if (msg.delta) {
+            rtUserInterim += msg.delta;
+            showLiveCaption('you', '', rtUserInterim.trim(), false);
+          }
+        } else if (type === 'conversation.item.input_audio_transcription.completed') {
+          if (msg.transcript && msg.transcript.trim()) {
+            if (isNewSessionCommand(msg.transcript)) {
+              await restartVoiceConversation();
+              return;
+            }
+            rtUserTranscript = msg.transcript.trim();
+            rtUserInterim = '';
+            showLiveCaption('you', rtUserTranscript, '', false);
+          }
+        } else if (
+          type === 'output_audio_buffer.started' ||
+          type === 'response.audio.delta' ||
+          type === 'response.output_audio.delta'
+        ) {
+          // Keep uplink mic live for instant full-duplex barge-in (hardware AEC cancels speaker echo)
+          if (type === 'output_audio_buffer.started') rtSawOutputAudioStart = true;
+          cancelPendingUnmute();
+          rtAiSpeaking = true;
+          setRealtimeMicMuted(false);
+          setVoiceUI('speaking');
+        } else if (
+          type === 'output_audio_buffer.stopped' ||
+          type === 'output_audio_buffer.cleared'
+        ) {
+          rtAiSpeaking = false;
+          rtSawOutputAudioStart = false;
+          if (realtimePc === pc && rtPendingCalls === 0) {
+            setVoiceUI('listening');
+          }
+        } else if (type === 'response.audio_transcript.delta' || type === 'response.output_audio_transcript.delta') {
+          if (msg.delta) {
+            rtAssistantTranscript += msg.delta;
+            showLiveCaption('ai', rtAssistantTranscript, '', false);
+          }
+        } else if (type === 'response.audio_transcript.done' || type === 'response.output_audio_transcript.done') {
+          if (msg.transcript && msg.transcript.trim()) {
+            rtAssistantTranscript = msg.transcript.trim();
+            showLiveCaption('ai', rtAssistantTranscript, '', false);
+          }
+        } else if (type === 'response.function_call_arguments.done') {
+          const toolName = msg.name || '';
+          const callId = msg.call_id || '';
+          let args = {};
+          try { args = JSON.parse(msg.arguments || '{}'); } catch (_) {}
+
+          rtPendingCalls += 1;
+          setVoiceUI('thinking');
+          showAgentHud(`Running ${toolName}…`, false, 0);
+
+          const result = await invokeAgentTool(toolName, args);
+          if (pc !== realtimePc) return;
+          rtTurnTools.push({
+            tool: toolName,
+            args,
+            ok: Boolean(result.ok),
+            output_preview: result.output_preview || ''
+          });
+          showAgentHud(
+            result.ok ? `${toolName} done` : `${toolName} failed`,
+            !result.ok,
+            2400
+          );
+
+          if (dc.readyState === 'open') {
+            dc.send(JSON.stringify({
+              type: 'conversation.item.create',
+              item: {
+                type: 'function_call_output',
+                call_id: callId,
+                output: String(result.output || '')
+              }
+            }));
+            rtPendingCalls = Math.max(0, rtPendingCalls - 1);
+            if (rtPendingCalls === 0) {
+              dc.send(JSON.stringify({ type: 'response.create' }));
+            }
+          } else {
+            rtPendingCalls = Math.max(0, rtPendingCalls - 1);
+          }
+        } else if (type === 'response.done') {
+          if (rtPendingCalls === 0) {
+            if (rtUserTranscript || rtAssistantTranscript || rtTurnTools.length) {
+              const logBody = {
+                prompt: rtUserTranscript || '(voice)',
+                reply: rtAssistantTranscript || '',
+                tools_used: rtTurnTools,
+                model: 'gpt-realtime'
+              };
+              rtUserTranscript = '';
+              rtAssistantTranscript = '';
+              rtTurnTools = [];
+              fetch('/api/agent/realtime-log', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(logBody)
+              }).catch(() => {});
+            }
+            if (!rtAiSpeaking) {
+              setRealtimeMicMuted(false);
+              setVoiceUI('listening');
+            } else if (!rtSawOutputAudioStart) {
+              // Fallback if WebRTC output_audio_buffer.stopped does not fire
+              scheduleMicUnmute(1200);
+            } else if (!realtimeUnmuteTimer) {
+              // Safety watchdog so mic never stays muted indefinitely
+              scheduleMicUnmute(8000);
+            }
+          }
         }
       };
 
       const stream = await ensureCamera();
-      stream.getAudioTracks().forEach((track) => pc.addTrack(track, stream));
+      const rawAudioTrack = stream.getAudioTracks()[0];
+      if (!rawAudioTrack) throw new Error('Microphone track unavailable');
+      // Clone the mic track so echo-guard muting during AI playback never mutes video recording
+      realtimeMicTrack = rawAudioTrack.clone();
+      try {
+        await realtimeMicTrack.applyConstraints({
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true
+        });
+      } catch (_) {}
+      pc.addTrack(realtimeMicTrack, new MediaStream([realtimeMicTrack]));
 
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
@@ -2457,18 +3432,35 @@
       });
       if (!sdpRes.ok) throw new Error('Realtime WebRTC SDP handshake failed');
       await pc.setRemoteDescription({ type: 'answer', sdp: await sdpRes.text() });
-      setVoiceUI('speaking');
-      return { active: true, mode: 'webrtc-realtime' };
+      setVoiceUI('listening');
+      return { active: true, mode: 'webrtc-realtime-agentic' };
     };
     window.fieldlogStopRealtime = function() {
+      if (realtimeUnmuteTimer) {
+        clearTimeout(realtimeUnmuteTimer);
+        realtimeUnmuteTimer = null;
+      }
+      if (realtimeMicTrack) {
+        try { realtimeMicTrack.stop(); } catch (_) {}
+        realtimeMicTrack = null;
+      }
+      if (realtimeDc) {
+        try { realtimeDc.close(); } catch (_) {}
+        realtimeDc = null;
+      }
       if (realtimePc) {
         try { realtimePc.close(); } catch (_) {}
         realtimePc = null;
       }
       if (realtimeAudioEl) {
-        realtimeAudioEl.srcObject = null;
+        try {
+          realtimeAudioEl.pause();
+          realtimeAudioEl.srcObject = null;
+          realtimeAudioEl.remove();
+        } catch (_) {}
         realtimeAudioEl = null;
       }
+      if (agentHud) agentHud.classList.remove('visible');
       setVoiceUI('idle');
     };
 
@@ -2488,6 +3480,7 @@
     }
 
     async function toggleVoice() {
+      if (startingFresh) return;
       if (realtimePc) {
         window.fieldlogStopRealtime();
         chime(340, 0.09, 0.05);
@@ -2677,6 +3670,7 @@
     // --- TRANSPORT-AGNOSTIC WEBRTC CALL BY NODE ID ---
     const remoteVideo = document.getElementById('remote-video');
     const callBar = document.getElementById('call-bar');
+    const callStatusPill = document.getElementById('call-status-pill');
     const btnCallAccept = document.getElementById('btn-call-accept');
     const btnCallHangup = document.getElementById('btn-call-hangup');
 
@@ -2685,13 +3679,43 @@
     let activeCallId = null;
     let activePeerId = null;
     let pendingIncomingOffer = null;
+    let pendingRemoteIce = [];
+    let disconnectGraceTimer = null;
     let signalRelayUrl = localStorage.getItem('fieldlog_signal_relay') || '';
+
+    function setCallStatus(text, isError = false) {
+      if (!callStatusPill) return;
+      if (!text) {
+        callStatusPill.style.display = 'none';
+        return;
+      }
+      callStatusPill.textContent = text;
+      callStatusPill.style.borderColor = isError ? 'rgba(248,113,113,0.7)' : 'rgba(16,185,129,0.5)';
+      callStatusPill.style.color = isError ? '#fecaca' : '#e6f2ec';
+      callStatusPill.style.display = 'inline-block';
+    }
+
+    async function flushPendingRemoteIce(pc, callId) {
+      if (!pc || !pc.remoteDescription) return;
+      const keep = [];
+      for (const item of pendingRemoteIce) {
+        if (item.call_id === callId) {
+          await pc.addIceCandidate(new RTCIceCandidate(item.candidate)).catch(() => {});
+        } else {
+          keep.push(item);
+        }
+      }
+      pendingRemoteIce = keep;
+    }
 
     function createPeerConnection(peerId, callId) {
       const pc = new RTCPeerConnection({
+        iceCandidatePoolSize: 4,
         iceServers: [
           { urls: 'stun:stun.l.google.com:19302' },
-          { urls: 'stun:stun1.l.google.com:19302' }
+          { urls: 'stun:stun1.l.google.com:19302' },
+          { urls: 'stun:stun2.l.google.com:19302' },
+          { urls: 'stun:stun.cloudflare.com:3478' }
         ]
       });
 
@@ -2715,12 +3739,39 @@
         if (ev.streams && ev.streams[0]) {
           remoteVideo.srcObject = ev.streams[0];
           remoteVideo.classList.add('active');
+          remoteVideo.play().catch(() => {});
           preview.classList.add('pip');
+          setCallStatus('Connected');
+        }
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        const s = pc.iceConnectionState;
+        if (s === 'checking') setCallStatus('Connecting (ICE)…');
+        else if (s === 'connected' || s === 'completed') {
+          if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
+          setCallStatus('Connected');
+        } else if (s === 'failed') {
+          setCallStatus('ICE failed (NAT/firewall)', true);
         }
       };
 
       pc.onconnectionstatechange = () => {
-        if (['disconnected', 'failed', 'closed'].includes(pc.connectionState)) {
+        const st = pc.connectionState;
+        if (st === 'connected') {
+          if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
+          setCallStatus('Connected');
+        } else if (st === 'disconnected') {
+          setCallStatus('Reconnecting…');
+          if (!disconnectGraceTimer) {
+            disconnectGraceTimer = setTimeout(() => {
+              disconnectGraceTimer = null;
+              if (activePc === pc && pc.connectionState === 'disconnected') {
+                endActiveCall(false);
+              }
+            }, 8000);
+          }
+        } else if (st === 'failed' || st === 'closed') {
           endActiveCall(false);
         }
       };
@@ -2728,19 +3779,27 @@
     }
 
     async function startOutgoingCall(peerId, relayOverride) {
+      if (activePc) endActiveCall(true);
       if (relayOverride !== undefined && relayOverride !== null) {
         signalRelayUrl = relayOverride;
       }
+      const cleanPeer = peerId.replace(/^fl:/, '').trim();
+      if (!cleanPeer) return;
+      callBar.classList.add('open');
+      btnCallAccept.style.display = 'none';
+      setCallStatus('Calling ' + cleanPeer.slice(0, 8) + '…');
+
       const stream = await ensureCamera();
-      activePeerId = peerId.replace(/^fl:/, '').trim();
+      activePeerId = cleanPeer;
       activeCallId = 'call_' + Date.now();
+      pendingRemoteIce = [];
       activePc = createPeerConnection(activePeerId, activeCallId);
       stream.getTracks().forEach((t) => activePc.addTrack(t, stream));
 
       const offer = await activePc.createOffer();
       await activePc.setLocalDescription(offer);
 
-      await fetch('/api/signal/sign', {
+      const resp = await fetch('/api/signal/sign', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2751,17 +3810,22 @@
           relay_url: signalRelayUrl || null
         })
       });
-
-      callBar.classList.add('open');
-      btnCallAccept.style.display = 'none';
+      if (!resp.ok) {
+        const msg = await resp.text().catch(() => resp.statusText);
+        setCallStatus('Signal failed: ' + (msg || resp.status), true);
+        return;
+      }
+      setCallStatus('Ringing ' + cleanPeer.slice(0, 8) + '…');
       chime(580, 0.12, 0.06);
     }
+    window.fieldlogStartCall = (peerId, relay) => startOutgoingCall(peerId, relay);
 
     async function acceptIncomingCall() {
       if (!pendingIncomingOffer) return;
       const env = pendingIncomingOffer;
       pendingIncomingOffer = null;
       btnCallAccept.style.display = 'none';
+      setCallStatus('Answering…');
 
       const stream = await ensureCamera();
       activePeerId = env.from_id;
@@ -2770,10 +3834,11 @@
       stream.getTracks().forEach((t) => activePc.addTrack(t, stream));
 
       await activePc.setRemoteDescription(new RTCSessionDescription(env.payload));
+      await flushPendingRemoteIce(activePc, activeCallId);
       const answer = await activePc.createAnswer();
       await activePc.setLocalDescription(answer);
 
-      await fetch('/api/signal/sign', {
+      const resp = await fetch('/api/signal/sign', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2784,10 +3849,16 @@
           relay_url: signalRelayUrl || null
         })
       });
+      if (!resp.ok) {
+        setCallStatus('Answer signal failed', true);
+        return;
+      }
+      setCallStatus('Connecting…');
       chime(660, 0.1, 0.06);
     }
 
     function endActiveCall(notifyPeer = true) {
+      if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
       if (notifyPeer && activePeerId && activeCallId) {
         fetch('/api/signal/sign', {
           method: 'POST',
@@ -2808,11 +3879,13 @@
       activeCallId = null;
       activePeerId = null;
       pendingIncomingOffer = null;
+      pendingRemoteIce = [];
       remoteVideo.srcObject = null;
       remoteVideo.classList.remove('active');
       preview.classList.remove('pip');
       callBar.classList.remove('open');
       btnCallAccept.style.display = 'none';
+      setCallStatus('');
     }
 
     btnCallAccept.addEventListener('click', acceptIncomingCall);
@@ -2832,11 +3905,18 @@
             activeCallId = env.call_id;
             callBar.classList.add('open');
             btnCallAccept.style.display = 'flex';
+            setCallStatus('Incoming: ' + (env.from_id || '').slice(0, 8) + '…');
             chime(720, 0.14, 0.07);
           } else if (env.kind === 'answer' && activePc && env.call_id === activeCallId) {
             await activePc.setRemoteDescription(new RTCSessionDescription(env.payload));
-          } else if (env.kind === 'ice' && activePc && env.call_id === activeCallId) {
-            await activePc.addIceCandidate(new RTCIceCandidate(env.payload)).catch(() => {});
+            await flushPendingRemoteIce(activePc, activeCallId);
+            setCallStatus('Connecting…');
+          } else if (env.kind === 'ice') {
+            if (activePc && activePc.remoteDescription && env.call_id === activeCallId) {
+              await activePc.addIceCandidate(new RTCIceCandidate(env.payload)).catch(() => {});
+            } else if (!activeCallId || env.call_id === activeCallId) {
+              pendingRemoteIce.push({ call_id: env.call_id, candidate: env.payload });
+            }
           } else if (env.kind === 'hangup' && env.call_id === activeCallId) {
             endActiveCall(false);
           }
@@ -2901,6 +3981,29 @@
         myNodeId = info.node_id || '';
         if (!signalRelayUrl && info.signal_url) signalRelayUrl = info.signal_url;
         setStatus('');
+
+        // Out of Credits HUD flag indicator
+        const renderCreditsHud = (flag) => {
+          let pill = document.getElementById('hud-out-of-credits');
+          if (flag && flag.active) {
+            if (!pill) {
+              pill = document.createElement('a');
+              pill.id = 'hud-out-of-credits';
+              pill.href = '/dashboard';
+              pill.style.cssText = 'position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:900;padding:6px 14px;border-radius:999px;background:rgba(220,38,38,0.92);color:#fff;font:700 11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:0.08em;text-transform:uppercase;text-decoration:none;border:1px solid rgba(254,202,202,0.7);';
+              document.body.appendChild(pill);
+            }
+            const prov = flag.provider ? ` (${flag.provider})` : '';
+            pill.textContent = `OUT OF CREDITS${prov} · LOCAL MODE`;
+            pill.style.display = 'inline-block';
+          } else if (pill) {
+            pill.style.display = 'none';
+          }
+        };
+        renderCreditsHud(info.out_of_credits || (info.voice && info.voice.out_of_credits));
+        setInterval(() => {
+          fetch('/api/credits/flag').then((r) => r.ok ? r.json() : null).then((f) => { if (f) renderCreditsHud(f); }).catch(() => {});
+        }, 15000);
         if (info.entries_count > 0) btnVault.classList.add('has-logs');
         else if (isCloudOrigin()) {
           fetch(`${LOCAL_NODE_BASE}/api/node/info`).then((r) => r.ok ? r.json() : null).then((li) => {
@@ -2934,7 +4037,7 @@
         overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(5,7,6,0.92);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);display:grid;place-items:center;padding:24px;font-family:-apple-system,BlinkMacSystemFont,Inter,sans-serif;color:#f2f5ef;';
         overlay.innerHTML = `
           <form id="fl-auth-form" style="width:min(340px,100%);background:#0e120f;border:1px solid rgba(208,255,121,0.28);border-radius:16px;padding:24px;display:flex;flex-direction:column;gap:12px;box-shadow:0 24px 64px rgba(0,0,0,0.7);">
-            <div style="font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:#d0ff79;font-family:ui-monospace,monospace;">FieldLog · Quick Sign-In</div>
+            <div style="font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:#d0ff79;font-family:ui-monospace,monospace;"><img src="/signal-bloom.png" width="30" height="30" alt="" style="flex:none;object-fit:contain"> FieldLog · Quick Sign-In</div>
             <div style="font-size:20px;font-weight:600;letter-spacing:-0.02em;">Enter your email</div>
             <div style="font-size:12.5px;color:#9aa396;line-height:1.45;">Approved emails sign in instantly — no passcode required.</div>
             <input id="fl-email" type="email" required placeholder="you@email.com" autocomplete="email" style="background:#070908;border:1px solid rgba(255,255,255,0.16);border-radius:8px;padding:11px 12px;color:#fff;font-size:14px;outline:none;">

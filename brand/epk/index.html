@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FIELDLOG — Electronic Press Kit (Apollo Telemetry Edition)</title>
+  <title>FIELDLOG — Electronic Press Kit (Signal Bloom Edition)</title>
   <style>
     :root {
       --bg: #0B0D10;
@@ -345,12 +345,14 @@
 
     .dag-ok { color: var(--cyan); }
   </style>
+<link rel="icon" type="image/png" href="/signal-bloom.png">
+<style>:root{--bloom:linear-gradient(115deg,#ffef24 4%,#ff721e 28%,#ff1555 56%,#ff159e 71%,#424aff 97%)} .topbar,.header{border-image:var(--bloom) 1;border-bottom-width:2px;border-bottom-style:solid} .brand,.logo{color:#fff1d6}</style>
 </head>
 <body>
   <header>
     <div class="brand-tag">
-      <span class="dot"></span>
-      <span>FIELDLOG // EPK · APOLLO TELEMETRY</span>
+      <img src="/signal-bloom.png" width="30" height="30" alt="" style="flex:none;object-fit:contain">
+      <span>FIELDLOG // EPK · SIGNAL BLOOM</span>
     </div>
     <div class="nav">
       <a href="/dashboard" class="btn">Node Dashboard</a>
@@ -359,6 +361,12 @@
   </header>
 
   <main>
+    <section style="display:flex;gap:30px;align-items:center;flex-wrap:wrap;background:#020107;padding:5%;border-radius:20px">
+      <img style="width:min(340px,100%)" src="/api/brand/logos/signal-bloom.png" alt="FieldLog">
+      <div style="flex:1;min-width:185px"><h1>Signal Bloom</h1><p>Three bands form the F. A voice waveform cuts through the center.</p>
+      <a class="btn" download href="/api/brand/logos/signal-bloom.png">Full logo</a>
+      <a class="btn" download href="/api/brand/logos/signal-bloom-mark.png">Transparent mark</a>
+      <a class="btn" download href="/api/brand/logos/AppIcon.icns">Mac icon</a></div></section>
     <section class="hero">
       <div class="kinetic-wrap">
         <canvas id="kinetic-canvas" width="1920" height="1080"></canvas>
@@ -379,7 +387,7 @@
       </div>
       <div class="hero-foot">
         <p class="lead" style="margin-bottom:0;font-size:13px;">
-          <strong>Kinetic Editorial Typography · Apollo Telemetry Edition</strong> — deterministic hash glyph locking, discrete row reflow, articulated camera-eye, and warm-to-cool spectral sweep.
+          <strong>Kinetic Editorial Typography · Signal Bloom Edition</strong> — deterministic hash glyph locking, discrete row reflow, articulated camera-eye, and warm-to-cool spectral sweep.
         </p>
         <div class="node-pill">
           <span>LIVE NODE ID:</span>
@@ -389,12 +397,12 @@
     </section>
 
     <section>
-      <h2><span>01 // EPK PALETTE — DIRECTION C: APOLLO TELEMETRY &amp; TITANIUM OXIDE</span><span>CLICK TO COPY HEX</span></h2>
+      <h2><span>01 // EPK PALETTE — SIGNAL BLOOM</span><span>CLICK TO COPY HEX</span></h2>
       <div class="palette-grid" id="palette-grid"></div>
     </section>
 
     <section>
-      <h2><span>02 // 10 ARCHITECTURAL LOGO OPTIONS (L01–L10)</span><span>CLICK ANY MARK TO DOWNLOAD SVG</span></h2>
+      <h2><span>02 // 10 ARCHIVED LOGO STUDIES (L01–L10)</span><span>CLICK ANY MARK TO DOWNLOAD SVG</span></h2>
       <div class="logo-grid" id="logo-grid"></div>
     </section>
 
@@ -440,14 +448,7 @@
   </main>
 
   <script>
-    const SWATCHES = [
-      { name: 'Space Matte', hex: '#0B0D10' },
-      { name: 'Anodized Titanium', hex: '#1E242B' },
-      { name: 'Telemetry Amber', hex: '#F59E0B' },
-      { name: 'Comms Cyan', hex: '#38BDF8' },
-      { name: 'Lunar White', hex: '#F4F6F8' },
-      { name: 'Panel Steel', hex: '#7C8794' }
-    ];
+    const SWATCHES = [{"name": "Ink", "hex": "#07060E"}, {"name": "Ivory", "hex": "#FFF1D6"}, {"name": "Solar", "hex": "#FFEF24"}, {"name": "Tangerine", "hex": "#FF721E"}, {"name": "Pulse", "hex": "#FF1555"}, {"name": "Cobalt", "hex": "#424AFF"}];
 
     const pGrid = document.getElementById('palette-grid');
     for (const s of SWATCHES) {
@@ -460,7 +461,7 @@
 
     const LOGOS = [
       {
-        id: 'L01', featured: true, name: 'The Chip Log Wedge',
+        id: 'L01', featured: false, name: 'The Chip Log Wedge',
         root: '16th-c. maritime chip-log wedge + 3 knot ticks + Telemetry Amber apex',
         svg: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><path d="M50 14 L84 78 A44 44 0 0 1 16 78 Z" fill="none" stroke="#F4F6F8" stroke-width="4" stroke-linejoin="round"/><line x1="50" y1="30" x2="50" y2="74" stroke="#38BDF8" stroke-width="2.5" stroke-dasharray="4 6"/><circle cx="50" cy="24" r="6" fill="#F59E0B"/></svg>`
       },
@@ -470,7 +471,7 @@
         svg: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><circle cx="50" cy="50" r="34" fill="none" stroke="#38BDF8" stroke-width="3"/><line x1="50" y1="8" x2="50" y2="26" stroke="#F4F6F8" stroke-width="3"/><line x1="50" y1="74" x2="50" y2="92" stroke="#F4F6F8" stroke-width="3"/><line x1="8" y1="50" x2="26" y2="50" stroke="#F4F6F8" stroke-width="3"/><line x1="74" y1="50" x2="92" y2="50" stroke="#F4F6F8" stroke-width="3"/><circle cx="58" cy="42" r="9" fill="#F59E0B"/></svg>`
       },
       {
-        id: 'L03', featured: true, name: 'Merkle Filmstrip',
+        id: 'L03', featured: false, name: 'Merkle Filmstrip',
         root: '3 stacked Rolodex file-log bars linked by a SHA-256 hash spine',
         svg: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><line x1="22" y1="16" x2="22" y2="84" stroke="#38BDF8" stroke-width="3.5" stroke-linecap="round"/><rect x="30" y="18" width="52" height="16" rx="5" fill="#1E242B" stroke="#F4F6F8" stroke-width="3"/><rect x="30" y="42" width="52" height="16" rx="5" fill="#1E242B" stroke="#F4F6F8" stroke-width="3"/><rect x="30" y="66" width="52" height="16" rx="5" fill="#1E242B" stroke="#F59E0B" stroke-width="3"/><circle cx="22" cy="26" r="4" fill="#F4F6F8"/><circle cx="22" cy="50" r="4" fill="#F4F6F8"/><circle cx="22" cy="74" r="4.5" fill="#F59E0B"/></svg>`
       },
@@ -485,7 +486,7 @@
         svg: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><path d="M10 52 H28 L38 28 L50 76 L62 34 L72 52 H90" fill="none" stroke="#38BDF8" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="50" cy="52" r="5" fill="#F59E0B"/></svg>`
       },
       {
-        id: 'L06', featured: true, name: "Surveyor's Benchmark",
+        id: 'L06', featured: false, name: "Surveyor's Benchmark",
         root: 'USGS brass/titanium mountain survey disc with radial ticks',
         svg: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><circle cx="50" cy="50" r="38" fill="none" stroke="#F4F6F8" stroke-width="3.5"/><circle cx="50" cy="50" r="28" fill="none" stroke="#7C8794" stroke-width="2" stroke-dasharray="3 7"/><polygon points="50,30 68,64 32,64" fill="none" stroke="#38BDF8" stroke-width="3.5" stroke-linejoin="round"/><circle cx="50" cy="53" r="4.5" fill="#F59E0B"/></svg>`
       },
@@ -505,7 +506,7 @@
         svg: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><circle cx="26" cy="26" r="7" fill="#F4F6F8"/><circle cx="50" cy="26" r="7" fill="#F4F6F8"/><circle cx="74" cy="26" r="7" fill="#38BDF8"/><circle cx="26" cy="50" r="7" fill="#F4F6F8"/><circle cx="50" cy="50" r="7" fill="#F4F6F8"/><circle cx="74" cy="50" r="7" fill="#F59E0B"/><circle cx="26" cy="74" r="7" fill="#F4F6F8"/><circle cx="50" cy="74" r="4" fill="#1E242B"/><circle cx="74" cy="74" r="4" fill="#1E242B"/></svg>`
       },
       {
-        id: 'L10', featured: true, name: 'The Sovereign Seal',
+        id: 'L10', featured: false, name: 'The Sovereign Seal',
         root: "Captain's octagonal wax seal + Ed25519 key ring for metal cards",
         svg: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><polygon points="34,14 66,14 86,34 86,66 66,86 34,86 14,66 14,34" fill="none" stroke="#F4F6F8" stroke-width="3.5"/><circle cx="50" cy="50" r="18" fill="none" stroke="#38BDF8" stroke-width="3.5" stroke-dasharray="28 10"/><circle cx="50" cy="50" r="6" fill="#F59E0B"/></svg>`
       }
@@ -539,7 +540,7 @@
       document.getElementById('epk-node-id').textContent = 'fl:' + liveNodeHex;
     });
 
-    // === KINETIC EDITORIAL TYPOGRAPHY ENGINE (APOLLO TELEMETRY EDITION) ===
+    // === KINETIC EDITORIAL TYPOGRAPHY ENGINE (SIGNAL BLOOM EDITION) ===
     // Implements technique-library mechanisms:
     //  - Seeded integer-hash glyph locking in pre-measured stable glyph slots
     //  - Sparse discrete row relocations + continuous horizontal settling
@@ -636,7 +637,7 @@
         // Top-left & bottom-left Apollo microtext coordinates
         targetCtx.font = `500 ${Math.round(18 * scale)}px ui-monospace, "IBM Plex Mono", Menlo, monospace`;
         targetCtx.fillStyle = '#7C8794';
-        targetCtx.fillText(`FIELDLOG // APOLLO TELEMETRY  F${String(frameIdx).padStart(2, '0')}/${TOTAL_FRAMES}`, 144 * scale, 108 * scale);
+        targetCtx.fillText(`FIELDLOG // SIGNAL BLOOM  F${String(frameIdx).padStart(2, '0')}/${TOTAL_FRAMES}`, 144 * scale, 108 * scale);
         targetCtx.fillText(`NODE fl:${liveNodeHex.slice(0, 24)}...  ED25519 · SHA-256 · ZERO-TEXT`, 144 * scale, 996 * scale);
 
         // Top-right glowing Comms Cyan scan reticle

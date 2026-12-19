@@ -55,7 +55,7 @@
       "id": "L08",
       "name": "Aperture Ledger",
       "historical_root": "Naturalist's field notebook spine meeting a 6-blade cinema lens",
-      "visual": "Hexagonal lens aperture enclosing an open vertical book crease — sight and record unified.",
+      "visual": "Hexagonal lens aperture enclosing an open vertical book crease \u2014 sight and record unified.",
       "best_for": "Editorial EPK, documentary & journalism partnerships"
     },
     {
@@ -69,8 +69,14 @@
       "id": "L10",
       "name": "The Sovereign Seal (Ed25519)",
       "historical_root": "Captain's wax seal + cryptographic public-key fingerprint",
-      "visual": "Bold octagonal geometric seal with a split inner ring — looks unmistakably official etched onto black metal.",
+      "visual": "Bold octagonal geometric seal with a split inner ring \u2014 looks unmistakably official etched onto black metal.",
       "best_for": "VIP metal Node Cards, flagship billboard centerpiece"
     }
-  ]
+  ],
+  "primary": {
+    "name": "Signal Bloom",
+    "mark": "signal-bloom-mark.png",
+    "lockup": "signal-bloom.png",
+    "icon": "AppIcon.icns"
+  }
 }
