@@ -9,9 +9,11 @@ use std::env;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::RwLock;
+use crate::proc_supervisor::{ProcessCategory, ProcessSupervisor};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -64,9 +66,23 @@ for raw_line in sys.stdin:
 "#;
 
 struct WarmKokoroWorker {
+    supervisor_id: String,
     _child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+}
+
+impl Drop for WarmKokoroWorker {
+    fn drop(&mut self) {
+        if !self.supervisor_id.is_empty() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let id = std::mem::take(&mut self.supervisor_id);
+                handle.spawn(async move {
+                    ProcessSupervisor::global().mark_exited(&id, None).await;
+                });
+            }
+        }
+    }
 }
 
 const SYSTEM_PROMPT: &str = "You are FieldLog, a warm, calm, thoughtful voice-only journal companion. \
@@ -522,7 +538,8 @@ impl VoiceEngine {
             };
         }
 
-        let out = Command::new(&self.isolate_python)
+        let out = ProcessSupervisor::global()
+            .command(ProcessCategory::VoiceStt, "speech-isolate", &self.isolate_python)
             .arg(&self.isolate_script)
             .arg(input_wav)
             .arg(output_wav)
@@ -632,26 +649,26 @@ impl VoiceEngine {
             (None, false) => String::new(),
         };
 
-        let mut cmd = Command::new(&self.ffmpeg_bin);
-        cmd.args(["-y", "-i", combined.to_str().unwrap(), "-vn"]);
+        let mut cmd = ProcessSupervisor::global()
+            .command(ProcessCategory::Media, "ffmpeg-extract-audio", &self.ffmpeg_bin)
+            .args(["-y", "-i", combined.to_str().unwrap(), "-vn"]);
         if !af.is_empty() {
-            cmd.args(["-af", &af]);
+            cmd = cmd.args(["-af", &af]);
         }
-        cmd.args([
-            "-ar",
-            "16000",
-            "-ac",
-            "1",
-            "-c:a",
-            "pcm_s16le",
-            "-f",
-            "segment",
-            "-segment_time",
-            "300",
-            pattern.to_str().unwrap(),
-        ]);
-
         let ff_out = cmd
+            .args([
+                "-ar",
+                "16000",
+                "-ac",
+                "1",
+                "-c:a",
+                "pcm_s16le",
+                "-f",
+                "segment",
+                "-segment_time",
+                "300",
+                pattern.to_str().unwrap(),
+            ])
             .output()
             .await
             .context("failed to execute ffmpeg for video transcription")?;
@@ -680,7 +697,12 @@ impl VoiceEngine {
         static QUEUE: Mutex<()> = Mutex::const_new(());
         let _turn = QUEUE.lock().await;
         let models = Self::speaker_runtime();
-        let result = Command::new(models.join("runtime/bin/python"))
+        let result = ProcessSupervisor::global()
+            .command(
+                ProcessCategory::VoiceStt,
+                "speaker-diarization",
+                models.join("runtime/bin/python"),
+            )
             .arg("-I").arg("-c").arg(include_str!("speakers.py"))
             .arg(source).arg(&models).arg(if dual { "1" } else { "0" })
             .arg(&self.ffmpeg_bin).arg(&self.whisper_bin)
@@ -864,10 +886,11 @@ impl VoiceEngine {
             let raw_in = tmp_dir.join("input.bin");
             tokio::fs::write(&raw_in, audio_bytes).await?;
 
-            let mut ff_cmd = Command::new(&self.ffmpeg_bin);
-            ff_cmd.args(["-y", "-i", raw_in.to_str().unwrap()]);
+            let mut ff_cmd = ProcessSupervisor::global()
+                .command(ProcessCategory::Media, "ffmpeg-stt-transcode", &self.ffmpeg_bin)
+                .args(["-y", "-i", raw_in.to_str().unwrap()]);
             if self.music_separation_enabled {
-                ff_cmd.args(["-af", "highpass=f=100,lowpass=f=7600"]);
+                ff_cmd = ff_cmd.args(["-af", SPEECH_ISOLATION_AF]);
             }
             let ff_status = ff_cmd
                 .args([
@@ -946,7 +969,8 @@ impl VoiceEngine {
         tokio::fs::write(&raw_in, audio_bytes).await?;
 
         // 1. Convert browser WebM/Opus/MP4 audio to 16kHz mono PCM WAV
-        let ff_status = Command::new(&self.ffmpeg_bin)
+        let ff_status = ProcessSupervisor::global()
+            .command(ProcessCategory::Media, "ffmpeg-voice-transcode", &self.ffmpeg_bin)
             .args([
                 "-y",
                 "-i",
@@ -1314,29 +1338,30 @@ impl VoiceEngine {
             }
         };
 
-        let mut cmd = Command::new(&self.whisper_bin);
-        cmd.args([
-            "-m",
-            model.to_str().unwrap(),
-            "-f",
-            wav_path.to_str().unwrap(),
-            "--no-timestamps",
-            "-np",
-            "-nth",
-            "0.65",
-            "-et",
-            "2.4",
-            "-tp",
-            "0.0",
-            "-bs",
-            "1",
-            "-bo",
-            "1",
-            "-t",
-            "8",
-        ]);
+        let mut cmd = ProcessSupervisor::global()
+            .command(ProcessCategory::VoiceStt, "whisper-cli", &self.whisper_bin)
+            .args([
+                "-m",
+                model.to_str().unwrap(),
+                "-f",
+                wav_path.to_str().unwrap(),
+                "--no-timestamps",
+                "-np",
+                "-nth",
+                "0.65",
+                "-et",
+                "2.4",
+                "-tp",
+                "0.0",
+                "-bs",
+                "1",
+                "-bo",
+                "1",
+                "-t",
+                "8",
+            ]);
         if !self.stt_language.eq_ignore_ascii_case("auto") {
-            cmd.args(["-l", &self.stt_language]);
+            cmd = cmd.args(["-l", &self.stt_language]);
         }
         let out = cmd
             .output()
@@ -1514,14 +1539,15 @@ impl VoiceEngine {
             .kokoro_model_dir
             .as_ref()
             .ok_or_else(|| anyhow!("kokoro models dir not found"))?;
-        let mut child = Command::new(py)
+        let (supervisor_id, mut child) = ProcessSupervisor::global()
+            .command(ProcessCategory::VoiceTts, "kokoro-warm-worker", py)
             .arg("-u")
             .arg("-c")
             .arg(KOKORO_WORKER_PY)
             .arg(model_dir)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()
             .context("failed to spawn warm kokoro worker")?;
@@ -1536,6 +1562,7 @@ impl VoiceEngine {
                 .ok_or_else(|| anyhow!("missing kokoro worker stdout"))?,
         );
         Ok(WarmKokoroWorker {
+            supervisor_id,
             _child: child,
             stdin,
             stdout,
@@ -1581,7 +1608,8 @@ impl VoiceEngine {
 
     async fn synthesize_speech(&self, text: &str, out_wav: &Path) -> Result<()> {
         // Primary local: Kokoro-82M via kokoro-say -v <voice> -o <out.wav> <text>
-        let kokoro_res = Command::new(&self.kokoro_bin)
+        let kokoro_res = ProcessSupervisor::global()
+            .command(ProcessCategory::VoiceTts, "kokoro-tts", &self.kokoro_bin)
             .args([
                 "-v",
                 &self.kokoro_voice,
@@ -1603,7 +1631,8 @@ impl VoiceEngine {
         }
 
         // Fallback 1 (Linux IoT): espeak-ng
-        if let Ok(out) = Command::new("espeak-ng")
+        if let Ok(out) = ProcessSupervisor::global()
+            .command(ProcessCategory::VoiceTts, "espeak-ng-tts", "espeak-ng")
             .args(["-w", out_wav.to_str().unwrap(), text])
             .output()
             .await
@@ -1614,7 +1643,8 @@ impl VoiceEngine {
         }
 
         // Fallback 2 (macOS): say -> wav
-        let out = Command::new("say")
+        let out = ProcessSupervisor::global()
+            .command(ProcessCategory::VoiceTts, "macos-say-tts", "say")
             .args([
                 "--data-format=LEI16@22050",
                 "-o",

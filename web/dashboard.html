@@ -841,6 +841,217 @@
       border-color: rgba(239, 68, 68, 0.6);
       color: #fecaca;
     }
+
+    /* Live Activity Pill & Processes Audit Drawer */
+    .activity-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      font-family: var(--mono);
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--muted);
+      cursor: pointer;
+      transition: border-color 0.18s ease, background 0.18s ease, color 0.18s ease, box-shadow 0.25s ease;
+      max-width: 280px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .activity-pill:hover {
+      border-color: rgba(16, 185, 129, 0.45);
+      color: var(--text);
+    }
+    .activity-pill.active {
+      color: #34d399;
+      border-color: rgba(16, 185, 129, 0.45);
+      background: rgba(16, 185, 129, 0.14);
+    }
+    .activity-pill.flash {
+      box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.55), 0 0 16px rgba(16, 185, 129, 0.45);
+    }
+    .activity-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #4b5e54;
+      flex-shrink: 0;
+    }
+    .activity-pill.active .activity-dot {
+      background: #34d399;
+      box-shadow: 0 0 8px var(--emerald);
+      animation: procPulse 1.6s infinite ease-in-out;
+    }
+    @keyframes procPulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.82); }
+    }
+    .proc-drawer {
+      position: fixed;
+      top: 56px;
+      right: 0;
+      bottom: 0;
+      width: 430px;
+      max-width: 96vw;
+      background: #0a100e;
+      border-left: 1px solid rgba(16, 185, 129, 0.28);
+      box-shadow: -12px 0 36px rgba(0, 0, 0, 0.65);
+      display: flex;
+      flex-direction: column;
+      z-index: 60;
+      transform: translateX(0);
+      transition: transform 0.2s ease, opacity 0.18s ease;
+    }
+    .proc-drawer.hidden {
+      transform: translateX(105%);
+      opacity: 0;
+      pointer-events: none;
+    }
+    .proc-drawer-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 12px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+    .proc-drawer-title {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+      font-weight: 650;
+      color: var(--text);
+    }
+    .proc-filters {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      background: #0c1311;
+      overflow-x: auto;
+      flex-shrink: 0;
+    }
+    .proc-filter-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 4px 9px;
+      border-radius: 6px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .proc-filter-btn:hover { color: var(--text); border-color: rgba(255,255,255,0.2); }
+    .proc-filter-btn.active {
+      color: #34d399;
+      background: rgba(16, 185, 129, 0.15);
+      border-color: rgba(16, 185, 129, 0.45);
+    }
+    .proc-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .proc-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 3px solid #4b5e54;
+      border-radius: 10px;
+      padding: 9px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: box-shadow 0.25s ease, border-color 0.2s ease;
+    }
+    .proc-card.running { border-left-color: var(--emerald); }
+    .proc-card.failed { border-left-color: #ef4444; }
+    .proc-card.killed { border-left-color: var(--amber); }
+    .proc-card.flash {
+      box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.55), 0 0 18px rgba(16, 185, 129, 0.25);
+    }
+    .proc-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .proc-card-title {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      font-weight: 650;
+      font-size: 12px;
+      color: var(--text);
+    }
+    .proc-card-title span.label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .proc-badge {
+      font-family: var(--mono);
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: rgba(255,255,255,0.06);
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+    .proc-badge.running { background: rgba(16,185,129,0.16); color: #34d399; }
+    .proc-badge.failed { background: rgba(239,68,68,0.16); color: #fca5a5; }
+    .proc-badge.killed { background: rgba(245,158,11,0.16); color: #fcd34d; }
+    .proc-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--muted);
+    }
+    .proc-cmd {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: #a9c5b7;
+      background: #060a08;
+      border: 1px solid rgba(255,255,255,0.06);
+      border-radius: 6px;
+      padding: 4px 7px;
+      overflow-x: auto;
+      white-space: nowrap;
+    }
+    .proc-tail {
+      background: #050807;
+      border: 1px solid rgba(255,255,255,0.07);
+      border-radius: 6px;
+      padding: 6px 8px;
+      max-height: 140px;
+      overflow-y: auto;
+      font-family: var(--mono);
+      font-size: 10.5px;
+      line-height: 1.38;
+    }
+    .proc-line { white-space: pre-wrap; word-break: break-word; color: #cde2d7; }
+    .proc-line.stderr { color: #fca5a5; }
+    .proc-empty {
+      color: var(--muted);
+      font-size: 12px;
+      padding: 24px 12px;
+      text-align: center;
+      line-height: 1.5;
+    }
   </style>
 <link rel="icon" type="image/png" href="/signal-bloom.png">
 <style>:root{--bloom:linear-gradient(115deg,#ffef24 4%,#ff721e 28%,#ff1555 56%,#ff159e 71%,#424aff 97%)} .topbar,.header{border-image:var(--bloom) 1;border-bottom-width:2px;border-bottom-style:solid} .brand,.logo{color:#fff1d6}.brand{gap:7px}.brand img{width:25px;height:25px}body{background-color:#07060d}@media(max-width:460px){.brand img{width:20px;height:20px}.brand{gap:4px}}</style>
@@ -852,6 +1063,11 @@
       <span>FieldLog Node</span>
     </div>
     <div class="top-actions">
+      <button id="activity-pill" class="activity-pill" title="Toggle Live Processes &amp; Audit Drawer">
+        <span class="activity-dot"></span>
+        <span id="activity-pill-text">Idle (0 running)</span>
+      </button>
+      <button id="btn-stop-all-procs" class="btn danger" style="display:none;" title="Kill all running subprocesses">Stop All</button>
       <button id="btn-credits-flag" class="btn" title="Toggle Out of Credits local-only mode">Credits OK</button>
       <a href="/epk" class="btn">EPK</a>
       <a href="/transcriptions" class="btn">Transcriptions</a>
@@ -1086,6 +1302,30 @@
     <button id="modal-close" class="btn">Close</button>
     <video id="modal-video" controls playsinline></video>
   </div>
+
+  <aside id="proc-drawer" class="proc-drawer hidden" aria-label="Live Processes & Audit Drawer">
+    <div class="proc-drawer-head">
+      <div class="proc-drawer-title">
+        <span class="pulse-dot"></span>
+        <span>Live Processes &amp; Audit</span>
+        <span id="proc-drawer-count" class="proc-badge">0 running</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <button id="btn-drawer-stop-all" class="btn danger" style="display:none;padding:4px 9px;">Stop All</button>
+        <button id="btn-close-proc-drawer" class="btn" style="padding:4px 9px;" title="Close drawer">×</button>
+      </div>
+    </div>
+    <div class="proc-filters">
+      <button class="proc-filter-btn active" data-filter="all">All</button>
+      <button class="proc-filter-btn" data-filter="agent">Agent/Shell</button>
+      <button class="proc-filter-btn" data-filter="bg">Background</button>
+      <button class="proc-filter-btn" data-filter="voice">Voice/ML</button>
+      <button class="proc-filter-btn" data-filter="skydive">Skydive/OS</button>
+    </div>
+    <div id="proc-list" class="proc-list">
+      <div class="proc-empty">Connecting to live process supervisor…</div>
+    </div>
+  </aside>
 
   <script>
     const fmtBytes = (b) => {
@@ -2486,6 +2726,324 @@
 
     loadContactsAndProfile();
     loadAll();
+
+    // --- Live Activity Pill + Live Processes & Audit Drawer (/api/processes/stream) ---
+    (function initProcessVisibility() {
+      const drawer = document.getElementById('proc-drawer');
+      const pill = document.getElementById('activity-pill');
+      const pillText = document.getElementById('activity-pill-text');
+      const btnStopAllTop = document.getElementById('btn-stop-all-procs');
+      const btnStopAllDrawer = document.getElementById('btn-drawer-stop-all');
+      const btnCloseDrawer = document.getElementById('btn-close-proc-drawer');
+      const procListEl = document.getElementById('proc-list');
+      const procDrawerCount = document.getElementById('proc-drawer-count');
+      const filterBtns = Array.from(document.querySelectorAll('.proc-filter-btn'));
+
+      const procs = new Map();
+      let activeFilter = 'all';
+      let procEs = null;
+      let flashTimer = null;
+      const recentlySpawned = new Set();
+
+      function escHtml(s) {
+        return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      }
+
+      function getLocalToken() {
+        return (
+          window.__fieldlogLocalToken ||
+          new URLSearchParams(window.location.search).get('token') ||
+          localStorage.getItem('fieldlog_local_token') ||
+          ''
+        );
+      }
+
+      function authHeaders(extra = {}) {
+        const tok = getLocalToken();
+        return tok ? Object.assign({ 'X-FieldLog-Local-Token': tok }, extra) : extra;
+      }
+
+      function categoryBucket(cat) {
+        const c = String(cat || '').toLowerCase();
+        if (['agent_shell', 'agy', 'gh', 'git', 'search', 'context_palace'].includes(c)) return 'agent';
+        if (c === 'bg_task') return 'bg';
+        if (['voice_stt', 'voice_tts', 'vad', 'media'].includes(c)) return 'voice';
+        if (['skydive', 'system'].includes(c)) return 'skydive';
+        return 'agent';
+      }
+
+      function fmtElapsed(startedAt, endedAt) {
+        const startMs = startedAt ? Date.parse(startedAt) : NaN;
+        if (Number.isNaN(startMs)) return '0s';
+        const endMs = endedAt ? Date.parse(endedAt) : Date.now();
+        const sec = Math.max(0, Math.floor((endMs - startMs) / 1000));
+        if (sec < 60) return `${sec}s`;
+        const m = Math.floor(sec / 60);
+        const s = sec % 60;
+        if (m < 60) return `${m}m ${s}s`;
+        const h = Math.floor(m / 60);
+        return `${h}h ${m % 60}m`;
+      }
+
+      function flashActivityPill() {
+        pill.classList.remove('flash');
+        void pill.offsetWidth;
+        pill.classList.add('flash');
+        clearTimeout(flashTimer);
+        flashTimer = setTimeout(() => pill.classList.remove('flash'), 1200);
+      }
+
+      function updateActivitySummary() {
+        const running = Array.from(procs.values()).filter((p) => p.status === 'running');
+        const count = running.length;
+        pill.classList.toggle('active', count > 0);
+        btnStopAllTop.style.display = count > 0 ? 'inline-flex' : 'none';
+        btnStopAllDrawer.style.display = count > 0 ? 'inline-flex' : 'none';
+        procDrawerCount.textContent = `${count} running`;
+        if (count === 0) {
+          pillText.textContent = 'Idle (0 running)';
+        } else {
+          const names = [];
+          for (const p of running) {
+            const nm = (p.label || p.program || p.category || 'proc').trim();
+            if (nm && !names.includes(nm)) names.push(nm);
+            if (names.length >= 3) break;
+          }
+          const extra = running.length > names.length ? ` +${running.length - names.length}` : '';
+          pillText.textContent = `${count} running: ${names.join(', ')}${extra}`;
+        }
+      }
+
+      function renderProcessList() {
+        updateActivitySummary();
+        const all = Array.from(procs.values()).sort((a, b) => {
+          const aRun = a.status === 'running' ? 0 : 1;
+          const bRun = b.status === 'running' ? 0 : 1;
+          if (aRun !== bRun) return aRun - bRun;
+          return Date.parse(b.started_at || 0) - Date.parse(a.started_at || 0);
+        });
+        const filtered = activeFilter === 'all'
+          ? all
+          : all.filter((p) => categoryBucket(p.category) === activeFilter);
+
+        if (!filtered.length) {
+          procListEl.innerHTML = `<div class="proc-empty">No ${activeFilter === 'all' ? '' : 'matching '}processes tracked yet.<br/>Subprocesses spawned by FieldLog will appear here live.</div>`;
+          return;
+        }
+
+        procListEl.innerHTML = '';
+        for (const p of filtered) {
+          const card = document.createElement('div');
+          const status = p.status || 'running';
+          card.className = `proc-card ${status}${recentlySpawned.has(p.id) ? ' flash' : ''}`;
+          card.dataset.procId = p.id;
+
+          const head = document.createElement('div');
+          head.className = 'proc-card-head';
+
+          const title = document.createElement('div');
+          title.className = 'proc-card-title';
+          title.innerHTML = `<span class="label">${escHtml(p.label || p.program || p.id)}</span><span class="proc-badge">${escHtml(p.category || 'system')}</span>`;
+
+          const right = document.createElement('div');
+          right.style.cssText = 'display:flex;align-items:center;gap:5px;flex-shrink:0;';
+          const stBadge = document.createElement('span');
+          stBadge.className = `proc-badge ${status}`;
+          stBadge.textContent = status === 'running'
+            ? 'RUNNING'
+            : (p.exit_code !== null && p.exit_code !== undefined ? `${status.toUpperCase()} (${p.exit_code})` : status.toUpperCase());
+          right.appendChild(stBadge);
+
+          if (status === 'running') {
+            const killBtn = document.createElement('button');
+            killBtn.className = 'btn danger';
+            killBtn.style.padding = '3px 8px';
+            killBtn.style.fontSize = '11px';
+            killBtn.textContent = 'Kill';
+            killBtn.addEventListener('click', async () => {
+              killBtn.disabled = true;
+              killBtn.textContent = '…';
+              try {
+                await fetch(`/api/processes/${encodeURIComponent(p.id)}/kill`, {
+                  method: 'POST',
+                  headers: authHeaders(),
+                });
+              } catch (_) {}
+            });
+            right.appendChild(killBtn);
+          }
+
+          head.append(title, right);
+          card.appendChild(head);
+
+          const meta = document.createElement('div');
+          meta.className = 'proc-meta';
+          const pidText = p.pid ? `PID ${p.pid}` : 'PID —';
+          const elapsedSpan = document.createElement('span');
+          elapsedSpan.className = 'proc-elapsed';
+          elapsedSpan.dataset.started = p.started_at || '';
+          elapsedSpan.dataset.ended = p.ended_at || '';
+          elapsedSpan.textContent = `⏱ ${fmtElapsed(p.started_at, p.ended_at)}`;
+          meta.innerHTML = `<span>${escHtml(pidText)}</span>`;
+          meta.appendChild(elapsedSpan);
+          if (p.cwd) {
+            const cwdSpan = document.createElement('span');
+            cwdSpan.textContent = String(p.cwd).replace(/^\/Users\/[^/]+/, '~');
+            meta.appendChild(cwdSpan);
+          }
+          card.appendChild(meta);
+
+          const cmdLine = [p.program || '', ...(Array.isArray(p.args) ? p.args : [])].filter(Boolean).join(' ');
+          if (cmdLine) {
+            const cmdEl = document.createElement('div');
+            cmdEl.className = 'proc-cmd';
+            cmdEl.textContent = cmdLine;
+            card.appendChild(cmdEl);
+          }
+
+          const tail = Array.isArray(p.output_tail) ? p.output_tail : [];
+          if (tail.length) {
+            const tailEl = document.createElement('div');
+            tailEl.className = 'proc-tail';
+            for (const entry of tail.slice(-80)) {
+              const ln = document.createElement('div');
+              ln.className = `proc-line ${entry.stream === 'stderr' ? 'stderr' : 'stdout'}`;
+              ln.textContent = entry.line || '';
+              tailEl.appendChild(ln);
+            }
+            card.appendChild(tailEl);
+            requestAnimationFrame(() => { tailEl.scrollTop = tailEl.scrollHeight; });
+          }
+
+          procListEl.appendChild(card);
+        }
+      }
+
+      async function killAllProcs() {
+        btnStopAllTop.disabled = true;
+        btnStopAllDrawer.disabled = true;
+        try {
+          await fetch('/api/processes/kill-all', { method: 'POST', headers: authHeaders() });
+        } catch (_) {
+        } finally {
+          btnStopAllTop.disabled = false;
+          btnStopAllDrawer.disabled = false;
+        }
+      }
+
+      btnStopAllTop.addEventListener('click', (e) => { e.stopPropagation(); killAllProcs(); });
+      btnStopAllDrawer.addEventListener('click', killAllProcs);
+      pill.addEventListener('click', () => {
+        drawer.classList.toggle('hidden');
+        if (!drawer.classList.contains('hidden')) renderProcessList();
+      });
+      btnCloseDrawer.addEventListener('click', () => drawer.classList.add('hidden'));
+
+      filterBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          activeFilter = btn.getAttribute('data-filter') || 'all';
+          filterBtns.forEach((b) => b.classList.toggle('active', b === btn));
+          renderProcessList();
+        });
+      });
+
+      function applyProcessEvent(ev) {
+        if (!ev || !ev.type) return;
+        if (ev.type === 'spawned' && ev.process) {
+          const p = Object.assign({ output_tail: [] }, ev.process);
+          procs.set(p.id, p);
+          recentlySpawned.add(p.id);
+          setTimeout(() => recentlySpawned.delete(p.id), 1500);
+          flashActivityPill();
+          renderProcessList();
+        } else if (ev.type === 'output' && ev.id) {
+          const p = procs.get(ev.id);
+          if (p) {
+            if (!Array.isArray(p.output_tail)) p.output_tail = [];
+            p.output_tail.push({ stream: ev.stream || 'stdout', line: ev.line || '', ts: ev.ts || '' });
+            if (p.output_tail.length > 100) p.output_tail.shift();
+            if (!drawer.classList.contains('hidden')) {
+              const card = procListEl.querySelector(`[data-proc-id="${CSS.escape(p.id)}"]`);
+              if (card) {
+                let tailEl = card.querySelector('.proc-tail');
+                if (!tailEl) {
+                  tailEl = document.createElement('div');
+                  tailEl.className = 'proc-tail';
+                  card.appendChild(tailEl);
+                }
+                const ln = document.createElement('div');
+                ln.className = `proc-line ${ev.stream === 'stderr' ? 'stderr' : 'stdout'}`;
+                ln.textContent = ev.line || '';
+                tailEl.appendChild(ln);
+                while (tailEl.childNodes.length > 80) tailEl.removeChild(tailEl.firstChild);
+                tailEl.scrollTop = tailEl.scrollHeight;
+                return;
+              }
+            }
+          }
+        } else if (ev.type === 'exited' && ev.id) {
+          const p = procs.get(ev.id);
+          if (p) {
+            p.status = ev.status || (ev.exit_code === 0 ? 'exited' : 'failed');
+            p.exit_code = ev.exit_code;
+            p.ended_at = ev.ended_at || new Date().toISOString();
+            renderProcessList();
+          }
+        } else if (ev.type === 'killed' && ev.id) {
+          const p = procs.get(ev.id);
+          if (p) {
+            p.status = 'killed';
+            p.ended_at = ev.ended_at || new Date().toISOString();
+            renderProcessList();
+          }
+        }
+      }
+
+      async function fetchSnapshotFallback() {
+        try {
+          const r = await fetch('/api/processes', { headers: authHeaders() });
+          if (!r.ok) return;
+          const data = await r.json();
+          if (Array.isArray(data.processes)) {
+            procs.clear();
+            for (const p of data.processes) procs.set(p.id, p);
+            renderProcessList();
+          }
+        } catch (_) {}
+      }
+
+      function connectProcessStream() {
+        if (procEs) procEs.close();
+        const tok = getLocalToken();
+        const url = tok ? `/api/processes/stream?token=${encodeURIComponent(tok)}` : '/api/processes/stream';
+        procEs = new EventSource(url);
+        procEs.addEventListener('snapshot', (e) => {
+          try {
+            const data = JSON.parse(e.data);
+            procs.clear();
+            for (const p of (data.processes || [])) procs.set(p.id, p);
+            renderProcessList();
+          } catch (_) {}
+        });
+        procEs.addEventListener('process', (e) => {
+          try {
+            applyProcessEvent(JSON.parse(e.data));
+          } catch (_) {}
+        });
+      }
+
+      setInterval(() => {
+        if (drawer.classList.contains('hidden')) return;
+        procListEl.querySelectorAll('.proc-elapsed').forEach((el) => {
+          if (!el.dataset.ended && el.dataset.started) {
+            el.textContent = `⏱ ${fmtElapsed(el.dataset.started, null)}`;
+          }
+        });
+      }, 1000);
+
+      fetchSnapshotFallback();
+      connectProcessStream();
+    })();
   </script>
 </body>
 </html>

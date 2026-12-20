@@ -684,9 +684,14 @@ impl AudioRoutingState {
 pub fn discover_macos_audio_devices() -> Vec<Value> {
     #[cfg(target_os = "macos")]
     {
-        if let Ok(out) = std::process::Command::new("system_profiler")
+        if let Ok(out) = crate::proc_supervisor::ProcessSupervisor::global()
+            .command(
+                crate::proc_supervisor::ProcessCategory::System,
+                "macos-audio-devices",
+                "system_profiler",
+            )
             .args(["SPAudioDataType", "-json"])
-            .output()
+            .output_blocking()
         {
             if out.status.success() {
                 if let Ok(parsed) = serde_json::from_slice::<Value>(&out.stdout) {
@@ -789,9 +794,15 @@ pub async fn check_fieldlog_update(current_version: &str) -> Value {
     }
 
     // 3. Check local git upstream commits if running in dev repo
-    if let Ok(out) = std::process::Command::new("git")
+    if let Ok(out) = crate::proc_supervisor::ProcessSupervisor::global()
+        .command(
+            crate::proc_supervisor::ProcessCategory::Git,
+            "git-upstream-commit-count",
+            "git",
+        )
         .args(["rev-list", "--count", "HEAD..@{u}"])
         .output()
+        .await
     {
         if out.status.success() {
             if let Ok(count) = String::from_utf8_lossy(&out.stdout).trim().parse::<u64>() {

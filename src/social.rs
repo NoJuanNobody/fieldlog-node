@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::env;
 use std::path::{Path, PathBuf};
-use tokio::process::Command;
+use crate::proc_supervisor::{ProcessCategory, ProcessSupervisor};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize)]
@@ -102,7 +102,8 @@ impl SocialPublisher {
             tokio::fs::create_dir_all(parent).await?;
         }
 
-        let ff = Command::new(&self.ffmpeg_bin)
+        let ff = ProcessSupervisor::global()
+            .command(ProcessCategory::Media, "ffmpeg-vertical-mp4", &self.ffmpeg_bin)
             .args([
                 "-y",
                 "-i",
@@ -159,7 +160,16 @@ impl SocialPublisher {
         let out_path = out_dir.join(format!("{}_vertical_9x16.mp4", entry_id));
         let size = self.render_vertical_mp4(store, entry_id, &out_path).await?;
         if reveal_in_finder {
-            let _ = Command::new("open").args(["-R", out_path.to_str().unwrap()]).spawn();
+            if let Ok((id, mut child)) = ProcessSupervisor::global()
+                .command(ProcessCategory::Media, "reveal-in-finder", "open")
+                .args(["-R", out_path.to_str().unwrap()])
+                .spawn()
+            {
+                tokio::spawn(async move {
+                    let code = child.wait().await.ok().and_then(|s| s.code());
+                    ProcessSupervisor::global().mark_exited(&id, code).await;
+                });
+            }
         }
         Ok((out_path, size))
     }
