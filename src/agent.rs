@@ -1,5 +1,6 @@
 use crate::continuity::ContinuityStore;
 use crate::listening_context::ListeningContext;
+use crate::proc_supervisor::{ProcessCategory, ProcessSupervisor};
 use crate::shell::ShellManager;
 use crate::store::CasStore;
 use anyhow::{anyhow, Context, Result};
@@ -15,7 +16,6 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
-use tokio::process::Command;
 use tokio::sync::{broadcast, Mutex};
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -79,6 +79,7 @@ pub struct MemoryFact {
 
 struct BgTaskEntry {
     task_id: String,
+    supervisor_id: String,
     command: String,
     cwd: String,
     pid: u32,
@@ -1062,7 +1063,15 @@ impl AgentHarness {
                 };
                 let out = tokio::time::timeout(
                     std::time::Duration::from_secs(20),
-                    Command::new("/bin/zsh")
+                    ProcessSupervisor::global()
+                        .command(
+                            ProcessCategory::AgentShell,
+                            format!(
+                                "harness_shell_run: {}",
+                                command.chars().take(60).collect::<String>()
+                            ),
+                            "/bin/zsh",
+                        )
                         .args(["-lc", command])
                         .current_dir(&exec_dir)
                         .output(),
@@ -1187,42 +1196,52 @@ impl AgentHarness {
                 let case_insensitive = args["case_insensitive"].as_bool().unwrap_or(false);
 
                 // Prefer ripgrep (rg) for AGY-speed code search; fall back to grep
-                let mut rg_cmd = Command::new(&self.rg_bin);
-                rg_cmd.args([
-                    "--line-number",
-                    "--no-heading",
-                    "--color=never",
-                    "--max-count=5",
-                    "--glob=!.git/**",
-                    "--glob=!node_modules/**",
-                    "--glob=!target/**",
-                    "--glob=!.env*",
-                ]);
+                let mut rg_cmd = ProcessSupervisor::global()
+                    .command(
+                        ProcessCategory::Search,
+                        format!("rg: {}", query.chars().take(60).collect::<String>()),
+                        &self.rg_bin,
+                    )
+                    .args([
+                        "--line-number",
+                        "--no-heading",
+                        "--color=never",
+                        "--max-count=5",
+                        "--glob=!.git/**",
+                        "--glob=!node_modules/**",
+                        "--glob=!target/**",
+                        "--glob=!.env*",
+                    ]);
                 if case_insensitive {
-                    rg_cmd.arg("-i");
+                    rg_cmd = rg_cmd.arg("-i");
                 }
                 if let Some(g) = glob {
-                    rg_cmd.args(["--glob", g]);
+                    rg_cmd = rg_cmd.args(["--glob", g]);
                 }
-                rg_cmd.arg(query).arg(&dir);
+                rg_cmd = rg_cmd.arg(query).arg(&dir);
 
                 let out = match rg_cmd.output().await {
                     Ok(o) => o,
                     Err(_) => {
-                        let mut g_cmd = Command::new("grep");
-                        g_cmd.args([
-                            "-rnI",
-                            "--exclude-dir=.git",
-                            "--exclude-dir=node_modules",
-                            "--exclude-dir=target",
-                            "--exclude=.env*",
-                            "-m",
-                            "5",
-                        ]);
+                        let mut g_cmd = ProcessSupervisor::global()
+                            .command(
+                                ProcessCategory::Search,
+                                format!("grep: {}", query.chars().take(60).collect::<String>()),
+                                "grep",
+                            )
+                            .args([
+                                "-rnI",
+                                "--exclude-dir=.git",
+                                "--exclude-dir=node_modules",
+                                "--exclude-dir=target",
+                                "--exclude=.env*",
+                                "-m",
+                                "5",
+                            ]);
                         if case_insensitive {
-                            g_cmd.arg("-i");
+                            g_cmd = g_cmd.arg("-i");
                         }
-                        g_cmd.arg(query).arg(dir.to_str().unwrap());
+                        g_cmd = g_cmd.arg(query).arg(dir.to_str().unwrap());
                         g_cmd.output().await?
                     }
                 };
@@ -1237,12 +1256,14 @@ impl AgentHarness {
             "git_status_diff" => {
                 let cwd = self.resolve_safe_path(args["path"].as_str().unwrap_or("."))?;
                 let include_diff = args["include_diff"].as_bool().unwrap_or(false);
-                let status_out = Command::new("git")
+                let status_out = ProcessSupervisor::global()
+                    .command(ProcessCategory::Git, "git status -sb", "git")
                     .args(["status", "-sb"])
                     .current_dir(&cwd)
                     .output()
                     .await?;
-                let log_out = Command::new("git")
+                let log_out = ProcessSupervisor::global()
+                    .command(ProcessCategory::Git, "git log -n 6 --oneline", "git")
                     .args(["log", "-n", "6", "--oneline"])
                     .current_dir(&cwd)
                     .output()
@@ -1253,7 +1274,8 @@ impl AgentHarness {
                     String::from_utf8_lossy(&log_out.stdout).trim()
                 );
                 if include_diff {
-                    let diff_out = Command::new("git")
+                    let diff_out = ProcessSupervisor::global()
+                        .command(ProcessCategory::Git, "git diff --stat", "git")
                         .args(["diff", "--stat"])
                         .current_dir(&cwd)
                         .output()
@@ -1286,11 +1308,20 @@ impl AgentHarness {
                 }
 
                 let cwd = self.resolve_safe_path(args["cwd"].as_str().unwrap_or("."))?;
-                let fut = Command::new("/bin/zsh")
+                let filtered_env: Vec<(std::ffi::OsString, std::ffi::OsString)> =
+                    std::env::vars_os()
+                        .filter(|(k, _)| k != "OPENAI_API_KEY" && k != "OPENROUTER_API_KEY")
+                        .collect();
+                let fut = ProcessSupervisor::global()
+                    .command(
+                        ProcessCategory::AgentShell,
+                        format!("run_command: {}", cmd.chars().take(60).collect::<String>()),
+                        "/bin/zsh",
+                    )
                     .args(["-c", cmd])
                     .current_dir(&cwd)
-                    .env_remove("OPENAI_API_KEY")
-                    .env_remove("OPENROUTER_API_KEY")
+                    .env_clear()
+                    .envs(filtered_env)
                     .output();
 
                 let out = tokio::time::timeout(std::time::Duration::from_secs(30), fut)
@@ -1518,7 +1549,16 @@ impl AgentHarness {
                     "accept-edits" | "auto" | "plan" => mode,
                     _ => "plan",
                 };
-                let fut = Command::new(&self.agy_bin)
+                let fut = ProcessSupervisor::global()
+                    .command(
+                        ProcessCategory::Agy,
+                        format!(
+                            "delegate_to_agy ({}): {}",
+                            safe_mode,
+                            prompt.chars().take(50).collect::<String>()
+                        ),
+                        &self.agy_bin,
+                    )
                     .args([
                         "-p",
                         prompt,
@@ -1553,7 +1593,15 @@ impl AgentHarness {
                     .ok_or_else(|| anyhow!("missing query"))?;
                 let mode = args["mode"].as_str().unwrap_or("hybrid");
                 let top_k = args["top_k"].as_u64().unwrap_or(6).min(20).to_string();
-                let out = Command::new(&self.context_palace_bin)
+                let out = ProcessSupervisor::global()
+                    .command(
+                        ProcessCategory::ContextPalace,
+                        format!(
+                            "context-palace search: {}",
+                            query.chars().take(50).collect::<String>()
+                        ),
+                        &self.context_palace_bin,
+                    )
                     .args(["search", "--mode", mode, "--top-k", &top_k, "--json", query])
                     .output()
                     .await
@@ -1575,38 +1623,48 @@ impl AgentHarness {
                     .ok_or_else(|| anyhow!("missing value"))?;
                 let category = args["category"].as_str().unwrap_or("fact");
                 let pinned = args["pinned"].as_bool().unwrap_or(false);
-                let mut cmd = Command::new(&self.context_palace_bin);
-                cmd.args([
-                    "crud",
-                    "create",
-                    "--name",
-                    name,
-                    "--category",
-                    category,
-                    "--value",
-                    value,
-                    "--agent-id",
-                    "fieldlog-node",
-                ]);
+                let mut cmd = ProcessSupervisor::global()
+                    .command(
+                        ProcessCategory::ContextPalace,
+                        format!("context-palace create: {}", name),
+                        &self.context_palace_bin,
+                    )
+                    .args([
+                        "crud",
+                        "create",
+                        "--name",
+                        name,
+                        "--category",
+                        category,
+                        "--value",
+                        value,
+                        "--agent-id",
+                        "fieldlog-node",
+                    ]);
                 if pinned {
-                    cmd.arg("--pinned");
+                    cmd = cmd.arg("--pinned");
                 }
                 let out = cmd.output().await.context("failed executing context-palace crud")?;
                 if out.status.success() {
                     Ok(format!("Upserted '{}' into Context Palace.", name))
                 } else {
                     // Fallback to update if concept already exists
-                    let mut upd = Command::new(&self.context_palace_bin);
-                    upd.args([
-                        "crud",
-                        "update",
-                        "--name",
-                        name,
-                        "--value",
-                        value,
-                        "--agent-id",
-                        "fieldlog-node",
-                    ]);
+                    let upd = ProcessSupervisor::global()
+                        .command(
+                            ProcessCategory::ContextPalace,
+                            format!("context-palace update: {}", name),
+                            &self.context_palace_bin,
+                        )
+                        .args([
+                            "crud",
+                            "update",
+                            "--name",
+                            name,
+                            "--value",
+                            value,
+                            "--agent-id",
+                            "fieldlog-node",
+                        ]);
                     let out2 = upd.output().await?;
                     if out2.status.success() {
                         Ok(format!("Updated '{}' in Context Palace.", name))
@@ -1776,7 +1834,15 @@ impl AgentHarness {
                 "Use your search_web tool to search for '{}' and return a concise, factual summary with source URLs. Do not ask follow-up questions.",
                 effective_query
             );
-            let fut = Command::new(&self.agy_bin)
+            let fut = ProcessSupervisor::global()
+                .command(
+                    ProcessCategory::Agy,
+                    format!(
+                        "agy web search: {}",
+                        effective_query.chars().take(50).collect::<String>()
+                    ),
+                    &self.agy_bin,
+                )
                 .args([
                     "-p",
                     &agy_prompt,
@@ -2097,28 +2163,32 @@ impl AgentHarness {
         let repo = args["repo"].as_str().map(str::trim).filter(|s| !s.is_empty());
         let query = args["query"].as_str().map(str::trim).filter(|s| !s.is_empty());
 
-        let mut cmd = Command::new(&self.gh_bin);
+        let mut cmd = ProcessSupervisor::global().command(
+            ProcessCategory::Gh,
+            format!("gh {}", action),
+            &self.gh_bin,
+        );
         match action {
             "repo_view" => {
-                cmd.args(["repo", "view"]);
+                cmd = cmd.args(["repo", "view"]);
                 if let Some(r) = repo {
-                    cmd.arg(r);
+                    cmd = cmd.arg(r);
                 }
             }
             "list_repos" => {
-                cmd.args(["repo", "list", "--limit", "25"]);
+                cmd = cmd.args(["repo", "list", "--limit", "25"]);
                 if let Some(owner) = repo {
-                    cmd.arg(owner);
+                    cmd = cmd.arg(owner);
                 }
             }
             "search_repos" => {
                 let q = query.ok_or_else(|| anyhow!("search_repos requires query"))?;
-                cmd.args(["search", "repos", q, "--limit", "15"]);
+                cmd = cmd.args(["search", "repos", q, "--limit", "15"]);
             }
             "list_issues" => {
-                cmd.args(["issue", "list", "--limit", "20"]);
+                cmd = cmd.args(["issue", "list", "--limit", "20"]);
                 if let Some(r) = repo {
-                    cmd.args(["--repo", r]);
+                    cmd = cmd.args(["--repo", r]);
                 }
             }
             "create_issue" => {
@@ -2126,15 +2196,15 @@ impl AgentHarness {
                     .as_str()
                     .ok_or_else(|| anyhow!("create_issue requires title"))?;
                 let body = args["body"].as_str().unwrap_or("");
-                cmd.args(["issue", "create", "--title", title, "--body", body]);
+                cmd = cmd.args(["issue", "create", "--title", title, "--body", body]);
                 if let Some(r) = repo {
-                    cmd.args(["--repo", r]);
+                    cmd = cmd.args(["--repo", r]);
                 }
             }
             "list_prs" => {
-                cmd.args(["pr", "list", "--limit", "15"]);
+                cmd = cmd.args(["pr", "list", "--limit", "15"]);
                 if let Some(r) = repo {
-                    cmd.args(["--repo", r]);
+                    cmd = cmd.args(["--repo", r]);
                 }
             }
             "view_pr" => {
@@ -2143,9 +2213,9 @@ impl AgentHarness {
                     .map(|n| n.to_string())
                     .or_else(|| args["number"].as_str().map(String::from))
                     .ok_or_else(|| anyhow!("view_pr requires number"))?;
-                cmd.args(["pr", "view", &num]);
+                cmd = cmd.args(["pr", "view", &num]);
                 if let Some(r) = repo {
-                    cmd.args(["--repo", r]);
+                    cmd = cmd.args(["--repo", r]);
                 }
             }
             "view_file" => {
@@ -2153,7 +2223,7 @@ impl AgentHarness {
                 let file_path = args["file_path"]
                     .as_str()
                     .ok_or_else(|| anyhow!("view_file requires file_path"))?;
-                cmd.args([
+                cmd = cmd.args([
                     "api",
                     &format!("repos/{}/contents/{}", r, file_path.trim_start_matches('/')),
                     "-H",
@@ -2301,12 +2371,28 @@ impl AgentHarness {
                 let log_file = std::fs::File::create(&log_path)?;
                 let log_err = log_file.try_clone()?;
 
-                let child = Command::new("/bin/zsh")
+                let filtered_env: Vec<(std::ffi::OsString, std::ffi::OsString)> =
+                    std::env::vars_os()
+                        .filter(|(k, _)| {
+                            k != "OPENAI_API_KEY"
+                                && k != "OPENROUTER_API_KEY"
+                                && k != "DEEPSEEK_API_KEY"
+                        })
+                        .collect();
+                let (supervisor_id, child) = ProcessSupervisor::global()
+                    .command(
+                        ProcessCategory::BgTask,
+                        format!(
+                            "bg_task {}: {}",
+                            task_id,
+                            cmd_str.chars().take(50).collect::<String>()
+                        ),
+                        "/bin/zsh",
+                    )
                     .args(["-c", cmd_str])
                     .current_dir(&cwd)
-                    .env_remove("OPENAI_API_KEY")
-                    .env_remove("OPENROUTER_API_KEY")
-                    .env_remove("DEEPSEEK_API_KEY")
+                    .env_clear()
+                    .envs(filtered_env)
                     .stdout(Stdio::from(log_file))
                     .stderr(Stdio::from(log_err))
                     .spawn()
@@ -2314,6 +2400,7 @@ impl AgentHarness {
                 let pid = child.id().unwrap_or(0);
                 let entry = BgTaskEntry {
                     task_id: task_id.clone(),
+                    supervisor_id,
                     command: cmd_str.to_string(),
                     cwd: cwd.display().to_string(),
                     pid,
@@ -2335,7 +2422,12 @@ impl AgentHarness {
                 let mut rows = Vec::new();
                 for entry in map.values_mut() {
                     let state = match entry.child.try_wait() {
-                        Ok(Some(st)) => format!("exited({})", st.code().unwrap_or(-1)),
+                        Ok(Some(st)) => {
+                            ProcessSupervisor::global()
+                                .mark_exited(&entry.supervisor_id, st.code())
+                                .await;
+                            format!("exited({})", st.code().unwrap_or(-1))
+                        }
                         Ok(None) => "running".to_string(),
                         Err(_) => "unknown".to_string(),
                     };
@@ -2359,7 +2451,12 @@ impl AgentHarness {
                     .get_mut(id)
                     .ok_or_else(|| anyhow!("background task '{}' not found", id))?;
                 let state = match entry.child.try_wait() {
-                    Ok(Some(st)) => format!("exited({})", st.code().unwrap_or(-1)),
+                    Ok(Some(st)) => {
+                        ProcessSupervisor::global()
+                            .mark_exited(&entry.supervisor_id, st.code())
+                            .await;
+                        format!("exited({})", st.code().unwrap_or(-1))
+                    }
                     Ok(None) => "running".to_string(),
                     Err(_) => "unknown".to_string(),
                 };
@@ -2384,6 +2481,9 @@ impl AgentHarness {
                     .remove(id)
                     .ok_or_else(|| anyhow!("background task '{}' not found", id))?;
                 let _ = entry.child.kill().await;
+                ProcessSupervisor::global()
+                    .mark_exited(&entry.supervisor_id, None)
+                    .await;
                 Ok(format!("Killed background task '{}' (pid {}).", id, entry.pid))
             }
             _ => Err(anyhow!("unsupported background_task action: {}", action)),

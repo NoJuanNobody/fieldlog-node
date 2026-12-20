@@ -5,8 +5,10 @@ mod continuity;
 mod identity;
 mod listening_context;
 mod pair_invite;
+mod proc_supervisor;
 mod shell;
 mod signal;
+mod skydive;
 mod social;
 mod store;
 mod vad;
@@ -413,6 +415,8 @@ async fn main() -> anyhow::Result<()> {
         "FieldLog IoT node starting"
     );
 
+    let _processes = proc_supervisor::ProcessSupervisor::init_global(&data_dir);
+
     let state = Arc::new(AppState {
         store,
         voice,
@@ -553,6 +557,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/shell/sessions/{id}/input", post(shell_input))
         .route("/api/shell/sessions/{id}/resize", post(shell_resize))
         .route("/api/shell/sessions/{id}", delete(shell_kill))
+        .route("/api/processes", get(processes_list))
+        .route("/api/processes/stream", get(processes_stream))
+        .route("/api/processes/kill-all", post(processes_kill_all))
+        .route("/api/processes/{id}/kill", post(processes_kill))
         .route("/api/signal/sign", post(signal_sign_and_send))
         .route("/api/signal/send", post(signal_receive))
         .route("/api/signal/poll/{node_id}", get(signal_poll))
@@ -1278,7 +1286,12 @@ async fn export_entry_mp4(
     drop(f);
 
     let ffmpeg_bin = env::var("FFMPEG_BIN").unwrap_or_else(|_| "ffmpeg".to_string());
-    let out = tokio::process::Command::new(&ffmpeg_bin)
+    let out = proc_supervisor::ProcessSupervisor::global()
+        .command(
+            proc_supervisor::ProcessCategory::Media,
+            "ffmpeg-export-mp4",
+            &ffmpeg_bin,
+        )
         .args([
             "-y",
             "-i",
@@ -3043,6 +3056,78 @@ async fn agent_work_stream(
     Ok(Sse::new(initial.chain(live)).keep_alive(KeepAlive::default()))
 }
 
+async fn processes_list(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let sup = proc_supervisor::ProcessSupervisor::global();
+    let processes = sup.list().await;
+    let active_count = sup.active_count().await;
+    Ok(Json(serde_json::json!({
+        "active_count": active_count,
+        "processes": processes,
+    })))
+}
+
+async fn processes_stream(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<
+    Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>>,
+    (StatusCode, String),
+> {
+    state.auth.require_auth(&headers)?;
+    let sup = proc_supervisor::ProcessSupervisor::global();
+    let (snapshot, rx) = sup.subscribe().await;
+    let snap_json = serde_json::json!({ "processes": snapshot }).to_string();
+    let initial = stream::once(async move {
+        Ok::<Event, std::convert::Infallible>(
+            Event::default().event("snapshot").data(snap_json),
+        )
+    });
+    let live = stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    let json_str = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
+                    return Some((
+                        Ok::<Event, std::convert::Infallible>(
+                            Event::default().event("process").data(json_str),
+                        ),
+                        rx,
+                    ));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    });
+    Ok(Sse::new(initial.chain(live)).keep_alive(KeepAlive::default()))
+}
+
+async fn processes_kill(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let killed = proc_supervisor::ProcessSupervisor::global()
+        .kill(&id)
+        .await
+        .map_err(internal_err)?;
+    Ok(Json(serde_json::json!({ "killed": killed })))
+}
+
+async fn processes_kill_all(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let killed_count = proc_supervisor::ProcessSupervisor::global().kill_all().await;
+    Ok(Json(serde_json::json!({ "killed_count": killed_count })))
+}
+
 async fn serve_harness() -> Html<&'static str> {
     Html(HARNESS_HTML)
 }
@@ -3455,16 +3540,37 @@ async fn app_update_check() -> Json<serde_json::Value> {
 async fn app_update_apply() -> Json<serde_json::Value> {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
     let refresh_script = format!("{home}/.agents/skills/fieldlog-refresh/scripts/refresh_fieldlog.sh");
+    let launch_update = |script: String| -> bool {
+        match proc_supervisor::ProcessSupervisor::global()
+            .command(
+                proc_supervisor::ProcessCategory::System,
+                "fieldlog-app-update",
+                "bash",
+            )
+            .args(["-c", &script])
+            .spawn()
+        {
+            Ok((id, mut child)) => {
+                tokio::spawn(async move {
+                    let code = child.wait().await.ok().and_then(|s| s.code());
+                    proc_supervisor::ProcessSupervisor::global()
+                        .mark_exited(&id, code)
+                        .await;
+                });
+                true
+            }
+            Err(_) => false,
+        }
+    };
     let launched = if std::path::Path::new(&refresh_script).is_file() {
-        std::process::Command::new("bash")
-            .args(["-c", &format!("sleep 0.5 && bash '{refresh_script}' --all >/tmp/fieldlog-update.log 2>&1 &")])
-            .spawn()
-            .is_ok()
+        launch_update(format!(
+            "sleep 0.5 && bash '{refresh_script}' --all >/tmp/fieldlog-update.log 2>&1 &"
+        ))
     } else {
-        std::process::Command::new("bash")
-            .args(["-c", "sleep 0.5 && curl -fsSL https://raw.githubusercontent.com/NoJuanNobody/fieldlog-node/main/install.sh | bash >/tmp/fieldlog-update.log 2>&1 &"])
-            .spawn()
-            .is_ok()
+        launch_update(
+            "sleep 0.5 && curl -fsSL https://raw.githubusercontent.com/NoJuanNobody/fieldlog-node/main/install.sh | bash >/tmp/fieldlog-update.log 2>&1 &"
+                .to_string(),
+        )
     };
     Json(serde_json::json!({
         "started": launched,
