@@ -1,3 +1,4 @@
+use crate::listening_context::ListeningContext;
 use anyhow::{anyhow, Context, Result};
 use bytes::{BufMut, Bytes, BytesMut};
 use chrono::Utc;
@@ -141,6 +142,7 @@ pub struct VoiceEngine {
     isolate_script: PathBuf,
     silero_model: PathBuf,
     out_of_credits: RwLock<OutOfCreditsFlag>,
+    listening: RwLock<Option<std::sync::Arc<ListeningContext>>>,
 }
 
 impl VoiceEngine {
@@ -300,6 +302,29 @@ impl VoiceEngine {
             isolate_script,
             silero_model,
             out_of_credits: RwLock::new(out_of_credits_flag),
+            listening: RwLock::new(None),
+        }
+    }
+
+    pub fn attach_listening_context(&self, listening: std::sync::Arc<ListeningContext>) {
+        *self.listening.write().unwrap() = Some(listening);
+    }
+
+    fn system_prompt_with_listening(&self) -> String {
+        let mut prompt = SYSTEM_PROMPT.to_string();
+        if let Some(listening) = self.listening.read().unwrap().clone() {
+            let block = listening.prompt_block();
+            if !block.is_empty() {
+                prompt.push_str("\n\n");
+                prompt.push_str(&block);
+            }
+        }
+        prompt
+    }
+
+    fn remember_tts(&self, text: &str) {
+        if let Some(listening) = self.listening.read().unwrap().clone() {
+            listening.remember_assistant_speech(text);
         }
     }
 
@@ -924,6 +949,7 @@ impl VoiceEngine {
     }
 
     pub fn archive_turn(&self, user: &str, assistant: &str) {
+        self.remember_tts(assistant);
         self.append_transcript(user, assistant);
     }
 
@@ -994,6 +1020,7 @@ impl VoiceEngine {
         if !transcript.trim().is_empty() {
             self.append_transcript(&transcript, &reply_text);
         }
+        self.remember_tts(&reply_text);
 
         // 3. Synthesize spoken response (OpenAI TTS primary if configured -> local Kokoro-82M fallback)
         if self.active_openai_key().is_some() {
@@ -1018,6 +1045,14 @@ impl VoiceEngine {
             return;
         }
         self.append_transcript(&format!("[Caller] {}", trimmed), "");
+    }
+
+    pub fn record_caller_transcript_labeled(&self, labeled: &str) {
+        let trimmed = labeled.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.append_transcript(trimmed, "");
     }
 
     fn append_transcript(&self, user: &str, assistant: &str) {
@@ -1361,7 +1396,7 @@ impl VoiceEngine {
     async fn generate_reply(&self, user_text: &str) -> Result<String> {
         let mut messages = vec![ChatMessage {
             role: "system".to_string(),
-            content: SYSTEM_PROMPT.to_string(),
+            content: self.system_prompt_with_listening(),
         }];
         {
             let hist = self.history.lock().await;
@@ -1864,7 +1899,7 @@ impl VoiceEngine {
 
         let mut messages = vec![ChatMessage {
             role: "system".to_string(),
-            content: SYSTEM_PROMPT.to_string(),
+            content: self.system_prompt_with_listening(),
         }];
         {
             let hist = self.history.lock().await;
@@ -2176,7 +2211,13 @@ impl VoiceEngine {
             .ok_or_else(|| anyhow!("OpenAI provider not active or OPENAI_API_KEY not configured"))?;
 
         let voice_name = self.resolve_openai_voice(voice_override);
-        let instructions = instructions_override.unwrap_or(SYSTEM_PROMPT);
+        let owned_instructions;
+        let instructions = if let Some(over) = instructions_override {
+            over
+        } else {
+            owned_instructions = self.system_prompt_with_listening();
+            owned_instructions.as_str()
+        };
         let mut session = serde_json::json!({
             "type": "realtime",
             "model": "gpt-realtime",
