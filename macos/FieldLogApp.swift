@@ -570,8 +570,152 @@ final class ToolbarView: NSView {
     }
 }
 
+struct TrackedProcessInfo: Decodable {
+    let id: String
+    let pid: Int?
+    let category: String?
+    let label: String?
+    let program: String?
+    let args: [String]?
+    let status: String?
+
+    var displayLabel: String {
+        if let l = label?.trimmingCharacters(in: .whitespacesAndNewlines), !l.isEmpty {
+            return l
+        }
+        if let p = program?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty {
+            return (p as NSString).lastPathComponent
+        }
+        if let c = category, !c.isEmpty {
+            return c
+        }
+        return id
+    }
+
+    var commandSummary: String {
+        var parts: [String] = []
+        if let p = program, !p.isEmpty { parts.append(p) }
+        if let a = args, !a.isEmpty { parts.append(contentsOf: a) }
+        let full = parts.joined(separator: " ")
+        if full.count > 72 {
+            return String(full.prefix(71)) + "…"
+        }
+        return full
+    }
+}
+
+struct ProcessListResponse: Decodable {
+    let active_count: Int
+    let processes: [TrackedProcessInfo]
+}
+
+/// Lightweight, non-stealing bottom-right floating HUD for live subprocess activity.
+final class ActivityHUDPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let listLabel = NSTextField(wrappingLabelWithString: "")
+    private let stopAllBtn: NSButton
+    private let containerView = NSView()
+    private let dotView = NSView()
+    var onStopAll: (() -> Void)?
+
+    init() {
+        stopAllBtn = NSButton(title: "Stop All", target: nil, action: nil)
+        super.init(
+            contentRect: NSRect(x: 0, y: 0, width: 310, height: 86),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        level = .floating
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        hidesOnDeactivate = false
+        ignoresMouseEvents = false
+        isMovableByWindowBackground = false
+
+        containerView.wantsLayer = true
+        containerView.layer?.backgroundColor = NSColor(red: 0.04, green: 0.065, blue: 0.055, alpha: 0.94).cgColor
+        containerView.layer?.cornerRadius = 12
+        containerView.layer?.borderWidth = 1
+        containerView.layer?.borderColor = NSColor(red: 0.063, green: 0.725, blue: 0.506, alpha: 0.48).cgColor
+        containerView.autoresizingMask = [.width, .height]
+        contentView = containerView
+
+        dotView.wantsLayer = true
+        dotView.layer?.backgroundColor = NSColor(red: 0.204, green: 0.827, blue: 0.6, alpha: 1.0).cgColor
+        dotView.layer?.cornerRadius = 4
+        containerView.addSubview(dotView)
+
+        titleLabel.font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .semibold)
+        titleLabel.textColor = NSColor(red: 0.204, green: 0.827, blue: 0.6, alpha: 1.0)
+        titleLabel.lineBreakMode = .byTruncatingTail
+        containerView.addSubview(titleLabel)
+
+        stopAllBtn.target = self
+        stopAllBtn.action = #selector(stopAllClicked)
+        stopAllBtn.bezelStyle = .rounded
+        stopAllBtn.controlSize = .small
+        stopAllBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        stopAllBtn.contentTintColor = NSColor(red: 0.988, green: 0.647, blue: 0.647, alpha: 1.0)
+        containerView.addSubview(stopAllBtn)
+
+        listLabel.font = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        listLabel.textColor = NSColor(red: 0.85, green: 0.93, blue: 0.89, alpha: 0.95)
+        listLabel.maximumNumberOfLines = 5
+        listLabel.lineBreakMode = .byTruncatingTail
+        containerView.addSubview(listLabel)
+    }
+
+    @objc private func stopAllClicked() {
+        onStopAll?()
+    }
+
+    func update(activeCount: Int, running: [TrackedProcessInfo], shouldShow: Bool) {
+        guard shouldShow && activeCount > 0 else {
+            if isVisible { orderOut(nil) }
+            return
+        }
+
+        titleLabel.stringValue = "\(activeCount) running"
+        let maxLines = 4
+        var lines: [String] = []
+        for proc in running.prefix(maxLines) {
+            let pidPart = proc.pid.map { " (pid \($0))" } ?? ""
+            lines.append("• \(proc.displayLabel)\(pidPart)")
+        }
+        if running.count > maxLines {
+            lines.append("  +\(running.count - maxLines) more…")
+        }
+        listLabel.stringValue = lines.joined(separator: "\n")
+
+        let width: CGFloat = 310
+        let lineCount = max(1, lines.count)
+        let height: CGFloat = 44 + CGFloat(lineCount) * 16 + 10
+
+        let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let origin = NSPoint(x: screenFrame.maxX - width - 16, y: screenFrame.minY + 16)
+        setFrame(NSRect(origin: origin, size: NSSize(width: width, height: height)), display: true)
+
+        containerView.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        dotView.frame = NSRect(x: 12, y: height - 24, width: 8, height: 8)
+        titleLabel.frame = NSRect(x: 26, y: height - 28, width: width - 110, height: 17)
+        stopAllBtn.frame = NSRect(x: width - 80, y: height - 31, width: 70, height: 22)
+        listLabel.frame = NSRect(x: 12, y: 10, width: width - 24, height: height - 46)
+
+        if !isVisible {
+            orderFrontRegardless()
+        }
+    }
+}
+
 final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler, NSSplitViewDelegate {
     private var statusItem: NSStatusItem!
+    private var statusHasImage = false
     private var window: FloatingPanel!
     private var splitView: NSSplitView!
     private var cameraWebView: WKWebView!
@@ -587,6 +731,19 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
     private var screenVideoActive = false
     private var systemAudioStatus = "idle"
     private var sysAudioCaptureObj: AnyObject?
+
+    // Live Process Supervisor polling + floating HUD state
+    private var activeProcessCount = 0
+    private var runningProcesses: [TrackedProcessInfo] = []
+    private var processPollTimer: DispatchSourceTimer?
+    private let processPollQueue = DispatchQueue(label: "local.fieldlog.procpoll", qos: .utility)
+    private lazy var processSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 1.2
+        cfg.timeoutIntervalForResource = 1.5
+        return URLSession(configuration: cfg)
+    }()
+    private var activityHUD: ActivityHUDPanel?
 
     private let compactWidth: CGFloat = 390
     private let screenShareWidth: CGFloat = 940
@@ -605,6 +762,12 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
     private let kCaptureHeadphones = "FieldLogCaptureHeadphones"
     private let kSeparateMusic = "FieldLogSeparateMusic"
     private let kHasPromptedScreenPerm = "FieldLogHasPromptedScreenPerm"
+    private let kShowActivityHUD = "FieldLogShowActivityHUD"
+
+    private var showActivityHUD: Bool {
+        get { UserDefaults.standard.object(forKey: kShowActivityHUD) == nil ? true : UserDefaults.standard.bool(forKey: kShowActivityHUD) }
+        set { UserDefaults.standard.set(newValue, forKey: kShowActivityHUD) }
+    }
 
     private var hasPromptedScreenPerm: Bool {
         get { UserDefaults.standard.bool(forKey: kHasPromptedScreenPerm) }
@@ -670,11 +833,149 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         setupMainMenu()
         setupMenuBarItem()
         setupWindow()
+        setupActivityHUD()
         applyFloatingState(isFloating)
         applySidekickState(isSidekickOpen, animate: false)
         setupSystemAudioCapture()
         loadCurrentServer()
+        startProcessPolling()
         showPanelNearStatusItem()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        processPollTimer?.cancel()
+        processPollTimer = nil
+    }
+
+    // MARK: - Live Process Visibility Polling & Floating Activity HUD
+    private func resolveLocalToken() -> String? {
+        if let envTok = ProcessInfo.processInfo.environment["FIELDLOG_LOCAL_TOKEN"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !envTok.isEmpty {
+            return envTok
+        }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let candidates = [
+            home.appendingPathComponent(".config/fieldlog/local_token").path,
+            (dataDir as NSString).appendingPathComponent("local_token")
+        ]
+        for path in candidates {
+            if let raw = try? String(contentsOfFile: path, encoding: .utf8) {
+                let tok = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !tok.isEmpty { return tok }
+            }
+        }
+        return nil
+    }
+
+    private func setupActivityHUD() {
+        let hud = ActivityHUDPanel()
+        hud.onStopAll = { [weak self] in
+            self?.killAllProcesses()
+        }
+        activityHUD = hud
+    }
+
+    private func startProcessPolling() {
+        processPollTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: processPollQueue)
+        timer.schedule(deadline: .now() + 0.5, repeating: .milliseconds(1500), leeway: .milliseconds(150))
+        timer.setEventHandler { [weak self] in
+            self?.pollProcessesOnce()
+        }
+        processPollTimer = timer
+        timer.resume()
+    }
+
+    private func pollProcessesOnce() {
+        guard let url = URL(string: "http://127.0.0.1:8787/api/processes") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        if let token = resolveLocalToken() {
+            req.setValue(token, forHTTPHeaderField: "X-FieldLog-Local-Token")
+        }
+        processSession.dataTask(with: req) { [weak self] data, resp, err in
+            guard let self = self else { return }
+            guard err == nil,
+                  let http = resp as? HTTPURLResponse,
+                  http.statusCode == 200,
+                  let data = data,
+                  let decoded = try? JSONDecoder().decode(ProcessListResponse.self, from: data) else {
+                DispatchQueue.main.async {
+                    if self.activeProcessCount != 0 || !self.runningProcesses.isEmpty {
+                        self.activeProcessCount = 0
+                        self.runningProcesses = []
+                        self.updateStatusItemBadge()
+                        self.activityHUD?.update(activeCount: 0, running: [], shouldShow: self.showActivityHUD)
+                    }
+                }
+                return
+            }
+            let running = decoded.processes.filter { ($0.status ?? "running") == "running" }
+            let count = max(decoded.active_count, running.count)
+            DispatchQueue.main.async {
+                self.activeProcessCount = count
+                self.runningProcesses = running
+                self.updateStatusItemBadge()
+                self.activityHUD?.update(activeCount: count, running: running, shouldShow: self.showActivityHUD)
+            }
+        }.resume()
+    }
+
+    private func updateStatusItemBadge() {
+        guard let button = statusItem?.button else { return }
+        if activeProcessCount > 0 {
+            button.title = statusHasImage ? " ● \(activeProcessCount)" : "FL ● \(activeProcessCount)"
+            let names = runningProcesses.prefix(3).map { $0.displayLabel }.joined(separator: ", ")
+            button.toolTip = "FieldLog — \(activeProcessCount) running: \(names)"
+        } else {
+            button.title = statusHasImage ? "" : "FL"
+            button.toolTip = "FieldLog — Click to toggle Camera/Voice, Right-click for menu"
+        }
+    }
+
+    private func killProcess(id: String) {
+        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        guard let url = URL(string: "http://127.0.0.1:8787/api/processes/\(encoded)/kill") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        if let token = resolveLocalToken() {
+            req.setValue(token, forHTTPHeaderField: "X-FieldLog-Local-Token")
+        }
+        processSession.dataTask(with: req) { [weak self] _, _, _ in
+            self?.processPollQueue.asyncAfter(deadline: .now() + 0.15) {
+                self?.pollProcessesOnce()
+            }
+        }.resume()
+    }
+
+    private func killAllProcesses() {
+        guard let url = URL(string: "http://127.0.0.1:8787/api/processes/kill-all") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        if let token = resolveLocalToken() {
+            req.setValue(token, forHTTPHeaderField: "X-FieldLog-Local-Token")
+        }
+        processSession.dataTask(with: req) { [weak self] _, _, _ in
+            self?.processPollQueue.asyncAfter(deadline: .now() + 0.15) {
+                self?.pollProcessesOnce()
+            }
+        }.resume()
+    }
+
+    @objc private func killSingleProcessMenuItem(_ sender: NSMenuItem) {
+        if let procId = sender.representedObject as? String, !procId.isEmpty {
+            killProcess(id: procId)
+        }
+    }
+
+    @objc private func killAllProcessesAction() {
+        killAllProcesses()
+    }
+
+    @objc private func toggleActivityHUDAction() {
+        showActivityHUD.toggle()
+        activityHUD?.update(activeCount: activeProcessCount, running: runningProcesses, shouldShow: showActivityHUD)
     }
 
     private func setupSystemAudioCapture() {
@@ -887,8 +1188,11 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
                 img.size = NSSize(width: 19, height: 19)
                 img.isTemplate = false
                 button.image = img
+                button.imagePosition = .imageLeading
+                statusHasImage = true
             } else {
                 button.title = "FL"
+                statusHasImage = false
             }
             button.toolTip = "FieldLog — Click to toggle Camera/Voice, Right-click for menu"
             button.target = self
@@ -899,10 +1203,62 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
 
     private func buildContextMenu() -> NSMenu {
         let menu = NSMenu()
-        let items: [(String, Selector, String)?] = [
+        let topItems: [(String, Selector, String)] = [
             (window.isVisible ? "Hide FieldLog" : "Show FieldLog", #selector(toggleWindowVisibility), ""),
-            (isSidekickOpen ? "Hide Sidekick" : "Open Sidekick", #selector(toggleSidekickAction), "\\"),
-            nil,
+            (isSidekickOpen ? "Hide Sidekick" : "Open Sidekick", #selector(toggleSidekickAction), "\\")
+        ]
+        for (title, action, key) in topItems {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.target = self
+            menu.addItem(item)
+        }
+
+        // Dynamic Live Activity section
+        menu.addItem(NSMenuItem.separator())
+        let headerTitle = activeProcessCount > 0
+            ? "Live Activity (\(activeProcessCount) running)"
+            : "Live Activity (0 running)"
+        let activityHeader = NSMenuItem(title: headerTitle, action: nil, keyEquivalent: "")
+        activityHeader.isEnabled = false
+        menu.addItem(activityHeader)
+
+        if runningProcesses.isEmpty {
+            let idleItem = NSMenuItem(title: "  Idle — no active subprocesses", action: nil, keyEquivalent: "")
+            idleItem.isEnabled = false
+            menu.addItem(idleItem)
+        } else {
+            for proc in runningProcesses {
+                let pidStr = proc.pid.map { "\($0)" } ?? "—"
+                let procItem = NSMenuItem(title: "  ● \(proc.displayLabel) (pid \(pidStr))", action: nil, keyEquivalent: "")
+                let sub = NSMenu()
+                if !proc.commandSummary.isEmpty {
+                    let cmdInfo = NSMenuItem(title: proc.commandSummary, action: nil, keyEquivalent: "")
+                    cmdInfo.isEnabled = false
+                    sub.addItem(cmdInfo)
+                    sub.addItem(NSMenuItem.separator())
+                }
+                let killItem = NSMenuItem(title: "Kill \(proc.displayLabel)", action: #selector(killSingleProcessMenuItem(_:)), keyEquivalent: "")
+                killItem.target = self
+                killItem.representedObject = proc.id
+                sub.addItem(killItem)
+                procItem.submenu = sub
+                menu.addItem(procItem)
+            }
+            let killAllItem = NSMenuItem(title: "Kill All Running Processes", action: #selector(killAllProcessesAction), keyEquivalent: "")
+            killAllItem.target = self
+            menu.addItem(killAllItem)
+        }
+
+        let hudToggleItem = NSMenuItem(
+            title: showActivityHUD ? "✓ Show Floating Activity HUD" : "Show Floating Activity HUD",
+            action: #selector(toggleActivityHUDAction),
+            keyEquivalent: ""
+        )
+        hudToggleItem.target = self
+        menu.addItem(hudToggleItem)
+
+        menu.addItem(NSMenuItem.separator())
+        let bottomItems: [(String, Selector, String)?] = [
             (useCloud ? "Switch to Local Node (localhost:8787)" : "Switch to Cloud (Allowlist)", #selector(toggleServerMode), ""),
             (captureHeadphones ? "✓ Capture Headphone Audio" : "Capture Headphone Audio", #selector(toggleHeadphoneCapture), ""),
             (separateMusicApps ? "✓ Separate Music Apps (Spotify/Music)" : "Separate Music Apps (Spotify/Music)", #selector(toggleSeparateMusicApps), ""),
@@ -910,7 +1266,7 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
             nil,
             ("Quit FieldLog", #selector(quitApp), "q")
         ]
-        for entry in items {
+        for entry in bottomItems {
             if let (title, action, key) = entry {
                 let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
                 item.target = self
