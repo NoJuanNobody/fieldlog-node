@@ -1,7 +1,9 @@
 mod agent;
+mod audio_routing;
 mod auth;
 mod continuity;
 mod identity;
+mod pair_invite;
 mod proc_supervisor;
 mod shell;
 mod signal;
@@ -12,21 +14,30 @@ mod vad;
 mod voice;
 
 use agent::{AgentHarness, ToolTrace};
+use audio_routing::{
+    build_node, check_fieldlog_update, new_shared_audio_router, SharedAudioRouter, VirtualBus,
+    SUPPORTED_CHANNELS, SUPPORTED_SAMPLE_RATES,
+};
 use auth::AuthGate;
 use continuity::ContinuityStore;
 use axum::{
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, Path as AxumPath, Query, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{
         sse::{Event, KeepAlive, Sse},
         Html, IntoResponse, Response,
     },
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
     Json, Router,
 };
 use futures_util::{stream, StreamExt};
 use identity::NodeIdentity;
+use pair_invite::{
+    canonical_invite_bytes, canonical_turn_bytes, format_short_code, mint_turn_credentials,
+    verify_pair_invite_record, CreatePairInviteReq, PairInviteRecord, PairInviteStore,
+    TurnCredentialsReq,
+};
 use serde::{Deserialize, Serialize};
 use shell::ShellManager;
 use signal::{SignalEnvelope, SignalHub};
@@ -36,7 +47,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use store::CasStore;
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tracing::info;
 use vad::NeuralVad;
 use voice::{OutOfCreditsFlag, VoiceCapabilities, VoiceEngine};
@@ -49,6 +60,8 @@ const XTERM_JS: &str = include_str!("../web/vendor/xterm.min.js");
 const XTERM_CSS: &str = include_str!("../web/vendor/xterm.min.css");
 const XTERM_FIT_JS: &str = include_str!("../web/vendor/addon-fit.min.js");
 const INVITE_HTML: &str = include_str!("../web/invite.html");
+const PAIR_HTML: &str = include_str!("../web/pair.html");
+const AUDIO_HTML: &str = include_str!("../web/audio.html");
 
 struct AppState {
     store: Arc<CasStore>,
@@ -58,9 +71,50 @@ struct AppState {
     shell: Arc<ShellManager>,
     continuity: Arc<ContinuityStore>,
     signal: SignalHub,
+    pair_invites: PairInviteStore,
     social: SocialPublisher,
     auth: AuthGate,
     http: reqwest::Client,
+    local_token: Option<String>,
+    public_url: String,
+    is_cloud_server: bool,
+    audio_router: SharedAudioRouter,
+}
+
+impl AppState {
+    /// Enforce per-boot `X-FieldLog-Local-Token` when running as a local Mac node with a token configured.
+    fn require_local_token(
+        &self,
+        headers: &HeaderMap,
+        query_token: Option<&str>,
+    ) -> Result<(), (StatusCode, String)> {
+        let Some(expected) = self.local_token.as_deref() else {
+            return Ok(());
+        };
+        let provided = headers
+            .get("x-fieldlog-local-token")
+            .and_then(|v| v.to_str().ok())
+            .or(query_token)
+            .unwrap_or("");
+        if provided == expected {
+            Ok(())
+        } else {
+            Err((
+                StatusCode::UNAUTHORIZED,
+                "missing or invalid X-FieldLog-Local-Token".to_string(),
+            ))
+        }
+    }
+
+    /// Return `Some(email)` when Cloud allowlist auth is enabled (multi-user Cloud server),
+    /// or `None` when running locally as a single-user Mac node.
+    fn cloud_owner(&self, headers: &HeaderMap) -> Result<Option<String>, (StatusCode, String)> {
+        if !self.auth.is_enabled() {
+            return Ok(None);
+        }
+        let email = self.auth.require_auth(headers)?;
+        Ok(Some(email))
+    }
 }
 
 #[derive(Serialize)]
@@ -74,6 +128,8 @@ struct NodeInfo {
     total_bytes: u64,
     neural_vad_ducking: bool,
     agent_harness_enabled: bool,
+    agent_provider: String,
+    agent_model: String,
     agent_tool_count: usize,
     deepseek_configured: bool,
     agy_available: bool,
@@ -104,6 +160,69 @@ struct SignAndSendReq {
 struct PollQuery {
     #[serde(default)]
     relay: Option<String>,
+    #[serde(default)]
+    peek: Option<u8>,
+}
+
+#[derive(Deserialize)]
+struct SignalAckReq {
+    node_id: String,
+    ids: Vec<String>,
+    timestamp: chrono::DateTime<chrono::Utc>,
+    signature: String,
+}
+
+#[derive(Deserialize)]
+struct ProfileUpdateReq {
+    display_name: String,
+}
+
+#[derive(Deserialize)]
+struct LocalCreateInviteReq {
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    ttl_secs: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct LocalResolveInviteReq {
+    token_or_code: String,
+}
+
+#[derive(Deserialize)]
+struct PeerRequestReq {
+    node_id: String,
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    invite_token: Option<String>,
+    #[serde(default)]
+    relay_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PeerRespondReq {
+    action: String, // "accept" | "decline" | "remove" | "block" | "rename"
+    #[serde(default)]
+    display_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ActiveCallReq {
+    #[serde(default)]
+    call_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DeepLinkReq {
+    token: String,
+}
+
+#[derive(Deserialize)]
+struct LocalEventsQuery {
+    #[serde(default)]
+    local_token: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -202,31 +321,61 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let data_dir = PathBuf::from(env::var("FIELDLOG_DATA_DIR").unwrap_or_else(|_| "./data".into()));
+    let is_cloud_server = env::var("RAILWAY_PUBLIC_DOMAIN").is_ok() || env::var("PORT").is_ok();
     let bind_addr: SocketAddr = env::var("FIELDLOG_BIND")
         .unwrap_or_else(|_| {
             env::var("PORT")
                 .map(|p| format!("0.0.0.0:{}", p.trim()))
-                .unwrap_or_else(|_| "0.0.0.0:8787".into())
+                .unwrap_or_else(|_| "127.0.0.1:8787".into())
         })
         .parse()?;
 
     let identity = NodeIdentity::load_or_create(&data_dir.join("identity.key"))?;
     let auth = AuthGate::from_env(&data_dir, identity.node_id().as_bytes());
+    let public_url = env::var("FIELDLOG_PUBLIC_URL")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "https://fieldlog-web-production.up.railway.app".to_string());
     let default_signal_url = match env::var("FIELDLOG_SIGNAL_URL") {
         Ok(s) if matches!(s.trim().to_ascii_lowercase().as_str(), "none" | "local" | "off") => None,
         Ok(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
         _ => {
-            // When running on a local Mac (not the cloud relay itself), default to the shared
-            // Ed25519-verified FieldLog Signal Relay so two Local nodes can dial each other out of the box.
-            if env::var("RAILWAY_PUBLIC_DOMAIN").is_ok() {
+            if is_cloud_server {
                 None
             } else {
-                Some("https://fieldlog-web-production.up.railway.app".to_string())
+                Some(public_url.clone())
             }
         }
     };
+    let local_token = env::var("FIELDLOG_LOCAL_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let signal = SignalHub::new(&data_dir, identity.clone(), default_signal_url);
+    let pair_invites = PairInviteStore::open(&data_dir);
     let store = Arc::new(CasStore::open(&data_dir, identity)?);
+
+    // Operator migration CLI: `fieldlog-node --assign-unowned-owner alice@example.com`
+    let args: Vec<String> = env::args().collect();
+    if let Some(pos) = args.iter().position(|a| a == "--assign-unowned-owner") {
+        if let Some(email) = args.get(pos + 1) {
+            let migrated = store.assign_unowned_entries(email).await?;
+            info!(email = %email, migrated, "assigned legacy unowned Cloud entries");
+            println!("Assigned {} unowned entries to {}", migrated, email);
+            return Ok(());
+        } else {
+            anyhow::bail!("--assign-unowned-owner requires an email argument");
+        }
+    }
+    if let Ok(migrate_email) = env::var("FIELDLOG_ASSIGN_UNOWNED_OWNER") {
+        if !migrate_email.trim().is_empty() {
+            let migrated = store.assign_unowned_entries(migrate_email.trim()).await?;
+            if migrated > 0 {
+                info!(email = %migrate_email.trim(), migrated, "assigned legacy unowned Cloud entries via env");
+            }
+        }
+    }
     let voice = VoiceEngine::from_env(&data_dir);
     let vad = NeuralVad::from_env();
     let workspace_root = env::var("FIELDLOG_WORKSPACE")
@@ -268,22 +417,72 @@ async fn main() -> anyhow::Result<()> {
         shell,
         continuity,
         signal,
+        pair_invites,
         social,
         auth,
         http,
+        local_token,
+        public_url: public_url.clone(),
+        is_cloud_server,
+        audio_router: new_shared_audio_router(),
     });
+
+    // Local Mac node: spawn single authoritative background signal poller (eliminates duplicate-pane mailbox stealing)
+    if !is_cloud_server {
+        spawn_local_signal_poller(Arc::clone(&state));
+        let warm_state = Arc::clone(&state);
+        tokio::spawn(async move {
+            warm_state.voice.warm_kokoro().await;
+        });
+    }
+
+    let cors_layer = if is_cloud_server {
+        CorsLayer::permissive()
+    } else {
+        let allowed_public = public_url.clone();
+        CorsLayer::new()
+            .allow_origin(AllowOrigin::predicate(move |origin: &HeaderValue, _| {
+                let s = origin.to_str().unwrap_or("");
+                s == "http://127.0.0.1:8787"
+                    || s == "http://localhost:8787"
+                    || s == allowed_public
+            }))
+            .allow_methods([
+                Method::GET,
+                Method::POST,
+                Method::PUT,
+                Method::PATCH,
+                Method::DELETE,
+                Method::OPTIONS,
+            ])
+            .allow_headers(Any)
+    };
 
     let app = Router::new()
         .route("/", get(serve_ui))
         .route("/favicon.ico", get(serve_favicon))
         .route("/signal-bloom.png", get(serve_favicon))
         .route("/dashboard", get(serve_dashboard))
+        .route("/audio", get(serve_audio_studio))
+        .route("/api/audio/state", get(audio_get_state))
+        .route("/api/audio/presets/load", post(audio_load_preset))
+        .route("/api/audio/nodes", post(audio_add_node))
+        .route("/api/audio/nodes/{id}", patch(audio_patch_node).delete(audio_delete_node))
+        .route("/api/audio/connections", post(audio_add_connection))
+        .route("/api/audio/connections/{id}", delete(audio_delete_connection))
+        .route("/api/audio/buses", post(audio_create_bus))
+        .route("/api/audio/buses/{id}", delete(audio_delete_bus))
+        .route("/api/audio/adaptive/context", post(audio_update_adaptive))
+        .route("/api/audio/adaptive/override", post(audio_adaptive_override))
+        .route("/api/app/update/check", get(app_update_check))
+        .route("/api/app/update/apply", post(app_update_apply))
         .route("/transcriptions", get(serve_transcriptions))
         .route("/harness", get(serve_harness))
         .route("/vendor/xterm.min.js", get(serve_xterm_js))
         .route("/vendor/xterm.min.css", get(serve_xterm_css))
         .route("/vendor/addon-fit.min.js", get(serve_xterm_fit_js))
         .route("/invite", get(serve_invite))
+        .route("/p/{token}", get(serve_pair_page))
         .route("/epk", get(serve_epk))
         .route("/api/brand/{*path}", get(serve_brand_asset))
         .route("/api/auth/me", get(auth_me))
@@ -291,6 +490,16 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/auth/logout", post(auth_logout))
         .route("/api/invites/claim", post(invite_claim))
         .route("/api/invites", get(list_invites))
+        .route("/api/pair-invites", post(relay_create_pair_invite))
+        .route("/api/pair-invites/create", post(local_create_pair_invite))
+        .route("/api/pair-invites/resolve", post(local_resolve_pair_invite))
+        .route("/api/pair-invites/{token_or_code}", get(relay_resolve_pair_invite))
+        .route("/api/turn/credentials", post(relay_turn_credentials))
+        .route("/api/local/turn", post(local_get_turn_credentials))
+        .route("/api/local/events", get(local_events_sse))
+        .route("/api/local/deep-link", post(local_receive_deep_link))
+        .route("/api/profile", get(get_profile).put(put_profile))
+        .route("/api/call/active", post(local_set_active_call))
         .route("/api/node/info", get(node_info))
         .route("/api/credits/flag", get(get_credits_flag).post(set_credits_flag))
         .route("/api/entries", get(list_entries).post(create_entry))
@@ -319,6 +528,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/agent/realtime-log", post(agent_realtime_log))
         .route("/api/agent/memory", get(agent_memory_list).post(agent_memory_upsert))
         .route("/api/agent/memory/{key}", delete(agent_memory_delete))
+        .route("/api/llm/config", get(get_llm_config).post(set_llm_config))
         .route("/api/continuity/brief", get(continuity_brief))
         .route("/api/continuity/reviewed", post(continuity_reviewed))
         .route("/api/continuity/checkpoints", get(continuity_list_checkpoints).post(continuity_create_checkpoint))
@@ -337,8 +547,11 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/signal/sign", post(signal_sign_and_send))
         .route("/api/signal/send", post(signal_receive))
         .route("/api/signal/poll/{node_id}", get(signal_poll))
+        .route("/api/signal/ack", post(signal_ack))
         .route("/api/signal/relay", post(signal_set_relay))
         .route("/api/peers", get(list_peers).post(add_peer))
+        .route("/api/peers/request", post(local_peer_request))
+        .route("/api/peers/{node_id}/respond", post(local_peer_respond))
         .route("/api/voice/turn", post(voice_turn))
         .route("/api/voice/turn/stream", post(voice_turn_stream))
         .route("/api/voice/transcribe-caller", post(voice_transcribe_caller))
@@ -348,7 +561,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/voice/vad/reset", post(voice_vad_reset))
         // Allow up to 64 MiB per individual video chunk (long recordings split into many chunks)
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
-        .layer(CorsLayer::permissive())
+        .layer(cors_layer)
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
@@ -432,15 +645,25 @@ struct ExportQuery {
 
 async fn export_transcriptions(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Query(q): Query<ExportQuery>,
 ) -> Result<Response, (StatusCode, String)> {
-    let entries = state.store.list_entries().await.map_err(internal_err)?;
-    let path = state.store.data_dir().join("transcripts.jsonl");
+    state.require_local_token(&headers, None)?;
+    let owner = state.cloud_owner(&headers)?;
+    let entries = state
+        .store
+        .list_entries_for_owner(owner.as_deref())
+        .await
+        .map_err(internal_err)?;
     let mut voice_turns: Vec<serde_json::Value> = Vec::new();
-    if let Ok(content) = tokio::fs::read_to_string(&path).await {
-        for line in content.lines() {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
-                voice_turns.push(v);
+    // Only include local voice companion log in local single-user mode (not shared across Cloud users)
+    if owner.is_none() {
+        let path = state.store.data_dir().join("transcripts.jsonl");
+        if let Ok(content) = tokio::fs::read_to_string(&path).await {
+            for line in content.lines() {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+                    voice_turns.push(v);
+                }
             }
         }
     }
@@ -522,21 +745,45 @@ async fn export_transcriptions(
 
 async fn list_transcripts(
     State(state): State<Arc<AppState>>,
-) -> impl IntoResponse {
-    let path = state.store.data_dir().join("transcripts.jsonl");
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let owner = state.cloud_owner(&headers)?;
     let mut items: Vec<serde_json::Value> = Vec::new();
-    if let Ok(content) = tokio::fs::read_to_string(&path).await {
-        for line in content.lines() {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
-                items.push(v);
+    if owner.is_none() {
+        let path = state.store.data_dir().join("transcripts.jsonl");
+        if let Ok(content) = tokio::fs::read_to_string(&path).await {
+            for line in content.lines() {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+                    items.push(v);
+                }
             }
         }
     }
-    Json(items)
+    Ok(Json(items))
 }
 
-async fn node_info(State(state): State<Arc<AppState>>) -> Result<Json<NodeInfo>, (StatusCode, String)> {
-    let entries = state.store.list_entries().await.map_err(internal_err)?;
+async fn node_info(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<NodeInfo>, (StatusCode, String)> {
+    let owner = if state.auth.is_enabled() {
+        state.auth.authenticated_email(&headers)
+    } else {
+        None
+    };
+    let entries = if state.auth.is_enabled() {
+        match owner.as_deref() {
+            Some(email) => state
+                .store
+                .list_entries_for_owner(Some(email))
+                .await
+                .map_err(internal_err)?,
+            None => Vec::new(),
+        }
+    } else {
+        state.store.list_entries().await.map_err(internal_err)?
+    };
     let total_bytes = entries.iter().map(|e| e.total_bytes).sum();
     Ok(Json(NodeInfo {
         node_id: state.store.node_id(),
@@ -548,12 +795,109 @@ async fn node_info(State(state): State<Arc<AppState>>) -> Result<Json<NodeInfo>,
         total_bytes,
         neural_vad_ducking: state.vad.is_enabled(),
         agent_harness_enabled: state.agent.is_enabled(),
+        agent_provider: state.agent.active_provider(),
+        agent_model: state.agent.active_model(),
         agent_tool_count: state.agent.tool_count(),
         deepseek_configured: state.agent.deepseek_configured(),
         agy_available: state.agent.agy_available(),
         out_of_credits: state.voice.out_of_credits(),
         voice: state.voice.capabilities(),
     }))
+}
+
+#[derive(Deserialize)]
+struct LlmConfigUpdateReq {
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    openai_model: Option<String>,
+    #[serde(default)]
+    openrouter_model: Option<String>,
+    #[serde(default)]
+    ollama_model: Option<String>,
+    #[serde(default)]
+    openai_api_key: Option<String>,
+    #[serde(default)]
+    openrouter_api_key: Option<String>,
+}
+
+fn upsert_fieldlog_env_key(var_name: &str, value: &str) {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.contains('\n') || trimmed.contains('\r') {
+        return;
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    let dir = PathBuf::from(&home).join(".config").join("fieldlog");
+    let _ = std::fs::create_dir_all(&dir);
+    let env_path = dir.join("env");
+    let existing = std::fs::read_to_string(&env_path).unwrap_or_default();
+    let prefix_export = format!("export {}=", var_name);
+    let prefix_plain = format!("{}=", var_name);
+    let mut lines: Vec<String> = existing
+        .lines()
+        .filter(|l| {
+            let t = l.trim_start();
+            !t.starts_with(&prefix_export) && !t.starts_with(&prefix_plain)
+        })
+        .map(String::from)
+        .collect();
+    // Single-quote safely for POSIX shell
+    let escaped = trimmed.replace('\'', "'\\''");
+    lines.push(format!("export {}='{}'", var_name, escaped));
+    let content = format!("{}\n", lines.join("\n"));
+    if std::fs::write(&env_path, content).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&env_path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+}
+
+async fn get_llm_config(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<agent::LlmConfigStatus>, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    Ok(Json(state.agent.llm_config_status()))
+}
+
+async fn set_llm_config(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<LlmConfigUpdateReq>,
+) -> Result<Json<agent::LlmConfigStatus>, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    if let Some(ref k) = req.openai_api_key {
+        if !k.trim().is_empty() {
+            upsert_fieldlog_env_key("OPENAI_API_KEY", k);
+        }
+    }
+    if let Some(ref k) = req.openrouter_api_key {
+        if !k.trim().is_empty() {
+            upsert_fieldlog_env_key("OPENROUTER_API_KEY", k);
+        }
+    }
+    state.voice.update_llm_config(
+        req.provider.clone(),
+        req.openai_model.clone(),
+        req.openrouter_model.clone(),
+        req.ollama_model.clone(),
+        req.openai_api_key.clone(),
+        req.openrouter_api_key.clone(),
+    );
+    let status = state
+        .agent
+        .update_llm_config(
+            req.provider,
+            req.openai_model,
+            req.openrouter_model,
+            req.ollama_model,
+            req.openai_api_key,
+            req.openrouter_api_key,
+        )
+        .map_err(internal_err)?;
+    Ok(Json(status))
 }
 
 async fn get_credits_flag(State(state): State<Arc<AppState>>) -> impl IntoResponse {
@@ -570,18 +914,30 @@ async fn set_credits_flag(
     Json(flag)
 }
 
-async fn list_entries(State(state): State<Arc<AppState>>) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let entries = state.store.list_entries().await.map_err(internal_err)?;
+async fn list_entries(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let owner = state.cloud_owner(&headers)?;
+    let entries = state
+        .store
+        .list_entries_for_owner(owner.as_deref())
+        .await
+        .map_err(internal_err)?;
     Ok(Json(entries))
 }
 
 async fn create_entry(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(req): Json<CreateEntryReq>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let owner = state.cloud_owner(&headers)?;
     let manifest = state
         .store
-        .create_entry(req.mime_type, req.audio_mode, req.audio_sources)
+        .create_entry(req.mime_type, req.audio_mode, req.audio_sources, owner)
         .await
         .map_err(internal_err)?;
     Ok((StatusCode::CREATED, Json(manifest)))
@@ -589,9 +945,15 @@ async fn create_entry(
 
 async fn get_entry(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let owner = state.cloud_owner(&headers)?;
     let manifest = state.store.get_entry(&id).await.map_err(not_found_err)?;
+    if !store::CasStore::is_entry_accessible(&manifest, owner.as_deref()) {
+        return Err((StatusCode::NOT_FOUND, "entry not found".to_string()));
+    }
     Ok(Json(manifest))
 }
 
@@ -601,6 +963,12 @@ async fn append_chunk(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let owner = state.cloud_owner(&headers)?;
+    let existing = state.store.get_entry(&id).await.map_err(not_found_err)?;
+    if !store::CasStore::is_entry_accessible(&existing, owner.as_deref()) {
+        return Err((StatusCode::FORBIDDEN, "forbidden".to_string()));
+    }
     if body.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "empty chunk".to_string()));
     }
@@ -627,9 +995,16 @@ async fn append_chunk(
 
 async fn set_poster(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     body: Bytes,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let owner = state.cloud_owner(&headers)?;
+    let existing = state.store.get_entry(&id).await.map_err(not_found_err)?;
+    if !store::CasStore::is_entry_accessible(&existing, owner.as_deref()) {
+        return Err((StatusCode::FORBIDDEN, "forbidden".to_string()));
+    }
     if body.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "empty poster".to_string()));
     }
@@ -694,8 +1069,15 @@ fn spawn_entry_transcription(state: Arc<AppState>, entry_id: String, model: Opti
 
 async fn finalize_entry(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let owner = state.cloud_owner(&headers)?;
+    let existing = state.store.get_entry(&id).await.map_err(not_found_err)?;
+    if !store::CasStore::is_entry_accessible(&existing, owner.as_deref()) {
+        return Err((StatusCode::FORBIDDEN, "forbidden".to_string()));
+    }
     let manifest = state
         .store
         .finalize_entry(&id)
@@ -709,10 +1091,16 @@ async fn finalize_entry(
 
 async fn transcribe_entry(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Query(q): Query<TranscribeQuery>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let owner = state.cloud_owner(&headers)?;
     let manifest = state.store.get_entry(&id).await.map_err(not_found_err)?;
+    if !store::CasStore::is_entry_accessible(&manifest, owner.as_deref()) {
+        return Err((StatusCode::NOT_FOUND, "entry not found".to_string()));
+    }
     if manifest.chunks.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "entry has no chunks".to_string()));
     }
@@ -739,8 +1127,15 @@ async fn transcribe_entry(
 
 async fn transcribe_all_entries(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let entries = state.store.list_entries().await.map_err(internal_err)?;
+    state.require_local_token(&headers, None)?;
+    let owner = state.cloud_owner(&headers)?;
+    let entries = state
+        .store
+        .list_entries_for_owner(owner.as_deref())
+        .await
+        .map_err(internal_err)?;
     let mut queued = Vec::new();
     let mut skipped = 0usize;
     for e in entries {
@@ -771,7 +1166,11 @@ async fn stream_entry(
     AxumPath(id): AxumPath<String>,
     headers: HeaderMap,
 ) -> Result<Response, (StatusCode, String)> {
+    let owner = state.cloud_owner(&headers)?;
     let manifest = state.store.get_entry(&id).await.map_err(not_found_err)?;
+    if !store::CasStore::is_entry_accessible(&manifest, owner.as_deref()) {
+        return Err((StatusCode::NOT_FOUND, "entry not found".to_string()));
+    }
     let mime = manifest.mime_type.clone();
     let total_bytes = manifest.total_bytes;
 
@@ -840,9 +1239,14 @@ async fn stream_entry(
 /// Export an entry as a YouTube-ready H.264/AAC MP4 clip with +faststart.
 async fn export_entry_mp4(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Response, (StatusCode, String)> {
+    let owner = state.cloud_owner(&headers)?;
     let manifest = state.store.get_entry(&id).await.map_err(not_found_err)?;
+    if !store::CasStore::is_entry_accessible(&manifest, owner.as_deref()) {
+        return Err((StatusCode::NOT_FOUND, "entry not found".to_string()));
+    }
     if manifest.chunks.is_empty() {
         return Err((StatusCode::NOT_FOUND, "entry has no media chunks".to_string()));
     }
@@ -925,8 +1329,14 @@ async fn export_entry_mp4(
 /// Export an entry as a 1080x1920 9:16 TikTok & Instagram Reels-ready MP4 (H.264/AAC + loudnorm).
 async fn export_entry_vertical_mp4(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Response, (StatusCode, String)> {
+    let owner = state.cloud_owner(&headers)?;
+    let manifest = state.store.get_entry(&id).await.map_err(not_found_err)?;
+    if !store::CasStore::is_entry_accessible(&manifest, owner.as_deref()) {
+        return Err((StatusCode::NOT_FOUND, "entry not found".to_string()));
+    }
     let tmp_mp4 = env::temp_dir().join(format!("fieldlog_v916_{}.mp4", uuid::Uuid::new_v4()));
     state
         .social
@@ -952,8 +1362,15 @@ async fn export_entry_vertical_mp4(
 /// Render 9:16 MP4 into ~/Downloads/FieldLog-Social/ and reveal in Finder for instant AirDrop to iPhone.
 async fn reveal_entry_vertical_mp4(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let owner = state.cloud_owner(&headers)?;
+    let manifest = state.store.get_entry(&id).await.map_err(not_found_err)?;
+    if !store::CasStore::is_entry_accessible(&manifest, owner.as_deref()) {
+        return Err((StatusCode::NOT_FOUND, "entry not found".to_string()));
+    }
     let (path, size) = state
         .social
         .export_vertical_to_downloads(&state.store, &id, true)
@@ -982,9 +1399,15 @@ struct SocialPublishReq {
 
 async fn social_publish_tiktok(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(req): Json<SocialPublishReq>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let owner = state.cloud_owner(&headers)?;
     let manifest = state.store.get_entry(&req.entry_id).await.map_err(not_found_err)?;
+    if !store::CasStore::is_entry_accessible(&manifest, owner.as_deref()) {
+        return Err((StatusCode::NOT_FOUND, "entry not found".to_string()));
+    }
     let cap = req
         .caption
         .filter(|s| !s.trim().is_empty())
@@ -999,9 +1422,15 @@ async fn social_publish_tiktok(
 
 async fn social_publish_instagram(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(req): Json<SocialPublishReq>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let owner = state.cloud_owner(&headers)?;
     let manifest = state.store.get_entry(&req.entry_id).await.map_err(not_found_err)?;
+    if !store::CasStore::is_entry_accessible(&manifest, owner.as_deref()) {
+        return Err((StatusCode::NOT_FOUND, "entry not found".to_string()));
+    }
     let cap = req
         .caption
         .filter(|s| !s.trim().is_empty())
@@ -1041,8 +1470,19 @@ fn parse_byte_range(header_val: &str, total: u64) -> Option<(u64, u64)> {
 /// Fetch a raw content-addressed SHA-256 block (used for poster thumbnails and P2P sync).
 async fn get_block(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     AxumPath(sha256): AxumPath<String>,
 ) -> Result<Response, (StatusCode, String)> {
+    if let Some(owner) = state.cloud_owner(&headers)? {
+        let allowed = state
+            .store
+            .owner_has_block(&owner, &sha256)
+            .await
+            .map_err(internal_err)?;
+        if !allowed {
+            return Err((StatusCode::NOT_FOUND, "block not found".to_string()));
+        }
+    }
     let bytes = state.store.get_block(&sha256).await.map_err(not_found_err)?;
     let content_type = if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         "image/jpeg"
@@ -1063,10 +1503,36 @@ async fn get_block(
 
 async fn sync_log(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Query(q): Query<SyncQuery>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let events = state.store.read_sync_log(q.since).await.map_err(internal_err)?;
+    state.require_local_token(&headers, None)?;
+    let owner = state.cloud_owner(&headers)?;
+    let mut events = state.store.read_sync_log(q.since).await.map_err(internal_err)?;
+    if let Some(email) = owner.as_deref() {
+        let allowed_ids: std::collections::HashSet<String> = state
+            .store
+            .list_entries_for_owner(Some(email))
+            .await
+            .map_err(internal_err)?
+            .into_iter()
+            .map(|e| e.entry_id)
+            .collect();
+        events.retain(|ev| allowed_ids.contains(&ev.entry_id));
+    }
     Ok(Json(events))
+}
+
+fn sync_voice_llm(state: &AppState) {
+    let st = state.agent.llm_config_status();
+    state.voice.update_llm_config(
+        Some(st.provider),
+        Some(st.openai_model),
+        Some(st.openrouter_model),
+        Some(st.ollama_model),
+        None,
+        None,
+    );
 }
 
 async fn agent_run(
@@ -1085,6 +1551,7 @@ async fn agent_run(
         }
         internal_err(e)
     })?;
+    sync_voice_llm(&state);
     Ok(Json(run))
 }
 
@@ -1111,6 +1578,7 @@ async fn agent_exec_tool(
         return Err((StatusCode::BAD_REQUEST, "empty tool name".to_string()));
     }
     let res = state.agent.execute_single_tool(req.tool.trim(), &req.args).await;
+    sync_voice_llm(&state);
     Ok(Json(res))
 }
 
@@ -1167,47 +1635,42 @@ async fn agent_memory_delete(
 /// either to a remote signaling relay URL or to this node's built-in relay mailbox.
 async fn signal_sign_and_send(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(req): Json<SignAndSendReq>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let to_id = req.to_id.trim().trim_start_matches("fl:").to_string();
+    state.require_local_token(&headers, None)?;
+    let to_id = req.to_id.trim().trim_start_matches("fl:").to_ascii_lowercase();
+    if to_id.len() != 64 || !to_id.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Invalid peer Node ID (must be 64-character hex).".to_string(),
+        ));
+    }
+    if to_id == state.signal.node_id() {
+        return Err((StatusCode::BAD_REQUEST, "That's your own Mac.".to_string()));
+    }
     let env = state
         .signal
-        .sign_envelope(to_id, req.call_id, req.kind, req.payload);
-
-    let relay = req
-        .relay_url
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| state.signal.default_signal_url());
-
-    if let Some(relay_base) = relay {
-        let url = format!("{}/api/signal/send", relay_base.trim_end_matches('/'));
-        info!(kind = %env.kind, to = %env.to_id, relay = %url, "forwarding signed signal to remote relay");
-        let resp = state
-            .http
-            .post(&url)
-            .json(&env)
-            .send()
-            .await
-            .map_err(internal_err)?;
-        if !resp.status().is_success() {
-            tracing::warn!(status = %resp.status(), relay = %url, "remote signal relay rejected envelope");
-            return Err((
-                StatusCode::BAD_GATEWAY,
-                format!("remote signal relay returned {}", resp.status()),
-            ));
-        }
-    } else {
-        info!(kind = %env.kind, to = %env.to_id, "enqueuing signed signal in local mailbox");
-        state.signal.enqueue(env.clone()).await;
-    }
+        .send_signed(
+            &state.http,
+            to_id,
+            req.call_id,
+            req.kind,
+            req.payload,
+            req.relay_url,
+        )
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
 
     Ok(Json(env))
 }
 
 async fn signal_set_relay(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(req): Json<SetRelayReq>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
     let updated = state
         .signal
         .set_default_signal_url(req.relay_url)
@@ -1216,11 +1679,18 @@ async fn signal_set_relay(
     Ok(Json(serde_json::json!({ "ok": true, "signal_url": updated })))
 }
 
-/// Blind signaling relay endpoint: verifies Ed25519 signature against `from_id` and queues for `to_id`.
+/// Blind signaling relay endpoint: verifies Ed25519 signature against `from_id`,
+/// checks timestamp clock skew, and queues for `to_id`.
 async fn signal_receive(
     State(state): State<Arc<AppState>>,
     Json(env): Json<SignalEnvelope>,
 ) -> Result<StatusCode, (StatusCode, String)> {
+    if !SignalHub::is_fresh_timestamp(&env.timestamp) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "signal envelope timestamp outside allowed clock-skew window".to_string(),
+        ));
+    }
     if !SignalHub::verify_envelope(&env) {
         return Err((StatusCode::UNAUTHORIZED, "invalid ed25519 signal signature".to_string()));
     }
@@ -1228,14 +1698,21 @@ async fn signal_receive(
     Ok(StatusCode::ACCEPTED)
 }
 
-/// Drain incoming signed signaling envelopes for `node_id` (locally and optionally from a remote relay).
+/// Poll incoming signed signaling envelopes for `node_id`.
+/// Supports `?peek=1` for non-destructive ACK-based polling (v0.2.0) while preserving
+/// destructive drain for legacy v0.1.2 clients.
 async fn signal_poll(
     State(state): State<Arc<AppState>>,
     AxumPath(node_id): AxumPath<String>,
     Query(q): Query<PollQuery>,
 ) -> impl IntoResponse {
-    let clean_id = node_id.trim().trim_start_matches("fl:").to_string();
-    let mut envelopes = state.signal.drain(&clean_id).await;
+    let clean_id = node_id.trim().trim_start_matches("fl:").to_ascii_lowercase();
+    let peek = q.peek.unwrap_or(0) == 1;
+    let mut envelopes = if peek {
+        state.signal.peek(&clean_id).await
+    } else {
+        state.signal.drain(&clean_id).await
+    };
 
     let relay = q
         .relay
@@ -1244,9 +1721,10 @@ async fn signal_poll(
 
     if let Some(relay_base) = relay {
         let url = format!(
-            "{}/api/signal/poll/{}",
+            "{}/api/signal/poll/{}{}",
             relay_base.trim_end_matches('/'),
-            clean_id
+            clean_id,
+            if peek { "?peek=1" } else { "" }
         );
         if let Ok(resp) = state.http.get(&url).send().await {
             if let Ok(remote_envs) = resp.json::<Vec<SignalEnvelope>>().await {
@@ -1262,17 +1740,48 @@ async fn signal_poll(
     Json(envelopes)
 }
 
-async fn list_peers(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    Json(state.signal.list_peers().await)
+/// Signed ACK endpoint to remove delivered envelopes from the relay mailbox.
+async fn signal_ack(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<SignalAckReq>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let clean_id = req.node_id.trim().to_ascii_lowercase();
+    if !SignalHub::is_fresh_timestamp(&req.timestamp) {
+        return Err((StatusCode::BAD_REQUEST, "ack timestamp expired".to_string()));
+    }
+    let canonical = format!(
+        "ack|{}|{}|{}",
+        clean_id,
+        req.ids.join(","),
+        req.timestamp.to_rfc3339()
+    );
+    if !NodeIdentity::verify_hex(&clean_id, canonical.as_bytes(), &req.signature).unwrap_or(false) {
+        return Err((StatusCode::UNAUTHORIZED, "invalid ed25519 ack signature".to_string()));
+    }
+    state.signal.ack(&clean_id, &req.ids).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn list_peers(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    Ok(Json(state.signal.list_peers().await))
 }
 
 async fn add_peer(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(req): Json<AddPeerReq>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let clean_id = req.node_id.trim().trim_start_matches("fl:").to_string();
-    if clean_id.len() != 64 {
+    state.require_local_token(&headers, None)?;
+    let clean_id = req.node_id.trim().trim_start_matches("fl:").to_ascii_lowercase();
+    if clean_id.len() != 64 || !clean_id.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err((StatusCode::BAD_REQUEST, "node_id must be 64-char hex Ed25519 key".to_string()));
+    }
+    if clean_id == state.signal.node_id() {
+        return Err((StatusCode::BAD_REQUEST, "That's your own Mac.".to_string()));
     }
     let list = state
         .signal
@@ -1280,6 +1789,594 @@ async fn add_peer(
         .await
         .map_err(internal_err)?;
     Ok(Json(list))
+}
+
+async fn get_profile(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let profile = state.signal.get_profile().await;
+    Ok(Json(serde_json::json!({
+        "node_id": state.signal.node_id(),
+        "display_name": profile.display_name,
+        "fingerprint": state.signal.fingerprint(),
+        "relay_online": state.signal.is_relay_online(),
+        "signal_url": state.signal.default_signal_url(),
+    })))
+}
+
+async fn put_profile(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<ProfileUpdateReq>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let profile = state
+        .signal
+        .set_profile(req.display_name)
+        .await
+        .map_err(internal_err)?;
+    Ok(Json(serde_json::json!({
+        "node_id": state.signal.node_id(),
+        "display_name": profile.display_name,
+        "fingerprint": state.signal.fingerprint(),
+    })))
+}
+
+async fn serve_pair_page() -> Html<&'static str> {
+    Html(PAIR_HTML)
+}
+
+fn client_rate_key(headers: &HeaderMap) -> String {
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "direct".to_string())
+}
+
+fn release_download_urls() -> serde_json::Value {
+    let version = env::var("FIELDLOG_RELEASE_VERSION").unwrap_or_else(|_| "v0.2.0".to_string());
+    serde_json::json!({
+        "version": version,
+        "arm64": format!("https://github.com/NoJuanNobody/fieldlog-node/releases/download/{}/FieldLog-{}-aarch64-apple-darwin.dmg", version, version),
+        "x86_64": format!("https://github.com/NoJuanNobody/fieldlog-node/releases/download/{}/FieldLog-{}-x86_64-apple-darwin.dmg", version, version),
+    })
+}
+
+/// Hosted Relay Role A: register a signed 24-hour peer invite.
+async fn relay_create_pair_invite(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CreatePairInviteReq>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let rec = state.pair_invites.create(req).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({
+            "token": rec.token,
+            "short_code": rec.short_code,
+            "short_code_formatted": format_short_code(&rec.short_code),
+            "inviter_node_id": rec.inviter_node_id,
+            "inviter_display_name": rec.inviter_display_name,
+            "inviter_fingerprint": rec.inviter_fingerprint,
+            "expires_at": rec.expires_at,
+            "url": format!("{}/p/{}", state.public_url, rec.token),
+        })),
+    ))
+}
+
+/// Hosted Relay Role A: resolve a peer invite by token or 6-character code.
+async fn relay_resolve_pair_invite(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(token_or_code): AxumPath<String>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let key = client_rate_key(&headers);
+    let rec = state.pair_invites.resolve(&token_or_code, &key).await?;
+    Ok(Json(serde_json::json!({
+        "token": rec.token,
+        "short_code": rec.short_code,
+        "short_code_formatted": format_short_code(&rec.short_code),
+        "inviter_node_id": rec.inviter_node_id,
+        "inviter_display_name": rec.inviter_display_name,
+        "inviter_fingerprint": rec.inviter_fingerprint,
+        "timestamp": rec.timestamp,
+        "ttl_secs": rec.ttl_secs,
+        "expires_at": rec.expires_at,
+        "signature": rec.signature,
+        "download_urls": release_download_urls(),
+    })))
+}
+
+/// Hosted Relay Role A: mint short-lived TURN credentials (signed by node_id).
+async fn relay_turn_credentials(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<TurnCredentialsReq>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let creds = mint_turn_credentials(&state.http, &req).await?;
+    Ok(Json(creds))
+}
+
+/// Local node: sign a new 24h peer invite with local `identity.key` and register it on the relay.
+async fn local_create_pair_invite(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<LocalCreateInviteReq>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let profile = state.signal.get_profile().await;
+    let display_name = req
+        .display_name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(profile.display_name);
+    if display_name.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Please set your display name first.".to_string(),
+        ));
+    }
+    // Persist display name if updated
+    let _ = state.signal.set_profile(display_name.clone()).await;
+
+    let node_id = state.signal.node_id();
+    let timestamp = chrono::Utc::now();
+    let ttl_secs = req.ttl_secs.unwrap_or(86_400).clamp(60, 86_400);
+    let canonical = canonical_invite_bytes(&node_id, &display_name, &timestamp, ttl_secs);
+    let signature = state.signal.sign_bytes_hex(&canonical);
+    let payload = CreatePairInviteReq {
+        inviter_node_id: node_id,
+        display_name: display_name.clone(),
+        timestamp,
+        ttl_secs,
+        signature,
+    };
+
+    let relay_base = state
+        .signal
+        .default_signal_url()
+        .unwrap_or_else(|| state.public_url.clone());
+
+    let (token, short_code, expires_at, url) = if state.is_cloud_server {
+        let rec = state.pair_invites.create(payload).await?;
+        let url = format!("{}/p/{}", state.public_url, rec.token);
+        (rec.token, rec.short_code, rec.expires_at.to_rfc3339(), url)
+    } else {
+        let endpoint = format!("{}/api/pair-invites", relay_base.trim_end_matches('/'));
+        let resp = state
+            .http
+            .post(&endpoint)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Could not reach calling service: {}", e)))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let txt = resp.text().await.unwrap_or_default();
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                format!("Relay rejected invite ({}): {}", status, txt),
+            ));
+        }
+        let body: serde_json::Value = resp.json().await.map_err(internal_err)?;
+        let token = body["token"].as_str().unwrap_or("").to_string();
+        let short_code = body["short_code"].as_str().unwrap_or("").to_string();
+        let expires_at = body["expires_at"].as_str().unwrap_or("").to_string();
+        let url = body["url"]
+            .as_str()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("{}/p/{}", relay_base.trim_end_matches('/'), token));
+        (token, short_code, expires_at, url)
+    };
+
+    let formatted = format_short_code(&short_code);
+    let share_text = format!(
+        "{} invited you to connect on FieldLog: {} (Code: {} — expires in 24 hours)",
+        display_name, url, formatted
+    );
+    Ok(Json(serde_json::json!({
+        "token": token,
+        "short_code": short_code,
+        "short_code_formatted": formatted,
+        "url": url,
+        "share_text": share_text,
+        "expires_at": expires_at,
+    })))
+}
+
+/// Local node: resolve an invite token or 6-char code from the relay and cryptographically verify
+/// the inviter's Ed25519 signature before showing the Consent Sheet.
+async fn local_resolve_pair_invite(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<LocalResolveInviteReq>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let query = req.token_or_code.trim();
+    if query.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "Enter an invite code or token".to_string()));
+    }
+
+    let rec: PairInviteRecord = if state.is_cloud_server {
+        state.pair_invites.resolve(query, "local").await?
+    } else {
+        let relay_base = state
+            .signal
+            .default_signal_url()
+            .unwrap_or_else(|| state.public_url.clone());
+        let endpoint = format!(
+            "{}/api/pair-invites/{}",
+            relay_base.trim_end_matches('/'),
+            query
+        );
+        let resp = state
+            .http
+            .get(&endpoint)
+            .send()
+            .await
+            .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Could not reach calling service: {}", e)))?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err((
+                StatusCode::NOT_FOUND,
+                "Invite code not found or expired.".to_string(),
+            ));
+        }
+        if !resp.status().is_success() {
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                format!("Relay returned {}", resp.status()),
+            ));
+        }
+        resp.json::<PairInviteRecord>()
+            .await
+            .map_err(internal_err)?
+    };
+
+    if !verify_pair_invite_record(&rec) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            "Invite signature verification failed.".to_string(),
+        ));
+    }
+    if rec.inviter_node_id == state.signal.node_id() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "That invite was created by this Mac.".to_string(),
+        ));
+    }
+
+    Ok(Json(serde_json::json!({
+        "token": rec.token,
+        "short_code": rec.short_code,
+        "short_code_formatted": format_short_code(&rec.short_code),
+        "inviter_node_id": rec.inviter_node_id,
+        "inviter_display_name": rec.inviter_display_name,
+        "inviter_fingerprint": rec.inviter_fingerprint,
+        "expires_at": rec.expires_at,
+        "valid": true,
+    })))
+}
+
+/// Local node: send a signed `pair_request` to a peer (after explicit recipient consent).
+async fn local_peer_request(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<PeerRequestReq>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let target_id = req.node_id.trim().trim_start_matches("fl:").to_ascii_lowercase();
+    if target_id.len() != 64 || !target_id.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err((StatusCode::BAD_REQUEST, "node_id must be 64-char hex Ed25519 key".to_string()));
+    }
+    if target_id == state.signal.node_id() {
+        return Err((StatusCode::BAD_REQUEST, "That's your own Mac.".to_string()));
+    }
+
+    let my_profile = state.signal.get_profile().await;
+    let my_name = if my_profile.display_name.trim().is_empty() {
+        "FieldLog User".to_string()
+    } else {
+        my_profile.display_name
+    };
+
+    let peers = state
+        .signal
+        .upsert_peer_full(
+            target_id.clone(),
+            req.display_name.clone(),
+            Some("pending_out".to_string()),
+            req.relay_url.clone(),
+        )
+        .await
+        .map_err(internal_err)?;
+
+    let payload = serde_json::json!({
+        "display_name": my_name,
+        "invite_token": req.invite_token,
+    });
+    state
+        .signal
+        .send_signed(
+            &state.http,
+            target_id,
+            format!("pair_{}", uuid::Uuid::new_v4().simple()),
+            "pair_request".to_string(),
+            payload,
+            req.relay_url,
+        )
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+
+    Ok(Json(serde_json::json!({ "ok": true, "peers": peers })))
+}
+
+/// Local node: accept, decline, remove, block, or rename a peer contact.
+async fn local_peer_respond(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(node_id): AxumPath<String>,
+    Json(req): Json<PeerRespondReq>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let target_id = node_id.trim().trim_start_matches("fl:").to_ascii_lowercase();
+    let my_profile = state.signal.get_profile().await;
+    let my_name = if my_profile.display_name.trim().is_empty() {
+        "FieldLog User".to_string()
+    } else {
+        my_profile.display_name
+    };
+
+    let peers = match req.action.as_str() {
+        "accept" => {
+            let list = state
+                .signal
+                .upsert_peer_full(
+                    target_id.clone(),
+                    req.display_name,
+                    Some("accepted".to_string()),
+                    None,
+                )
+                .await
+                .map_err(internal_err)?;
+            let _ = state
+                .signal
+                .send_signed(
+                    &state.http,
+                    target_id,
+                    format!("pair_{}", uuid::Uuid::new_v4().simple()),
+                    "pair_accept".to_string(),
+                    serde_json::json!({ "display_name": my_name }),
+                    None,
+                )
+                .await;
+            list
+        }
+        "decline" => {
+            let list = state
+                .signal
+                .remove_peer(&target_id)
+                .await
+                .map_err(internal_err)?;
+            let _ = state
+                .signal
+                .send_signed(
+                    &state.http,
+                    target_id,
+                    format!("pair_{}", uuid::Uuid::new_v4().simple()),
+                    "pair_reject".to_string(),
+                    serde_json::json!({}),
+                    None,
+                )
+                .await;
+            list
+        }
+        "remove" => {
+            let list = state
+                .signal
+                .remove_peer(&target_id)
+                .await
+                .map_err(internal_err)?;
+            let _ = state
+                .signal
+                .send_signed(
+                    &state.http,
+                    target_id,
+                    format!("pair_{}", uuid::Uuid::new_v4().simple()),
+                    "pair_revoke".to_string(),
+                    serde_json::json!({}),
+                    None,
+                )
+                .await;
+            list
+        }
+        "block" => {
+            // Silent on block: persist blocked status and never notify the sender
+            state
+                .signal
+                .upsert_peer_full(target_id, None, Some("blocked".to_string()), None)
+                .await
+                .map_err(internal_err)?
+        }
+        "rename" => {
+            state
+                .signal
+                .upsert_peer_full(target_id, req.display_name, None, None)
+                .await
+                .map_err(internal_err)?
+        }
+        _ => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "action must be accept | decline | remove | block | rename".to_string(),
+            ));
+        }
+    };
+
+    Ok(Json(serde_json::json!({ "ok": true, "peers": peers })))
+}
+
+async fn local_set_active_call(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<ActiveCallReq>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    state.signal.set_active_call(req.call_id);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn local_receive_deep_link(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<DeepLinkReq>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let tok = req.token.trim().to_string();
+    if !tok.is_empty() {
+        state
+            .signal
+            .emit_local_event("deep_link_pair", serde_json::json!({ "token": tok }));
+    }
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// Local node: sign a TURN credentials request with `identity.key` and fetch ephemeral ICE servers from relay.
+async fn local_get_turn_credentials(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let node_id = state.signal.node_id();
+    let timestamp = chrono::Utc::now();
+    let canonical = canonical_turn_bytes(&node_id, &timestamp);
+    let signature = state.signal.sign_bytes_hex(&canonical);
+    let req_body = serde_json::json!({
+        "node_id": node_id,
+        "timestamp": timestamp,
+        "signature": signature,
+    });
+
+    if let Some(relay_base) = state.signal.default_signal_url() {
+        let url = format!("{}/api/turn/credentials", relay_base.trim_end_matches('/'));
+        if let Ok(resp) = state.http.post(&url).json(&req_body).send().await {
+            if resp.status().is_success() {
+                if let Ok(val) = resp.json::<serde_json::Value>().await {
+                    return Ok(Json(val));
+                }
+            }
+        }
+    }
+
+    Ok(Json(serde_json::json!({
+        "iceServers": pair_invite::default_stun_servers(),
+        "turn_enabled": false,
+        "ttl": 600,
+    })))
+}
+
+/// Local node SSE stream: fans out verified signals, peer updates, relay status, and deep links
+/// to all open UI panes without duplicate relay polling.
+async fn local_events_sse(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(q): Query<LocalEventsQuery>,
+) -> Result<
+    Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>>,
+    (StatusCode, String),
+> {
+    state.require_local_token(&headers, q.local_token.as_deref())?;
+    let rx = state.signal.subscribe_events();
+    let initial_status = serde_json::json!({
+        "event_type": "relay_status",
+        "data": { "online": state.signal.is_relay_online() },
+        "timestamp": chrono::Utc::now(),
+    });
+    let initial = stream::once(async move {
+        Ok::<Event, std::convert::Infallible>(Event::default().data(initial_status.to_string()))
+    });
+    let live = stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    let json_str = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
+                    return Some((
+                        Ok::<Event, std::convert::Infallible>(Event::default().data(json_str)),
+                        rx,
+                    ));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    });
+    Ok(Sse::new(initial.chain(live)).keep_alive(KeepAlive::default()))
+}
+
+/// Single authoritative background signal poller for local Mac nodes.
+fn spawn_local_signal_poller(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        let mut consecutive_failures: u32 = 0;
+        let my_id = state.signal.node_id();
+        loop {
+            // 1. Drain any local mailbox envelopes
+            let local_envs = state.signal.drain(&my_id).await;
+            for env in local_envs {
+                state.signal.process_incoming_envelope(&state.http, env).await;
+            }
+
+            // 2. Poll hosted relay with non-destructive peek + signed ACK
+            if let Some(relay_base) = state.signal.default_signal_url() {
+                let base = relay_base.trim_end_matches('/');
+                let poll_url = format!("{}/api/signal/poll/{}?peek=1", base, my_id);
+                match state.http.get(&poll_url).send().await {
+                    Ok(resp) if resp.status().is_success() => {
+                        consecutive_failures = 0;
+                        state.signal.set_relay_online(true);
+                        if let Ok(envs) = resp.json::<Vec<SignalEnvelope>>().await {
+                            if !envs.is_empty() {
+                                let mut ack_ids = Vec::with_capacity(envs.len());
+                                for env in envs {
+                                    ack_ids.push(env.id.clone());
+                                    state.signal.process_incoming_envelope(&state.http, env).await;
+                                }
+                                let ts = chrono::Utc::now();
+                                let canonical = format!(
+                                    "ack|{}|{}|{}",
+                                    my_id,
+                                    ack_ids.join(","),
+                                    ts.to_rfc3339()
+                                );
+                                let sig = state.signal.sign_bytes_hex(canonical.as_bytes());
+                                let ack_url = format!("{}/api/signal/ack", base);
+                                let _ = state
+                                    .http
+                                    .post(&ack_url)
+                                    .json(&serde_json::json!({
+                                        "node_id": my_id,
+                                        "ids": ack_ids,
+                                        "timestamp": ts,
+                                        "signature": sig,
+                                    }))
+                                    .send()
+                                    .await;
+                            }
+                        }
+                    }
+                    _ => {
+                        consecutive_failures = consecutive_failures.saturating_add(1);
+                        if consecutive_failures >= 3 {
+                            state.signal.set_relay_online(false);
+                        }
+                    }
+                }
+            }
+
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        }
+    });
 }
 
 async fn voice_turn(
@@ -1311,6 +2408,7 @@ async fn voice_turn(
         } else {
             match state.agent.run_turn(&transcript).await {
                 Ok(run) => {
+                    sync_voice_llm(&state);
                     info!(
                         tools = run.tools_used.len(),
                         reply = %run.reply,
@@ -1394,8 +2492,17 @@ async fn voice_turn_stream(
                     return;
                 }
                 Ok(transcript) if !transcript.trim().is_empty() => {
+                    // Emit transcript immediately after STT so client captions update without waiting for LLM+TTS
+                    let tr_meta = serde_json::json!({"type":"transcript","text":transcript}).to_string();
+                    let mut tr_pkt = Vec::with_capacity(5 + tr_meta.len());
+                    tr_pkt.push(1u8);
+                    tr_pkt.extend_from_slice(&(tr_meta.len() as u32).to_be_bytes());
+                    tr_pkt.extend_from_slice(tr_meta.as_bytes());
+                    let _ = tx.send(Ok(Bytes::from(tr_pkt))).await;
+
                     match state_clone.agent.run_turn(&transcript).await {
                         Ok(run) => {
+                            sync_voice_llm(&state_clone);
                             info!(
                                 tools = run.tools_used.len(),
                                 "streaming voice-agent turn completed"
@@ -1581,7 +2688,7 @@ async fn invite_claim(
         let _ = writeln!(f, "{}", record);
     }
 
-    let version = env::var("FIELDLOG_RELEASE_VERSION").unwrap_or_else(|_| "v0.1.2".to_string());
+    let version = env::var("FIELDLOG_RELEASE_VERSION").unwrap_or_else(|_| "v0.2.0".to_string());
     let download_url = format!(
         "https://github.com/NoJuanNobody/fieldlog-node/releases/download/{}/FieldLog-{}-{}.dmg",
         version, version, arch_target
@@ -2072,4 +3179,301 @@ fn internal_err<E: std::fmt::Display>(err: E) -> (StatusCode, String) {
 
 fn not_found_err<E: std::fmt::Display>(err: E) -> (StatusCode, String) {
     (StatusCode::NOT_FOUND, err.to_string())
+}
+
+async fn serve_audio_studio() -> Html<&'static str> {
+    Html(AUDIO_HTML)
+}
+
+async fn audio_get_state(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let guard = state.audio_router.read().unwrap();
+    Json(guard.to_json())
+}
+
+async fn audio_load_preset(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<serde_json::Value>,
+) -> Json<serde_json::Value> {
+    let preset = body
+        .get("preset_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("fieldlog_voice_music");
+    let mut guard = state.audio_router.write().unwrap();
+    guard.load_preset(preset);
+    Json(guard.to_json())
+}
+
+async fn audio_add_node(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, String)> {
+    let node_type = body
+        .get("node_type")
+        .and_then(|v| v.as_str())
+        .ok_or((StatusCode::BAD_REQUEST, "missing node_type".to_string()))?;
+    let node_id = body
+        .get("node_id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("{}_{}", node_type, &uuid::Uuid::new_v4().to_string()[..6]));
+    let label = body.get("label").and_then(|v| v.as_str());
+    let params = body.get("params").and_then(|v| v.as_object()).cloned();
+    let x = body.get("x").and_then(|v| v.as_f64()).unwrap_or(180.0);
+    let y = body.get("y").and_then(|v| v.as_f64()).unwrap_or(140.0);
+
+    let node = build_node(&node_id, node_type, label, params, x, y)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let mut guard = state.audio_router.write().unwrap();
+    guard.nodes.push(node.clone());
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "node": node, "state": guard.to_json() })),
+    ))
+}
+
+async fn audio_patch_node(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let mut guard = state.audio_router.write().unwrap();
+    let node = guard
+        .nodes
+        .iter_mut()
+        .find(|n| n.node_id == id)
+        .ok_or((StatusCode::NOT_FOUND, format!("node '{id}' not found")))?;
+    if let Some(lbl) = body.get("label").and_then(|v| v.as_str()) {
+        node.label = lbl.to_string();
+    }
+    if let Some(byp) = body.get("bypassed").and_then(|v| v.as_bool()) {
+        node.bypassed = byp;
+    }
+    if let Some(pos) = body.get("position").and_then(|v| v.as_object()) {
+        if let Some(x) = pos.get("x").and_then(|v| v.as_f64()) {
+            node.position.x = x;
+        }
+        if let Some(y) = pos.get("y").and_then(|v| v.as_f64()) {
+            node.position.y = y;
+        }
+    }
+    if let Some(params) = body.get("params").and_then(|v| v.as_object()) {
+        for (k, v) in params {
+            node.params.insert(k.clone(), v.clone());
+        }
+    }
+    let updated = node.clone();
+    Ok(Json(
+        serde_json::json!({ "node": updated, "state": guard.to_json() }),
+    ))
+}
+
+async fn audio_delete_node(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Json<serde_json::Value> {
+    let mut guard = state.audio_router.write().unwrap();
+    let before = guard.nodes.len();
+    guard.nodes.retain(|n| n.node_id != id);
+    guard
+        .connections
+        .retain(|c| c.source_node != id && c.target_node != id);
+    Json(serde_json::json!({ "removed": guard.nodes.len() < before, "state": guard.to_json() }))
+}
+
+async fn audio_add_connection(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, String)> {
+    let sn = body
+        .get("source_node")
+        .and_then(|v| v.as_str())
+        .ok_or((StatusCode::BAD_REQUEST, "missing source_node".to_string()))?;
+    let sp = body
+        .get("source_port")
+        .and_then(|v| v.as_str())
+        .ok_or((StatusCode::BAD_REQUEST, "missing source_port".to_string()))?;
+    let tn = body
+        .get("target_node")
+        .and_then(|v| v.as_str())
+        .ok_or((StatusCode::BAD_REQUEST, "missing target_node".to_string()))?;
+    let tp = body
+        .get("target_port")
+        .and_then(|v| v.as_str())
+        .ok_or((StatusCode::BAD_REQUEST, "missing target_port".to_string()))?;
+
+    let mut guard = state.audio_router.write().unwrap();
+    let conn = guard
+        .connect(sn, sp, tn, tp)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "connection": conn, "state": guard.to_json() })),
+    ))
+}
+
+async fn audio_delete_connection(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Json<serde_json::Value> {
+    let mut guard = state.audio_router.write().unwrap();
+    let before = guard.connections.len();
+    guard.connections.retain(|c| c.connection_id != id);
+    Json(serde_json::json!({ "removed": guard.connections.len() < before, "state": guard.to_json() }))
+}
+
+async fn audio_create_bus(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, String)> {
+    let channels = body.get("channels").and_then(|v| v.as_u64()).unwrap_or(2) as u32;
+    let sample_rate = body
+        .get("sample_rate")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(48000) as u32;
+    if !SUPPORTED_CHANNELS.contains(&channels) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("unsupported channels {channels}"),
+        ));
+    }
+    if !SUPPORTED_SAMPLE_RATES.contains(&sample_rate) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("unsupported sample_rate {sample_rate}"),
+        ));
+    }
+    let bus_id = body
+        .get("bus_id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("vbus_{}", &uuid::Uuid::new_v4().to_string()[..6]));
+    let name = body
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("BlackHole {channels}ch ({}kHz)", sample_rate / 1000));
+    let bus = VirtualBus {
+        bus_id,
+        name,
+        channels,
+        sample_rate,
+        ring_capacity_frames: 16384,
+        latency_ms: 0.0,
+        rms_db: -48.0,
+        clients: Vec::new(),
+    };
+    let mut guard = state.audio_router.write().unwrap();
+    guard.buses.push(bus.clone());
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "bus": bus, "state": guard.to_json() })),
+    ))
+}
+
+async fn audio_delete_bus(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Json<serde_json::Value> {
+    let mut guard = state.audio_router.write().unwrap();
+    let before = guard.buses.len();
+    guard.buses.retain(|b| b.bus_id != id);
+    Json(serde_json::json!({ "removed": guard.buses.len() < before, "state": guard.to_json() }))
+}
+
+async fn audio_update_adaptive(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<serde_json::Value>,
+) -> Json<serde_json::Value> {
+    let mut guard = state.audio_router.write().unwrap();
+    if let Some(v) = body.get("ambient_spl_db").and_then(|x| x.as_f64()) {
+        guard.context.ambient_spl_db = v.clamp(20.0, 120.0);
+    }
+    if let Some(v) = body.get("speed_kmh").and_then(|x| x.as_f64()) {
+        guard.context.speed_kmh = v.max(0.0);
+    }
+    if let Some(v) = body.get("weather_noise_index").and_then(|x| x.as_f64()) {
+        guard.context.weather_noise_index = v.clamp(0.0, 1.0);
+    }
+    if let Some(v) = body.get("traffic_density").and_then(|x| x.as_f64()) {
+        guard.context.traffic_density = v.clamp(0.0, 1.0);
+    }
+    if let Some(v) = body.get("activity").and_then(|x| x.as_str()) {
+        guard.context.activity = v.to_string();
+    }
+    if let Some(v) = body.get("guidance_active").and_then(|x| x.as_bool()) {
+        guard.context.guidance_active = v;
+    }
+    if let Some(v) = body.get("guidance_priority").and_then(|x| x.as_f64()) {
+        guard.context.guidance_priority = v.clamp(0.0, 1.0);
+    }
+    if let Some(v) = body.get("calendar_in_meeting").and_then(|x| x.as_bool()) {
+        guard.context.calendar_in_meeting = v;
+    }
+    let decision = guard.evaluate_adaptive();
+    Json(serde_json::json!({ "decision": decision, "state": guard.to_json() }))
+}
+
+async fn audio_adaptive_override(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let pref = body
+        .get("preferred_gain_db")
+        .and_then(|v| v.as_f64())
+        .ok_or((StatusCode::BAD_REQUEST, "missing preferred_gain_db".to_string()))?;
+    let mut guard = state.audio_router.write().unwrap();
+    let res = guard.record_user_override(pref);
+    Ok(Json(
+        serde_json::json!({ "override": res, "state": guard.to_json() }),
+    ))
+}
+
+async fn app_update_check() -> Json<serde_json::Value> {
+    let info = check_fieldlog_update(env!("CARGO_PKG_VERSION")).await;
+    Json(info)
+}
+
+async fn app_update_apply() -> Json<serde_json::Value> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    let refresh_script = format!("{home}/.agents/skills/fieldlog-refresh/scripts/refresh_fieldlog.sh");
+    let launch_update = |script: String| -> bool {
+        match proc_supervisor::ProcessSupervisor::global()
+            .command(
+                proc_supervisor::ProcessCategory::System,
+                "fieldlog-app-update",
+                "bash",
+            )
+            .args(["-c", &script])
+            .spawn()
+        {
+            Ok((id, mut child)) => {
+                tokio::spawn(async move {
+                    let code = child.wait().await.ok().and_then(|s| s.code());
+                    proc_supervisor::ProcessSupervisor::global()
+                        .mark_exited(&id, code)
+                        .await;
+                });
+                true
+            }
+            Err(_) => false,
+        }
+    };
+    let launched = if std::path::Path::new(&refresh_script).is_file() {
+        launch_update(format!(
+            "sleep 0.5 && bash '{refresh_script}' --all >/tmp/fieldlog-update.log 2>&1 &"
+        ))
+    } else {
+        launch_update(
+            "sleep 0.5 && curl -fsSL https://raw.githubusercontent.com/NoJuanNobody/fieldlog-node/main/install.sh | bash >/tmp/fieldlog-update.log 2>&1 &"
+                .to_string(),
+        )
+    };
+    Json(serde_json::json!({
+        "started": launched,
+        "message": if launched {
+            "FieldLog update & restart initiated. The app will reopen in the top-right corner shortly."
+        } else {
+            "Could not launch background updater script."
+        }
+    }))
 }

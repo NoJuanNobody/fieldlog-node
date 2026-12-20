@@ -5,6 +5,7 @@ import CoreMedia
 import CoreImage
 import ScreenCaptureKit
 import Network
+import UserNotifications
 
 /// Zero-bridge local loopback MJPEG server (Discord-style low-latency frame pacing:
 /// drops frames if socket is busy so latency never accumulates, avoids base64 + WKWebView JS bridge).
@@ -475,6 +476,12 @@ final class LocalNodeSchemeHandler: NSObject, WKURLSchemeHandler {
     private let session = URLSession(configuration: .ephemeral)
     private var activeTasks: [ObjectIdentifier: URLSessionDataTask] = [:]
     private let lock = NSLock()
+    private let localToken: String
+
+    init(localToken: String) {
+        self.localToken = localToken
+        super.init()
+    }
 
     func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
         guard let reqUrl = urlSchemeTask.request.url else {
@@ -498,6 +505,7 @@ final class LocalNodeSchemeHandler: NSObject, WKURLSchemeHandler {
                 localReq.setValue(v, forHTTPHeaderField: k)
             }
         }
+        localReq.setValue(localToken, forHTTPHeaderField: "X-FieldLog-Local-Token")
         localReq.httpBody = urlSchemeTask.request.httpBody
 
         let key = ObjectIdentifier(urlSchemeTask)
@@ -521,7 +529,7 @@ final class LocalNodeSchemeHandler: NSObject, WKURLSchemeHandler {
                 }
             }
             hdrs["Access-Control-Allow-Origin"] = "*"
-            hdrs["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+            hdrs["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
             hdrs["Access-Control-Allow-Headers"] = "*"
             let outResp = HTTPURLResponse(
                 url: reqUrl,
@@ -754,7 +762,24 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
     private var preScreenShareSidekickOpen = false
 
     private let cloudBaseURL = "https://fieldlog-web-production.up.railway.app"
-    private let localBaseURL = "http://localhost:8787"
+    private let localBaseURL = "http://127.0.0.1:8787"
+    private lazy var localAuthToken: String = {
+        let tokenPath = URL(fileURLWithPath: self.dataDir).appendingPathComponent(".local_token")
+        if let existing = try? String(contentsOf: tokenPath, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           existing.count >= 16 {
+            return existing
+        }
+        let fresh = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+            + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let dir = tokenPath.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? fresh.write(to: tokenPath, atomically: true, encoding: .utf8)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tokenPath.path)
+        return fresh
+    }()
+    private var pendingPairToken: String?
+    private var cameraWebViewReady = false
 
     private let kFloatEnabled = "FieldLogFloatEnabled"
     private let kSidekickOpen = "FieldLogSidekickOpen"
@@ -774,8 +799,9 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         set { UserDefaults.standard.set(newValue, forKey: kHasPromptedScreenPerm) }
     }
 
+    // Opt-in only: never request macOS Screen/System-Audio capture on first launch
     private var captureHeadphones: Bool {
-        get { UserDefaults.standard.object(forKey: kCaptureHeadphones) == nil ? true : UserDefaults.standard.bool(forKey: kCaptureHeadphones) }
+        get { UserDefaults.standard.object(forKey: kCaptureHeadphones) == nil ? false : UserDefaults.standard.bool(forKey: kCaptureHeadphones) }
         set { UserDefaults.standard.set(newValue, forKey: kCaptureHeadphones) }
     }
 
@@ -794,9 +820,9 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         set { UserDefaults.standard.set(newValue, forKey: kSidekickOpen) }
     }
 
-    // Defaults to Cloud (Railway) so allowlisted users get the server-backed OpenAI key immediately
+    // Local-first default for new installs (preserves existing users' explicit preference)
     private var useCloud: Bool {
-        get { UserDefaults.standard.object(forKey: kUseCloud) == nil ? true : UserDefaults.standard.bool(forKey: kUseCloud) }
+        get { UserDefaults.standard.object(forKey: kUseCloud) == nil ? false : UserDefaults.standard.bool(forKey: kUseCloud) }
         set { UserDefaults.standard.set(newValue, forKey: kUseCloud) }
     }
 
@@ -1016,12 +1042,56 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
             self.pushAudioStateToWebView()
         }
         self.sysAudioCaptureObj = cap
-        if captureHeadphones {
-            let allowPrompt = !hasPromptedScreenPerm
-            if allowPrompt && !CGPreflightScreenCaptureAccess() {
-                hasPromptedScreenPerm = true
+        // Only auto-start system audio if user previously opted in AND already granted permission
+        if captureHeadphones && CGPreflightScreenCaptureAccess() {
+            cap.start(separateMusicApps: separateMusicApps, captureVideo: screenVideoActive, allowSystemPrompt: false)
+        }
+    }
+
+    // MARK: - fieldlog:// Deep Link Handler
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            guard url.scheme?.lowercased() == "fieldlog" else { continue }
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let token = comps?.queryItems?.first(where: { $0.name == "token" || $0.name == "code" })?.value
+                ?? url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let clean = token.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty {
+                handleIncomingPairToken(clean)
             }
-            cap.start(separateMusicApps: separateMusicApps, captureVideo: screenVideoActive, allowSystemPrompt: allowPrompt)
+        }
+    }
+
+    private func handleIncomingPairToken(_ token: String) {
+        pendingPairToken = token
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.showPanelNearStatusItem()
+            NSApp.activate(ignoringOtherApps: true)
+            if self.cameraWebViewReady {
+                self.dispatchPendingPairToken()
+            }
+        }
+    }
+
+    private func dispatchPendingPairToken() {
+        guard let token = pendingPairToken, !token.isEmpty else { return }
+        pendingPairToken = nil
+        // Forward to local node SSE so all open panes receive it
+        if let url = URL(string: "\(localBaseURL)/api/local/deep-link") {
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue(localAuthToken, forHTTPHeaderField: "X-FieldLog-Local-Token")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: ["token": token])
+            URLSession.shared.dataTask(with: req).resume()
+        }
+        // Also invoke direct JS hook on both webviews
+        if let jsonData = try? JSONSerialization.data(withJSONObject: [token]),
+           let arrStr = String(data: jsonData, encoding: .utf8) {
+            let js = "(() => { const [t] = \(arrStr); if (window.__fieldlogDeepLinkPair) window.__fieldlogDeepLinkPair(t); })()"
+            cameraWebView?.evaluateJavaScript(js, completionHandler: nil)
+            sidekickWebView?.evaluateJavaScript(js, completionHandler: nil)
         }
     }
 
@@ -1298,18 +1368,14 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
     }
 
     private func showPanelNearStatusItem() {
-        if let btn = statusItem.button, let btnWin = btn.window {
-            let btnFrame = btnWin.frame
-            let w = window.frame.width
-            let h = window.frame.height
-            let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-            var x = btnFrame.midX - w / 2
-            x = max(screenFrame.minX + 12, min(x, screenFrame.maxX - w - 12))
-            let y = max(screenFrame.minY + 12, btnFrame.minY - h - 8)
-            window.setFrameOrigin(NSPoint(x: x, y: y))
-        } else {
-            window.center()
-        }
+        let w = window.frame.width
+        let h = window.frame.height
+        let screenFrame = (window.screen ?? NSScreen.main)?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        // Always anchor FieldLog cleanly to the top-right corner on launch/restart
+        let x = max(screenFrame.minX + 12, screenFrame.maxX - w - 12)
+        let y = max(screenFrame.minY + 12, screenFrame.maxY - h - 12)
+        window.setFrameOrigin(NSPoint(x: x, y: y))
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -1402,8 +1468,33 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
 
         // Shared WKWebViewConfiguration so allowlist auth cookie works across BOTH panes
         let sharedStore = WKWebsiteDataStore.default()
+        let tokenJson = (try? String(data: JSONSerialization.data(withJSONObject: [localAuthToken]), encoding: .utf8)) ?? "[\"\"]"
+        let mediaAlreadyAuthorized = AVCaptureDevice.authorizationStatus(for: .video) == .authorized
+            && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         let localBridgeScript = WKUserScript(
-            source: "window.__fieldlogLocalBase = 'fieldlog-local://local';",
+            source: """
+            window.__fieldlogLocalBase = 'fieldlog-local://local';
+            window.__fieldlogLocalToken = (\(tokenJson))[0];
+            window.__fieldlogMediaAuthorized = \(mediaAlreadyAuthorized ? "true" : "false");
+            (function() {
+              const origFetch = window.fetch.bind(window);
+              window.fetch = function(input, init) {
+                try {
+                  const url = typeof input === 'string' ? input : (input && input.url) || '';
+                  const isLocal = url.startsWith('/api/') || url.startsWith('http://127.0.0.1:8787/') || url.startsWith('http://localhost:8787/') || url.startsWith('fieldlog-local://');
+                  if (isLocal && window.__fieldlogLocalToken) {
+                    init = Object.assign({}, init);
+                    const hdrs = new Headers(init.headers || (typeof input !== 'string' && input && input.headers) || {});
+                    if (!hdrs.has('X-FieldLog-Local-Token')) {
+                      hdrs.set('X-FieldLog-Local-Token', window.__fieldlogLocalToken);
+                    }
+                    init.headers = hdrs;
+                  }
+                } catch (_) {}
+                return origFetch(input, init);
+              };
+            })();
+            """,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: false
         )
@@ -1411,7 +1502,7 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         let camConfig = WKWebViewConfiguration()
         camConfig.websiteDataStore = sharedStore
         camConfig.mediaTypesRequiringUserActionForPlayback = []
-        camConfig.setURLSchemeHandler(LocalNodeSchemeHandler(), forURLScheme: "fieldlog-local")
+        camConfig.setURLSchemeHandler(LocalNodeSchemeHandler(localToken: localAuthToken), forURLScheme: "fieldlog-local")
         camConfig.userContentController.addUserScript(localBridgeScript)
         camConfig.userContentController.add(self, name: "sidekickToggle")
         camConfig.userContentController.add(self, name: "windowDrag")
@@ -1419,14 +1510,17 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         camConfig.userContentController.add(self, name: "separateMusicToggle")
         camConfig.userContentController.add(self, name: "screenCaptureToggle")
         camConfig.userContentController.add(self, name: "copyText")
+        camConfig.userContentController.add(self, name: "openPrivacySettings")
+        camConfig.userContentController.add(self, name: "notifyIncomingCall")
 
         let sideConfig = WKWebViewConfiguration()
         sideConfig.websiteDataStore = sharedStore
         sideConfig.mediaTypesRequiringUserActionForPlayback = []
-        sideConfig.setURLSchemeHandler(LocalNodeSchemeHandler(), forURLScheme: "fieldlog-local")
+        sideConfig.setURLSchemeHandler(LocalNodeSchemeHandler(localToken: localAuthToken), forURLScheme: "fieldlog-local")
         sideConfig.userContentController.addUserScript(localBridgeScript)
         sideConfig.userContentController.add(self, name: "copyText")
         sideConfig.userContentController.add(self, name: "startCall")
+        sideConfig.userContentController.add(self, name: "openPrivacySettings")
 
         // Split view below toolbar
         let splitRect = NSRect(x: 0, y: 0, width: root.bounds.width, height: root.bounds.height - toolbarHeight)
@@ -1598,7 +1692,7 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
           set +a
         fi
         mkdir -p "\(dataDir)" "$(dirname "\(logFile)")"
-        FIELDLOG_DATA_DIR="${FIELDLOG_DATA_DIR:-\(dataDir)}" FIELDLOG_BIND="${FIELDLOG_BIND:-0.0.0.0:8787}" \
+        FIELDLOG_DATA_DIR="${FIELDLOG_DATA_DIR:-\(dataDir)}" FIELDLOG_BIND="127.0.0.1:8787" FIELDLOG_LOCAL_TOKEN="\(localAuthToken)" \
         nohup "\(nodeBin)" >> "\(logFile)" 2>&1 </dev/null &
         """
         task.arguments = ["-c", cmd]
@@ -1606,17 +1700,28 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
     }
 
     private func checkLocalServerAlive() -> Bool {
-        guard let url = URL(string: "http://127.0.0.1:8787/api/node/info") else { return false }
+        guard let url = URL(string: "http://127.0.0.1:8787/api/profile") else { return false }
         let sem = DispatchSemaphore(value: 0)
-        var ok = false
+        var statusCode = 0
         var req = URLRequest(url: url)
         req.timeoutInterval = 0.4
+        req.setValue(localAuthToken, forHTTPHeaderField: "X-FieldLog-Local-Token")
         URLSession.shared.dataTask(with: req) { _, resp, _ in
-            if let http = resp as? HTTPURLResponse, http.statusCode == 200 { ok = true }
+            if let http = resp as? HTTPURLResponse { statusCode = http.statusCode }
             sem.signal()
         }.resume()
         _ = sem.wait(timeout: .now() + 0.5)
-        return ok
+        if statusCode == 401 {
+            // Stale fieldlog-node running with a mismatched token — restart it cleanly
+            let killTask = Process()
+            killTask.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+            killTask.arguments = ["-x", "fieldlog-node"]
+            try? killTask.run()
+            killTask.waitUntilExit()
+            usleep(200_000)
+            return false
+        }
+        return statusCode == 200
     }
 
     private func waitForLocalServerAndLoad(attempt: Int = 0) {
@@ -1658,10 +1763,36 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
             if let dict = message.body as? [String: Any],
                let peerId = dict["peerId"] as? String, !peerId.isEmpty {
                 let relay = (dict["relay"] as? String) ?? ""
-                if let pData = try? JSONSerialization.data(withJSONObject: [peerId, relay]),
+                let audioOnly = (dict["audioOnly"] as? Bool) ?? false
+                if let pData = try? JSONSerialization.data(withJSONObject: [peerId, relay, audioOnly]),
                    let pJson = String(data: pData, encoding: .utf8) {
-                    let js = "(() => { const [p, r] = \(pJson); if (window.fieldlogStartCall) window.fieldlogStartCall(p, r || undefined); })()"
+                    let js = "(() => { const [p, r, a] = \(pJson); if (window.fieldlogStartCall) window.fieldlogStartCall(p, r || undefined, !!a); })()"
                     cameraWebView.evaluateJavaScript(js, completionHandler: nil)
+                }
+            }
+        } else if message.name == "openPrivacySettings" {
+            let kind = (message.body as? String)?.lowercased() ?? "camera"
+            let anchor = kind == "microphone" ? "Privacy_Microphone" : "Privacy_Camera"
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") {
+                NSWorkspace.shared.open(url)
+            }
+        } else if message.name == "notifyIncomingCall" {
+            let dict = message.body as? [String: Any]
+            let caller = (dict?["callerName"] as? String) ?? "Someone"
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                if !self.window.isVisible {
+                    self.showPanelNearStatusItem()
+                }
+                let center = UNUserNotificationCenter.current()
+                center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+                    guard granted else { return }
+                    let content = UNMutableNotificationContent()
+                    content.title = "Incoming FieldLog Call"
+                    content.body = "\(caller) is calling you on FieldLog."
+                    content.sound = .default
+                    let req = UNNotificationRequest(identifier: "fieldlog-call-\(UUID().uuidString)", content: content, trigger: nil)
+                    center.add(req, withCompletionHandler: nil)
                 }
             }
         }
@@ -1712,36 +1843,10 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if webView === cameraWebView {
+            cameraWebViewReady = true
             pushAudioStateToWebView()
             pushSidekickStateToWebView()
-        }
-        guard useCloud, webView === cameraWebView else { return }
-        let invitePath = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config/fieldlog/invite.txt")
-        guard let raw = try? String(contentsOf: invitePath, encoding: .utf8) else { return }
-        let code = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !code.isEmpty else { return }
-        if let jsonData = try? JSONSerialization.data(withJSONObject: ["email": "alondono11@gmail.com", "passcode": code]),
-           let jsonStr = String(data: jsonData, encoding: .utf8) {
-            let js = """
-            (async () => {
-              const r = await fetch('/api/auth/me', { credentials: 'include' });
-              const me = await r.json();
-              if (me.auth_required && !me.authenticated) {
-                const lr = await fetch('/api/auth/login', {
-                  method: 'POST',
-                  credentials: 'include',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: \(jsonStr.debugDescription)
-                });
-                if (lr.ok) {
-                  const gate = document.getElementById('allowlist-gate');
-                  if (gate) gate.remove();
-                }
-              }
-            })();
-            """
-            webView.evaluateJavaScript(js, completionHandler: nil)
+            dispatchPendingPairToken()
         }
     }
 

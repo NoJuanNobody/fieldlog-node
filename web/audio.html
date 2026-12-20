@@ -1,0 +1,589 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FieldLog Audio Studio — Modular Routing &amp; Adaptive Volume</title>
+  <style>
+    :root {
+      --bg: #090c0a;
+      --panel: #101613;
+      --card: #161f1a;
+      --border: #25332b;
+      --text: #e6f2eb;
+      --muted: #8aa395;
+      --accent: #10b981;
+      --accent-2: #3b82f6;
+      --amber: #f59e0b;
+      --danger: #ef4444;
+      --purple: #a855f7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "SF Pro Text", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .topbar {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 9px 16px; background: var(--panel); border-bottom: 1px solid var(--border); gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+    .brand h1 { font-size: 14px; margin: 0; }
+    .subtitle { font-size: 11px; color: var(--muted); margin: 2px 0 0; }
+    .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    select, input[type="text"], input[type="number"] {
+      background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 5px 8px; font-size: 12px;
+    }
+    .btn {
+      border: 1px solid var(--border); background: var(--card); color: var(--text);
+      border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; text-decoration: none;
+      display: inline-flex; align-items: center; gap: 5px;
+    }
+    .btn:hover { background: #1e2a24; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #052014; font-weight: 600; }
+    .btn-accent { background: rgba(16, 185, 129, 0.14); border-color: var(--accent); color: #34d399; font-weight: 600; }
+    .btn-accent.active { background: var(--amber); border-color: var(--amber); color: #111; }
+    .btn-danger { background: rgba(239, 68, 68, 0.14); border-color: var(--danger); color: #fca5a5; }
+    .btn-ghost { background: transparent; }
+    .hidden { display: none !important; }
+    .full-width { width: 100%; justify-content: center; }
+
+    .workspace { flex: 1; display: grid; grid-template-columns: 1fr 355px; min-height: 0; }
+    .canvas-pane {
+      display: flex; flex-direction: column; min-width: 0; min-height: 0;
+      background-image: radial-gradient(#1f2b24 1px, transparent 1px);
+      background-size: 22px 22px;
+    }
+    .canvas-toolbar {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 6px 14px; background: rgba(16, 22, 19, 0.9); border-bottom: 1px solid var(--border);
+      font-size: 11px; color: var(--muted);
+    }
+    .canvas-scroll { flex: 1; overflow: auto; position: relative; }
+    .canvas-stage { position: relative; width: 1750px; height: 760px; }
+    .cable-layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    .cable-path { fill: none; stroke: #34d399; stroke-width: 2.5; pointer-events: stroke; cursor: pointer; }
+    .cable-path.sidechain { stroke: var(--amber); stroke-dasharray: 6 4; }
+    .cable-path:hover { stroke: var(--danger); stroke-width: 4; }
+    .node-layer { position: absolute; inset: 0; }
+
+    .audio-node {
+      position: absolute; width: 205px; background: var(--panel); border: 1px solid var(--border);
+      border-radius: 10px; box-shadow: 0 8px 20px rgba(0, 0, 0, 0.4); user-select: none;
+    }
+    .audio-node.selected { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.35); }
+    .audio-node.bypassed { opacity: 0.5; }
+    .node-head {
+      padding: 7px 10px; border-bottom: 1px solid var(--border); border-radius: 9px 9px 0 0;
+      display: flex; justify-content: space-between; align-items: center; cursor: grab; font-size: 12px; font-weight: 600;
+    }
+    .cat-source .node-head { background: rgba(59, 130, 246, 0.16); border-top: 2px solid var(--accent-2); }
+    .cat-routing .node-head { background: rgba(168, 85, 247, 0.16); border-top: 2px solid var(--purple); }
+    .cat-processor .node-head { background: rgba(16, 185, 129, 0.14); border-top: 2px solid var(--accent); }
+    .cat-output .node-head { background: rgba(245, 158, 11, 0.16); border-top: 2px solid var(--amber); }
+    .node-type-tag { font-size: 10px; color: var(--muted); font-weight: 400; }
+    .node-body { padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+    .ports-row { display: flex; justify-content: space-between; gap: 8px; }
+    .port-col { display: flex; flex-direction: column; gap: 5px; }
+    .port-col.out { align-items: flex-end; }
+    .port { display: inline-flex; align-items: center; gap: 5px; font-size: 10px; color: var(--muted); cursor: pointer; }
+    .port-dot { width: 10px; height: 10px; border-radius: 50%; background: #34d399; border: 2px solid var(--bg); }
+    .port.sidechain .port-dot { background: var(--amber); }
+    .meter-wrap { height: 5px; background: #070a08; border-radius: 4px; overflow: hidden; }
+    .meter-fill { height: 100%; background: linear-gradient(90deg, #10b981, #f59e0b 78%, #ef4444); }
+    .node-meta { font-size: 10px; color: var(--muted); font-family: ui-monospace, monospace; display: flex; justify-content: space-between; }
+
+    .dock { background: var(--panel); border-left: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+    .dock-tabs { display: grid; grid-template-columns: repeat(3, 1fr); border-bottom: 1px solid var(--border); }
+    .tab { background: transparent; border: none; color: var(--muted); padding: 10px 6px; font-size: 12px; font-weight: 600; cursor: pointer; border-bottom: 2px solid transparent; }
+    .tab.active { color: var(--text); border-bottom-color: var(--accent); background: rgba(16, 185, 129, 0.06); }
+    .tab-panel { display: none; padding: 12px; overflow-y: auto; flex: 1; gap: 10px; flex-direction: column; }
+    .tab-panel.active { display: flex; }
+
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px; }
+    .card h3 { font-size: 11px; margin: 0 0 8px; color: #b7d3c2; text-transform: uppercase; letter-spacing: 0.4px; }
+    .telemetry-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .metric { background: var(--bg); border: 1px solid var(--border); border-radius: 7px; padding: 7px 9px; }
+    .metric-label { display: block; font-size: 10px; color: var(--muted); }
+    .metric strong { font-size: 14px; font-family: ui-monospace, monospace; color: var(--accent); }
+    .reason-banner { font-size: 11px; color: #6ee7b7; background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 7px; padding: 7px 10px; }
+    .scenario-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .slider-row { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--muted); margin-bottom: 8px; }
+    .slider-row span { display: flex; justify-content: space-between; }
+    .slider-row strong { color: var(--text); font-family: ui-monospace, monospace; }
+    .select-row { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--muted); margin-bottom: 8px; }
+    .check-row { display: flex; align-items: center; gap: 6px; font-size: 11px; }
+    .small-muted { font-size: 11px; color: var(--muted); margin: 0 0 8px; line-height: 1.4; }
+    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .form-grid input[type="text"], .form-grid button { grid-column: span 2; }
+    .bus-card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+    .bus-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 600; }
+    .badge { font-size: 10px; padding: 2px 6px; border-radius: 999px; background: rgba(168, 85, 247, 0.18); color: #d8b4fe; font-family: ui-monospace, monospace; }
+    .bus-stats { font-size: 11px; color: var(--muted); font-family: ui-monospace, monospace; display: flex; justify-content: space-between; }
+    .insp-field { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; margin-bottom: 7px; }
+
+    .modal-backdrop { position: fixed; inset: 0; background: rgba(5, 8, 7, 0.78); backdrop-filter: blur(4px); display: flex; align-items: center; justify-content: center; z-index: 1000; }
+    .modal-card { width: min(430px, 92vw); background: var(--panel); border: 1px solid var(--accent); border-radius: 12px; padding: 18px 20px; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6); }
+    .modal-card h2 { margin: 8px 0 6px; font-size: 16px; }
+    .release-notes { margin: 0 0 14px; padding-left: 18px; font-size: 12px; line-height: 1.5; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <div>
+        <h1>FieldLog Audio Routing Studio</h1>
+        <p class="subtitle">Modular DAG · BlackHole 0-Latency Buses · Adaptive ML Volume &amp; Ducking</p>
+      </div>
+    </div>
+    <div class="controls">
+      <a class="btn btn-ghost" href="/">← FieldLog</a>
+      <a class="btn btn-ghost" href="/dashboard">Dashboard</a>
+      <select id="presetSelect">
+        <option value="fieldlog_voice_music">FieldLog Voice + Music Ducking</option>
+        <option value="adaptive_driving">Adaptive Driving &amp; Maps Guidance</option>
+        <option value="podcast_loopback">Multi-App Podcast Loopback (16ch)</option>
+      </select>
+      <select id="addNodeType">
+        <option value="app_source">App Source</option>
+        <option value="mic_sensor">Mic + SPL Sensor</option>
+        <option value="virtual_bus_in">Virtual Bus In (BlackHole)</option>
+        <option value="virtual_bus_out">Virtual Bus Out (BlackHole)</option>
+        <option value="gain">Gain Trim</option>
+        <option value="eq_3band">3-Band EQ</option>
+        <option value="compressor">Compressor</option>
+        <option value="adaptive_volume">Adaptive Volume + Duck</option>
+        <option value="mixer">Mixer</option>
+        <option value="system_output">System Output</option>
+      </select>
+      <button id="addNodeBtn" class="btn btn-primary">+ Node</button>
+      <button id="checkUpdatesBtn" class="btn btn-ghost">Check Updates</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="canvas-pane">
+      <div class="canvas-toolbar">
+        <span id="wireHint">Drag nodes to arrange · Click an output port (right) then an input port (left) to patch · Click a cable to disconnect</span>
+        <button id="cancelWireBtn" class="btn btn-ghost hidden">Cancel Patch</button>
+      </div>
+      <div class="canvas-scroll">
+        <div class="canvas-stage" id="canvasStage">
+          <svg class="cable-layer" id="cableLayer"></svg>
+          <div class="node-layer" id="nodeLayer"></div>
+        </div>
+      </div>
+    </section>
+
+    <aside class="dock">
+      <nav class="dock-tabs">
+        <button class="tab active" data-tab="adaptive">Adaptive ML</button>
+        <button class="tab" data-tab="buses">Virtual Buses</button>
+        <button class="tab" data-tab="inspector">Inspector</button>
+      </nav>
+
+      <div class="tab-panel active" id="tab-adaptive">
+        <div class="card telemetry-grid">
+          <div class="metric"><span class="metric-label">Effective Gain</span><strong id="mEff">0.0 dB</strong></div>
+          <div class="metric"><span class="metric-label">Priority Duck</span><strong id="mDuck">0.0 dB</strong></div>
+          <div class="metric"><span class="metric-label">Output SPL</span><strong id="mSpl">65.0 dB</strong></div>
+          <div class="metric"><span class="metric-label">ML Residual</span><strong id="mMl">0.0 dB</strong></div>
+        </div>
+        <div class="reason-banner" id="adaptiveReason">Evaluating...</div>
+
+        <div class="card">
+          <h3>Quick Scenarios</h3>
+          <div class="scenario-row">
+            <button class="btn" data-scenario="quiet">Quiet Studio</button>
+            <button class="btn" data-scenario="walk">City Walk</button>
+            <button class="btn" data-scenario="highway">Highway + Rain</button>
+            <button class="btn" data-scenario="cafe">Busy Cafe</button>
+          </div>
+          <button id="guidanceBtn" class="btn btn-accent full-width" style="margin-top:8px;">Trigger Priority Voice Ducking</button>
+        </div>
+
+        <div class="card">
+          <h3>Environmental Sensors &amp; Context</h3>
+          <label class="slider-row"><span>Ambient SPL <strong id="vSpl">44 dB</strong></span><input type="range" id="inSpl" min="25" max="105" value="44" /></label>
+          <label class="slider-row"><span>GPS Speed <strong id="vSpeed">0 km/h</strong></span><input type="range" id="inSpeed" min="0" max="140" value="0" /></label>
+          <label class="slider-row"><span>Weather / Rain <strong id="vWeather">0.00</strong></span><input type="range" id="inWeather" min="0" max="1" step="0.05" value="0" /></label>
+          <label class="select-row">
+            <span>Activity</span>
+            <select id="inActivity">
+              <option value="focused_work">Focused Work</option>
+              <option value="stationary">Stationary</option>
+              <option value="walking">Walking</option>
+              <option value="running">Running</option>
+              <option value="driving">Driving</option>
+              <option value="transit">Transit</option>
+              <option value="in_call">In Call</option>
+            </select>
+          </label>
+          <label class="check-row"><input type="checkbox" id="inMeeting" /><span>Calendar Meeting Attenuation (-6 dB)</span></label>
+        </div>
+
+        <div class="card">
+          <h3>Online ML Preference Trainer</h3>
+          <p class="small-muted">Override preferred gain to teach FieldLog's online ML model. Updates: <strong id="mlUpdates">0</strong></p>
+          <label class="slider-row"><span>Preferred Gain <strong id="vOver">2.0 dB</strong></span><input type="range" id="inOver" min="-18" max="16" step="0.5" value="2" /></label>
+          <button id="trainBtn" class="btn btn-primary full-width">Apply &amp; Train ML</button>
+        </div>
+      </div>
+
+      <div class="tab-panel" id="tab-buses">
+        <div class="card">
+          <h3>Create Zero-Latency Virtual Bus</h3>
+          <div class="form-grid">
+            <input type="text" id="newBusName" placeholder="Bus Name (e.g. BlackHole 128ch)" />
+            <select id="newBusChannels">
+              <option value="2">2ch Stereo</option>
+              <option value="8">8ch (7.1)</option>
+              <option value="16" selected>16ch Bus</option>
+              <option value="64">64ch Studio</option>
+              <option value="128">128ch Pro</option>
+              <option value="256">256ch Max</option>
+            </select>
+            <select id="newBusRate">
+              <option value="44100">44.1 kHz</option>
+              <option value="48000" selected>48 kHz</option>
+              <option value="96000">96 kHz</option>
+              <option value="192000">192 kHz</option>
+              <option value="384000">384 kHz</option>
+              <option value="768000">768 kHz</option>
+            </select>
+            <button id="createBusBtn" class="btn btn-primary">Create Virtual Bus</button>
+          </div>
+        </div>
+        <div id="busList"></div>
+        <div class="card">
+          <h3>Detected macOS CoreAudio Devices</h3>
+          <div id="hostDevices" class="small-muted">Scanning...</div>
+        </div>
+      </div>
+
+      <div class="tab-panel" id="tab-inspector">
+        <div id="inspEmpty" class="card small-muted">Click any node on the canvas to edit parameters, bypass, or delete it.</div>
+        <div id="inspBody" class="card hidden">
+          <div class="bus-head" style="margin-bottom:8px;"><span id="inspTitle">Node</span><span class="badge" id="inspType">node</span></div>
+          <div id="inspParams"></div>
+          <div style="display:flex;gap:8px;margin-top:10px;">
+            <button id="inspBypassBtn" class="btn full-width">Toggle Bypass</button>
+            <button id="inspDeleteBtn" class="btn btn-danger full-width">Delete</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <div id="updateModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <span class="badge" style="background:rgba(16,185,129,0.16);color:#34d399;">UPDATE AVAILABLE</span>
+      <h2>Update FieldLog?</h2>
+      <p class="small-muted" id="updateSummary"></p>
+      <ul class="release-notes" id="updateNotes"></ul>
+      <div class="modal-actions">
+        <button id="updateLaterBtn" class="btn btn-ghost">Later</button>
+        <button id="updateNowBtn" class="btn btn-primary">Update &amp; Restart</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const state = { data: null, selected: null, pendingWire: null, dragging: null };
+
+    async function api(path, method = "GET", body = null) {
+      const opts = { method, headers: {} };
+      if (body !== null) {
+        opts.headers["Content-Type"] = "application/json";
+        opts.body = JSON.stringify(body);
+      }
+      const res = await fetch(path, opts);
+      const data = await res.json();
+      if (!res.ok) { alert(data.error || "Request failed"); throw new Error(data.error); }
+      return data;
+    }
+
+    function dbPct(db) { return Math.max(4, Math.min(100, ((db + 72) / 72) * 100)); }
+
+    function render(data) {
+      state.data = data;
+      $("presetSelect").value = data.active_preset;
+      renderGraph(data);
+      renderAdaptive(data.adaptive);
+      renderBuses(data.virtual_buses, data.host_devices || []);
+      if (state.selected) {
+        const n = data.nodes.find((x) => x.node_id === state.selected);
+        if (n) renderInspector(n);
+      }
+    }
+
+    function renderGraph(data) {
+      const layer = $("nodeLayer");
+      layer.innerHTML = "";
+      for (const n of data.nodes) {
+        const el = document.createElement("div");
+        el.className = `audio-node cat-${n.category} ${state.selected === n.node_id ? "selected" : ""} ${n.bypassed ? "bypassed" : ""}`;
+        el.dataset.nodeId = n.node_id;
+        el.style.left = `${n.position.x}px`;
+        el.style.top = `${n.position.y}px`;
+
+        const head = document.createElement("div");
+        head.className = "node-head";
+        head.innerHTML = `<span>${n.label}</span><span class="node-type-tag">${n.node_type}</span>`;
+        head.addEventListener("mousedown", (ev) => {
+          state.dragging = { id: n.node_id, el, sx: ev.clientX, sy: ev.clientY, ox: n.position.x, oy: n.position.y, moved: false };
+        });
+
+        const body = document.createElement("div");
+        body.className = "node-body";
+        const row = document.createElement("div");
+        row.className = "ports-row";
+
+        const inCol = document.createElement("div");
+        inCol.className = "port-col";
+        for (const p of n.inputs) {
+          const pEl = document.createElement("div");
+          pEl.className = `port ${p.port_type}`;
+          pEl.dataset.dir = "in"; pEl.dataset.port = p.name;
+          pEl.innerHTML = `<span class="port-dot"></span><span>${p.name}</span>`;
+          pEl.addEventListener("click", async (ev) => {
+            ev.stopPropagation();
+            if (!state.pendingWire) return;
+            const src = state.pendingWire; cancelWire();
+            const r = await api("/api/audio/connections", "POST", {
+              source_node: src.id, source_port: src.port, target_node: n.node_id, target_port: p.name
+            });
+            render(r.state);
+          });
+          inCol.appendChild(pEl);
+        }
+
+        const outCol = document.createElement("div");
+        outCol.className = "port-col out";
+        for (const p of n.outputs) {
+          const pEl = document.createElement("div");
+          pEl.className = `port ${p.port_type}`;
+          pEl.dataset.dir = "out"; pEl.dataset.port = p.name;
+          pEl.innerHTML = `<span>${p.name}</span><span class="port-dot"></span>`;
+          pEl.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            state.pendingWire = { id: n.node_id, port: p.name };
+            $("wireHint").textContent = `Patching from ${n.node_id}:${p.name} — click any input port`;
+            $("cancelWireBtn").classList.remove("hidden");
+          });
+          outCol.appendChild(pEl);
+        }
+
+        row.appendChild(inCol); row.appendChild(outCol);
+        body.appendChild(row);
+        body.innerHTML += `<div class="meter-wrap"><div class="meter-fill" style="width:${dbPct(n.rms_db)}%"></div></div><div class="node-meta"><span>${n.rms_db.toFixed(1)} dBFS</span><span>${n.params.bus_id || n.params.app_name || (n.bypassed ? "BYPASS" : "LIVE")}</span></div>`;
+        el.appendChild(head); el.appendChild(body);
+        el.addEventListener("click", () => { state.selected = n.node_id; renderInspector(n); switchTab("inspector"); });
+        layer.appendChild(el);
+      }
+      renderCables(data.connections);
+    }
+
+    function renderCables(conns) {
+      const svg = $("cableLayer");
+      const stageRect = $("canvasStage").getBoundingClientRect();
+      svg.innerHTML = "";
+      for (const c of conns) {
+        const s = document.querySelector(`[data-node-id="${CSS.escape(c.source_node)}"] [data-dir="out"][data-port="${CSS.escape(c.source_port)}"] .port-dot`);
+        const d = document.querySelector(`[data-node-id="${CSS.escape(c.target_node)}"] [data-dir="in"][data-port="${CSS.escape(c.target_port)}"] .port-dot`);
+        if (!s || !d) continue;
+        const r1 = s.getBoundingClientRect(), r2 = d.getBoundingClientRect();
+        const x1 = r1.left - stageRect.left + 5, y1 = r1.top - stageRect.top + 5;
+        const x2 = r2.left - stageRect.left + 5, y2 = r2.top - stageRect.top + 5;
+        const dx = Math.max(45, Math.abs(x2 - x1) * 0.45);
+        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("d", `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`);
+        path.setAttribute("class", `cable-path ${c.target_port === "sidechain" ? "sidechain" : ""}`);
+        path.addEventListener("click", async () => {
+          const r = await api(`/api/audio/connections/${encodeURIComponent(c.connection_id)}`, "DELETE");
+          render(r.state);
+        });
+        svg.appendChild(path);
+      }
+    }
+
+    function cancelWire() {
+      state.pendingWire = null;
+      $("wireHint").textContent = "Drag nodes to arrange · Click an output port (right) then an input port (left) to patch · Click a cable to disconnect";
+      $("cancelWireBtn").classList.add("hidden");
+    }
+
+    window.addEventListener("mousemove", (ev) => {
+      if (!state.dragging) return;
+      const dx = ev.clientX - state.dragging.sx, dy = ev.clientY - state.dragging.sy;
+      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) state.dragging.moved = true;
+      state.dragging.el.style.left = `${Math.max(10, state.dragging.ox + dx)}px`;
+      state.dragging.el.style.top = `${Math.max(10, state.dragging.oy + dy)}px`;
+      if (state.data) renderCables(state.data.connections);
+    });
+    window.addEventListener("mouseup", async () => {
+      if (!state.dragging) return;
+      const d = state.dragging; state.dragging = null;
+      if (d.moved) {
+        await api(`/api/audio/nodes/${encodeURIComponent(d.id)}`, "PATCH", {
+          position: { x: parseFloat(d.el.style.left), y: parseFloat(d.el.style.top) }
+        });
+      }
+    });
+
+    function renderAdaptive(a) {
+      const d = a.last_decision, c = a.context;
+      $("mEff").textContent = `${d.effective_gain_db >= 0 ? "+" : ""}${d.effective_gain_db} dB`;
+      $("mDuck").textContent = `${d.ducking_db} dB`;
+      $("mSpl").textContent = `${d.estimated_output_spl_db} dB`;
+      $("mMl").textContent = `${d.ml_residual_db >= 0 ? "+" : ""}${d.ml_residual_db} dB`;
+      $("adaptiveReason").textContent = d.reason;
+      $("mlUpdates").textContent = a.ml_model.updates_count;
+      if (document.activeElement !== $("inSpl")) {
+        $("vSpl").textContent = `${c.ambient_spl_db} dB`; $("inSpl").value = c.ambient_spl_db;
+      }
+      if (document.activeElement !== $("inSpeed")) {
+        $("vSpeed").textContent = `${c.speed_kmh} km/h`; $("inSpeed").value = c.speed_kmh;
+      }
+      if (document.activeElement !== $("inWeather")) {
+        $("vWeather").textContent = Number(c.weather_noise_index).toFixed(2); $("inWeather").value = c.weather_noise_index;
+      }
+      $("inActivity").value = c.activity;
+      $("inMeeting").checked = !!c.calendar_in_meeting;
+      $("guidanceBtn").classList.toggle("active", !!c.guidance_active);
+      $("guidanceBtn").textContent = c.guidance_active ? "Priority Voice Ducking ACTIVE (End)" : "Trigger Priority Voice Ducking";
+    }
+
+    function renderBuses(buses, hostDevices) {
+      const el = $("busList"); el.innerHTML = "";
+      for (const b of buses) {
+        const card = document.createElement("div"); card.className = "bus-card";
+        card.innerHTML = `<div class="bus-head"><span>${b.name}</span><span class="badge">${b.channels}ch · ${b.sample_rate/1000}kHz</span></div><div class="bus-stats"><span>Latency: 0.00 ms</span><span>RMS: ${b.rms_db} dBFS</span></div>`;
+        el.appendChild(card);
+      }
+      $("hostDevices").innerHTML = hostDevices.length
+        ? hostDevices.map((d) => `<div>• ${d.name} (${d.input_channels}in/${d.output_channels}out @ ${d.sample_rate/1000}kHz)${d.is_virtual ? " <strong>[VIRTUAL]</strong>" : ""}</div>`).join("")
+        : "No CoreAudio devices reported.";
+    }
+
+    function renderInspector(n) {
+      $("inspEmpty").classList.add("hidden"); $("inspBody").classList.remove("hidden");
+      $("inspTitle").textContent = n.label; $("inspType").textContent = n.node_type;
+      const box = $("inspParams"); box.innerHTML = "";
+      for (const [k, v] of Object.entries(n.params || {})) {
+        const row = document.createElement("label"); row.className = "insp-field";
+        row.innerHTML = `<span>${k}</span>`;
+        const inp = document.createElement("input");
+        if (typeof v === "boolean") { inp.type = "checkbox"; inp.checked = v; inp.onchange = () => patchParam(n.node_id, k, inp.checked); }
+        else if (typeof v === "number") { inp.type = "number"; inp.step = "0.5"; inp.value = v; inp.style.width = "88px"; inp.onchange = () => patchParam(n.node_id, k, parseFloat(inp.value)); }
+        else { inp.type = "text"; inp.value = v ?? ""; inp.style.width = "130px"; inp.onchange = () => patchParam(n.node_id, k, inp.value); }
+        row.appendChild(inp); box.appendChild(row);
+      }
+    }
+
+    async function patchParam(id, k, v) {
+      const r = await api(`/api/audio/nodes/${encodeURIComponent(id)}`, "PATCH", { params: { [k]: v } });
+      render(r.state);
+    }
+
+    function switchTab(t) {
+      document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("active", x.dataset.tab === t));
+      document.querySelectorAll(".tab-panel").forEach((x) => x.classList.toggle("active", x.id === `tab-${t}`));
+    }
+    document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
+    $("cancelWireBtn").addEventListener("click", cancelWire);
+    $("presetSelect").addEventListener("change", async (e) => { state.selected = null; render(await api("/api/audio/presets/load", "POST", { preset_id: e.target.value })); });
+    $("addNodeBtn").addEventListener("click", async () => {
+      const ty = $("addNodeType").value;
+      const r = await api("/api/audio/nodes", "POST", { node_type: ty, label: ty.replace(/_/g, " "), x: 220 + Math.random()*240, y: 120 + Math.random()*180 });
+      render(r.state);
+    });
+    $("inspBypassBtn").addEventListener("click", async () => {
+      const n = state.data.nodes.find((x) => x.node_id === state.selected);
+      if (!n) return;
+      render((await api(`/api/audio/nodes/${encodeURIComponent(n.node_id)}`, "PATCH", { bypassed: !n.bypassed })).state);
+    });
+    $("inspDeleteBtn").addEventListener("click", async () => {
+      if (!state.selected) return;
+      const r = await api(`/api/audio/nodes/${encodeURIComponent(state.selected)}`, "DELETE");
+      state.selected = null; $("inspBody").classList.add("hidden"); $("inspEmpty").classList.remove("hidden");
+      render(r.state);
+    });
+
+    async function pushCtx(patch) { render((await api("/api/audio/adaptive/context", "POST", patch)).state); }
+    $("inSpl").addEventListener("input", (e) => {
+      const v = parseFloat(e.target.value);
+      $("vSpl").textContent = `${v} dB`;
+      pushCtx({ ambient_spl_db: v });
+    });
+    $("inSpeed").addEventListener("input", (e) => {
+      const v = parseFloat(e.target.value);
+      $("vSpeed").textContent = `${v} km/h`;
+      pushCtx({ speed_kmh: v });
+    });
+    $("inWeather").addEventListener("input", (e) => {
+      const v = parseFloat(e.target.value);
+      $("vWeather").textContent = v.toFixed(2);
+      pushCtx({ weather_noise_index: v });
+    });
+    $("inActivity").addEventListener("change", (e) => pushCtx({ activity: e.target.value }));
+    $("inMeeting").addEventListener("change", (e) => pushCtx({ calendar_in_meeting: e.target.checked }));
+    $("guidanceBtn").addEventListener("click", () => {
+      const active = !!(state.data && state.data.adaptive.context.guidance_active);
+      pushCtx({ guidance_active: !active, guidance_priority: active ? 0.0 : 1.0 });
+    });
+    const SCENARIOS = {
+      quiet: { ambient_spl_db: 34, speed_kmh: 0, activity: "focused_work", weather_noise_index: 0.0 },
+      walk: { ambient_spl_db: 64, speed_kmh: 5, activity: "walking", weather_noise_index: 0.15 },
+      highway: { ambient_spl_db: 82, speed_kmh: 112, activity: "driving", weather_noise_index: 0.75 },
+      cafe: { ambient_spl_db: 72, speed_kmh: 0, activity: "stationary", weather_noise_index: 0.0 },
+    };
+    document.querySelectorAll("[data-scenario]").forEach((b) => b.addEventListener("click", () => pushCtx(SCENARIOS[b.dataset.scenario])));
+    $("inOver").addEventListener("input", (e) => { $("vOver").textContent = `${parseFloat(e.target.value).toFixed(1)} dB`; });
+    $("trainBtn").addEventListener("click", async () => { render((await api("/api/audio/adaptive/override", "POST", { preferred_gain_db: parseFloat($("inOver").value) })).state); });
+    $("createBusBtn").addEventListener("click", async () => {
+      const ch = parseInt($("newBusChannels").value, 10), sr = parseInt($("newBusRate").value, 10);
+      const name = $("newBusName").value.trim() || `BlackHole ${ch}ch (${sr/1000}kHz)`;
+      render((await api("/api/audio/buses", "POST", { name, channels: ch, sample_rate: sr })).state);
+      $("newBusName").value = "";
+    });
+
+    async function checkUpdates(notifyIfCurrent) {
+      const info = await api("/api/app/update/check");
+      if (info.update_available) {
+        $("updateSummary").textContent = `FieldLog v${info.latest_version} is available (currently v${info.current_version}). Update and restart now?`;
+        $("updateNotes").innerHTML = (info.release_notes || []).map((n) => `<li>${n}</li>`).join("");
+        $("updateModal").classList.remove("hidden");
+      } else if (notifyIfCurrent) {
+        alert(`FieldLog v${info.current_version} is already up to date.`);
+      }
+    }
+    $("checkUpdatesBtn").addEventListener("click", () => checkUpdates(true));
+    $("updateLaterBtn").addEventListener("click", () => $("updateModal").classList.add("hidden"));
+    $("updateNowBtn").addEventListener("click", async () => {
+      $("updateNowBtn").disabled = true; $("updateNowBtn").textContent = "Updating...";
+      const res = await api("/api/app/update/apply", "POST", {});
+      alert(res.message || "Update started. FieldLog will restart shortly.");
+      $("updateModal").classList.add("hidden");
+      $("updateNowBtn").disabled = false; $("updateNowBtn").textContent = "Update & Restart";
+    });
+
+    (async function boot() {
+      render(await api("/api/audio/state"));
+      checkUpdates(false).catch(() => {});
+    })();
+  </script>
+</body>
+</html>

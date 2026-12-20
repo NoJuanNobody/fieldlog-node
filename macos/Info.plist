@@ -15,9 +15,22 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.0</string>
+	<string>0.2.0</string>
 	<key>CFBundleVersion</key>
-	<string>2</string>
+	<string>3</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLName</key>
+			<string>local.fieldlog.pair</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>fieldlog</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoadsInWebContent</key>
@@ -25,13 +38,9 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
-	<key>NSAudioCaptureUsageDescription</key>
-	<string>FieldLog captures headphone and system audio to transcribe alongside your microphone while separating ducked background music.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>FieldLog uses your camera to record local video field journal entries.</string>
+	<string>FieldLog uses your camera for peer video calls and recording local video field journal entries.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>FieldLog uses your microphone for video field logs and talking with your local AI voice companion.</string>
-	<key>NSScreenCaptureUsageDescription</key>
-	<string>FieldLog captures system and headphone audio (while separating background music) so calls, lectures, and media are transcribed cleanly alongside your microphone.</string>
+	<string>FieldLog uses your microphone for peer voice/video calls, video field logs, and talking with your local AI voice companion.</string>
 </dict>
 </plist>

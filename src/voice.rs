@@ -9,11 +9,81 @@ use std::env;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::RwLock;
 use crate::proc_supervisor::{ProcessCategory, ProcessSupervisor};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
 use tracing::{info, warn};
 use uuid::Uuid;
+
+const KOKORO_WORKER_PY: &str = r#"
+import json, os, struct, sys
+import numpy as np
+import onnxruntime as ort
+from kokoro_onnx import Kokoro
+
+model_dir = sys.argv[1]
+model_path = os.path.join(model_dir, "kokoro-v1.0.onnx")
+voices_path = os.path.join(model_dir, "voices-v1.0.bin")
+
+so = ort.SessionOptions()
+so.intra_op_num_threads = min(8, os.cpu_count() or 4)
+so.inter_op_num_threads = 1
+so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+sess = ort.InferenceSession(model_path, sess_options=so, providers=["CPUExecutionProvider"])
+kokoro = Kokoro.from_session(sess, voices_path)
+
+# Warm up ONNX execution graph once at startup
+try:
+    kokoro.create("Hi.", voice="af_heart", speed=1.0, lang="en-us")
+except Exception:
+    pass
+
+out = sys.stdout.buffer
+for raw_line in sys.stdin:
+    line = raw_line.strip()
+    if not line:
+        continue
+    try:
+        req = json.loads(line)
+        text = (req.get("text") or "").strip()
+        voice = req.get("voice") or "af_heart"
+        speed = float(req.get("speed") or 1.0)
+        if not text:
+            out.write(struct.pack(">I", 0))
+            out.flush()
+            continue
+        samples, _sr = kokoro.create(text, voice=voice, speed=speed, lang="en-us")
+        pcm = (np.clip(samples, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+        out.write(struct.pack(">I", len(pcm)))
+        out.write(pcm)
+        out.flush()
+    except Exception:
+        out.write(struct.pack(">I", 0))
+        out.flush()
+"#;
+
+struct WarmKokoroWorker {
+    supervisor_id: String,
+    _child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl Drop for WarmKokoroWorker {
+    fn drop(&mut self) {
+        if !self.supervisor_id.is_empty() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let id = std::mem::take(&mut self.supervisor_id);
+                handle.spawn(async move {
+                    ProcessSupervisor::global().mark_exited(&id, None).await;
+                });
+            }
+        }
+    }
+}
 
 const SYSTEM_PROMPT: &str = "You are FieldLog, a warm, calm, thoughtful voice-only journal companion. \
 The user is speaking to you out loud as they record thoughts and field notes. \
@@ -54,25 +124,33 @@ pub struct VoiceCapabilities {
     pub out_of_credits: OutOfCreditsFlag,
 }
 
+#[derive(Debug, Clone)]
+struct VoiceLlmState {
+    provider: String,
+    openai_key: Option<String>,
+    openai_model: String,
+    openrouter_key: Option<String>,
+    openrouter_model: String,
+    ollama_model: String,
+}
+
 pub struct VoiceEngine {
     http: Client,
     history: Mutex<VecDeque<ChatMessage>>,
     transcripts_path: PathBuf,
-    openai_key: Option<String>,
-    openai_model: String,
+    llm: RwLock<VoiceLlmState>,
     openai_tts_voice: String,
     whisper_vm_url: Option<String>,
     whisper_vm_token: Option<String>,
     ollama_url: String,
-    ollama_model: String,
-    openrouter_key: Option<String>,
-    openrouter_model: String,
-    prefer_cloud: bool,
     whisper_bin: String,
     whisper_model: Option<PathBuf>,
     stt_language: String,
     kokoro_bin: String,
     kokoro_voice: String,
+    kokoro_python: Option<PathBuf>,
+    kokoro_model_dir: Option<PathBuf>,
+    kokoro_worker: Mutex<Option<WarmKokoroWorker>>,
     ffmpeg_bin: String,
     music_separation_enabled: bool,
     isolate_python: String,
@@ -83,8 +161,14 @@ pub struct VoiceEngine {
 
 impl VoiceEngine {
     pub fn from_env(data_dir: &Path) -> Self {
+        let is_cloud_server = env::var("RAILWAY_PUBLIC_DOMAIN").is_ok() || env::var("PORT").is_ok();
+        let prefer_cloud = env::var("PREFER_CLOUD_LLM")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(is_cloud_server);
+        // Load keys if present so switching to Cloud Models works at runtime without restarting,
+        // while keeping Local (Ollama) as the default unless PREFER_CLOUD_LLM=1 or saved in llm_config.json.
         let openai_key = env::var("OPENAI_API_KEY").ok().filter(|s| !s.is_empty());
-        let openai_model = env::var("OPENAI_MODEL")
+        let mut openai_model = env::var("OPENAI_MODEL")
             .unwrap_or_else(|_| "gpt-4o-mini".to_string());
         let openai_tts_voice = env::var("OPENAI_TTS_VOICE")
             .unwrap_or_else(|_| "sage".to_string());
@@ -99,14 +183,41 @@ impl VoiceEngine {
 
         let ollama_url = env::var("OLLAMA_URL")
             .unwrap_or_else(|_| "http://127.0.0.1:11434".to_string());
-        let ollama_model = env::var("OLLAMA_MODEL")
+        let mut ollama_model = env::var("OLLAMA_MODEL")
             .unwrap_or_else(|_| "qwen2.5:3b".to_string());
-        let openrouter_key = env::var("OPENROUTER_API_KEY").ok().filter(|s| !s.is_empty());
-        let openrouter_model = env::var("OPENROUTER_MODEL")
-            .unwrap_or_else(|_| "meta-llama/llama-3.1-8b-instruct:free".to_string());
-        let prefer_cloud = env::var("PREFER_CLOUD_LLM")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
+        let openrouter_key = env::var("OPENROUTER_API_KEY")
+            .or_else(|_| env::var("OPEN_ROUTER_KEY"))
+            .ok()
+            .filter(|s| !s.is_empty());
+        let mut openrouter_model = env::var("OPENROUTER_MODEL")
+            .unwrap_or_else(|_| "openai/gpt-4o-mini".to_string());
+        let mut provider = env::var("FIELDLOG_AGENT_PROVIDER").unwrap_or_else(|_| {
+            if prefer_cloud && openai_key.is_some() {
+                "openai".to_string()
+            } else if prefer_cloud && openrouter_key.is_some() {
+                "openrouter".to_string()
+            } else {
+                "ollama".to_string()
+            }
+        });
+
+        let llm_config_path = data_dir.join("llm_config.json");
+        if let Ok(raw) = std::fs::read_to_string(&llm_config_path) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(p) = v["provider"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    provider = p.to_string();
+                }
+                if let Some(m) = v["openai_model"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    openai_model = m.to_string();
+                }
+                if let Some(m) = v["openrouter_model"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    openrouter_model = m.to_string();
+                }
+                if let Some(m) = v["ollama_model"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    ollama_model = m.to_string();
+                }
+            }
+        }
 
         let whisper_bin = env::var("WHISPER_BIN").unwrap_or_else(|_| "whisper-cli".to_string());
         let whisper_model = Self::discover_whisper_model();
@@ -120,6 +231,20 @@ impl VoiceEngine {
         let ffmpeg_bin = env::var("FFMPEG_BIN").unwrap_or_else(|_| "ffmpeg".to_string());
 
         let home = env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        let say_venv_py = PathBuf::from(format!("{}/.local/share/say/venv/bin/python", home));
+        let say_models_dir = PathBuf::from(format!("{}/.local/share/say/models", home));
+        let kokoro_python = if say_venv_py.exists() {
+            Some(say_venv_py.clone())
+        } else {
+            None
+        };
+        let kokoro_model_dir = if say_models_dir.join("kokoro-v1.0.onnx").exists()
+            && say_models_dir.join("voices-v1.0.bin").exists()
+        {
+            Some(say_models_dir)
+        } else {
+            None
+        };
         let music_separation_enabled = env::var("FIELDLOG_SEPARATE_MUSIC")
             .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
             .unwrap_or(true);
@@ -165,21 +290,26 @@ impl VoiceEngine {
                 .expect("reqwest client"),
             history: Mutex::new(VecDeque::with_capacity(16)),
             transcripts_path: data_dir.join("transcripts.jsonl"),
-            openai_key,
-            openai_model,
+            llm: RwLock::new(VoiceLlmState {
+                provider,
+                openai_key,
+                openai_model,
+                openrouter_key,
+                openrouter_model,
+                ollama_model,
+            }),
             openai_tts_voice,
             whisper_vm_url,
             whisper_vm_token,
             ollama_url,
-            ollama_model,
-            openrouter_key,
-            openrouter_model,
-            prefer_cloud,
             whisper_bin,
             whisper_model,
             stt_language,
             kokoro_bin,
             kokoro_voice,
+            kokoro_python,
+            kokoro_model_dir,
+            kokoro_worker: Mutex::new(None),
             ffmpeg_bin,
             music_separation_enabled,
             isolate_python,
@@ -292,10 +422,62 @@ impl VoiceEngine {
         OutOfCreditsFlag::default()
     }
 
+    fn active_openai_key(&self) -> Option<String> {
+        let g = self.llm.read().unwrap();
+        if g.provider.eq_ignore_ascii_case("openai") {
+            g.openai_key.clone()
+        } else {
+            None
+        }
+    }
+
+    fn active_openrouter_key(&self) -> Option<String> {
+        let g = self.llm.read().unwrap();
+        if g.provider.eq_ignore_ascii_case("openrouter") {
+            g.openrouter_key.clone()
+        } else {
+            None
+        }
+    }
+
+    pub fn update_llm_config(
+        &self,
+        provider: Option<String>,
+        openai_model: Option<String>,
+        openrouter_model: Option<String>,
+        ollama_model: Option<String>,
+        openai_api_key: Option<String>,
+        openrouter_api_key: Option<String>,
+    ) {
+        let mut g = self.llm.write().unwrap();
+        if let Some(p) = provider {
+            let norm = p.trim().to_ascii_lowercase();
+            if matches!(norm.as_str(), "ollama" | "openai" | "openrouter" | "deepseek") {
+                g.provider = norm;
+            }
+        }
+        if let Some(m) = openai_model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            g.openai_model = m;
+        }
+        if let Some(m) = openrouter_model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            g.openrouter_model = m;
+        }
+        if let Some(m) = ollama_model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            g.ollama_model = m;
+        }
+        if let Some(k) = openai_api_key.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            g.openai_key = Some(k);
+        }
+        if let Some(k) = openrouter_api_key.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            g.openrouter_key = Some(k);
+        }
+    }
+
     pub fn capabilities(&self) -> VoiceCapabilities {
+        let g = self.llm.read().unwrap();
         VoiceCapabilities {
-            openai_configured: self.openai_key.is_some(),
-            openai_model: self.openai_model.clone(),
+            openai_configured: g.provider.eq_ignore_ascii_case("openai") && g.openai_key.is_some(),
+            openai_model: g.openai_model.clone(),
             openai_tts_voice: self.openai_tts_voice.clone(),
             whisper_vm_configured: self.whisper_vm_url.is_some(),
             whisper_bin: Some(self.whisper_bin.clone()),
@@ -305,8 +487,8 @@ impl VoiceEngine {
                 .map(|p| p.display().to_string()),
             kokoro_bin: Some(self.kokoro_bin.clone()),
             ollama_url: self.ollama_url.clone(),
-            ollama_model: self.ollama_model.clone(),
-            openrouter_configured: self.openrouter_key.is_some(),
+            ollama_model: g.ollama_model.clone(),
+            openrouter_configured: g.provider.eq_ignore_ascii_case("openrouter") && g.openrouter_key.is_some(),
             music_separation_enabled: self.music_separation_enabled,
             out_of_credits: self.out_of_credits(),
         }
@@ -428,7 +610,7 @@ impl VoiceEngine {
                     }
                 }
             }
-            if self.openai_key.is_some() && !self.is_out_of_credits() {
+            if self.active_openai_key().is_some() && !self.is_out_of_credits() {
                 match self.transcribe_openai(wav_path, openai_stt).await {
                     Ok(t) => return Ok(t),
                     Err(e) => {
@@ -660,7 +842,7 @@ impl VoiceEngine {
     async fn run_stt_only(&self, tmp_dir: &Path, audio_bytes: &[u8]) -> Result<String> {
         // Ultra-fast path for live voice turns: send native WAV/WebM/MP4 directly to remote STT
         // (Whisper VM primary, OpenAI fallback), skipping ffmpeg + Python Silero subprocess startup.
-        if self.whisper_vm_url.is_some() || (self.openai_key.is_some() && !self.is_out_of_credits()) {
+        if self.whisper_vm_url.is_some() || (self.active_openai_key().is_some() && !self.is_out_of_credits()) {
             if let Some(ext) = Self::detect_whisper_native_ext(audio_bytes) {
                 let native_path = tmp_dir.join(format!("input.{}", ext));
                 tokio::fs::write(&native_path, audio_bytes).await?;
@@ -676,7 +858,7 @@ impl VoiceEngine {
                         }
                     }
                 }
-                if self.openai_key.is_some() && !self.is_out_of_credits() {
+                if self.active_openai_key().is_some() && !self.is_out_of_credits() {
                     match self.transcribe_openai(&native_path, "whisper-1").await {
                         Ok(raw) => return Ok(self.sanitize_transcript(&raw)),
                         Err(e) => {
@@ -687,48 +869,63 @@ impl VoiceEngine {
             }
         }
 
-        let raw_in = tmp_dir.join("input.bin");
         let wav_in = tmp_dir.join("input.wav");
-        let wav_iso = tmp_dir.join("input_iso.wav");
-        tokio::fs::write(&raw_in, audio_bytes).await?;
+        // Fast path: if audio_bytes is already a 16kHz mono 16-bit PCM WAV, skip ffmpeg transcode
+        let is_ready_16k_wav = audio_bytes.len() > 44
+            && &audio_bytes[0..4] == b"RIFF"
+            && &audio_bytes[8..12] == b"WAVE"
+            && &audio_bytes[12..16] == b"fmt "
+            && u16::from_le_bytes([audio_bytes[20], audio_bytes[21]]) == 1
+            && u16::from_le_bytes([audio_bytes[22], audio_bytes[23]]) == 1
+            && u32::from_le_bytes([audio_bytes[24], audio_bytes[25], audio_bytes[26], audio_bytes[27]]) == 16000
+            && u16::from_le_bytes([audio_bytes[34], audio_bytes[35]]) == 16;
 
-        let mut ff_cmd = ProcessSupervisor::global()
-            .command(ProcessCategory::Media, "ffmpeg-stt-transcode", &self.ffmpeg_bin)
-            .args(["-y", "-i", raw_in.to_str().unwrap()]);
-        if self.music_separation_enabled {
-            ff_cmd = ff_cmd.args(["-af", SPEECH_ISOLATION_AF]);
+        if is_ready_16k_wav {
+            tokio::fs::write(&wav_in, audio_bytes).await?;
+        } else {
+            let raw_in = tmp_dir.join("input.bin");
+            tokio::fs::write(&raw_in, audio_bytes).await?;
+
+            let mut ff_cmd = ProcessSupervisor::global()
+                .command(ProcessCategory::Media, "ffmpeg-stt-transcode", &self.ffmpeg_bin)
+                .args(["-y", "-i", raw_in.to_str().unwrap()]);
+            if self.music_separation_enabled {
+                ff_cmd = ff_cmd.args(["-af", SPEECH_ISOLATION_AF]);
+            }
+            let ff_status = ff_cmd
+                .args([
+                    "-ar",
+                    "16000",
+                    "-ac",
+                    "1",
+                    "-c:a",
+                    "pcm_s16le",
+                    wav_in.to_str().unwrap(),
+                ])
+                .output()
+                .await
+                .context("failed to execute ffmpeg")?;
+
+            if !ff_status.status.success() {
+                let err = String::from_utf8_lossy(&ff_status.stderr);
+                return Err(anyhow!("ffmpeg transcode failed: {}", err));
+            }
         }
-        let ff_status = ff_cmd
-            .args([
-                "-ar",
-                "16000",
-                "-ac",
-                "1",
-                "-c:a",
-                "pcm_s16le",
-                wav_in.to_str().unwrap(),
-            ])
-            .output()
-            .await
-            .context("failed to execute ffmpeg")?;
 
-        if !ff_status.status.success() {
-            let err = String::from_utf8_lossy(&ff_status.stderr);
-            return Err(anyhow!("ffmpeg transcode failed: {}", err));
-        }
-
-        let Some(stt_target) = self.isolate_speech_for_stt(&wav_in, &wav_iso, 0.42).await else {
-            info!("dropping music-only/silent voice clip before STT");
+        // Live voice turns already passed browser Silero VAD; use fast in-process energy gate
+        // instead of spawning a cold Python Silero subprocess per utterance.
+        if !Self::wav_has_speech(&wav_in) {
+            info!("dropping silent/low-energy voice clip before STT");
             return Ok(String::new());
-        };
+        }
 
-        let raw = self.transcribe_cloud_or_local(&stt_target, "whisper-1").await?;
+        let raw = self.transcribe_cloud_or_local(&wav_in, "whisper-1").await?;
         Ok(self.sanitize_transcript(&raw))
     }
 
     /// Synthesize spoken reply text -> WAV bytes (OpenAI TTS primary, local Kokoro-82M fallback).
     pub async fn synthesize_reply_wav(&self, reply_text: &str) -> Result<Vec<u8>> {
-        if self.openai_key.is_some() {
+        if self.active_openai_key().is_some() {
             match self.synthesize_openai(reply_text).await {
                 Ok(wav_bytes) => return Ok(wav_bytes),
                 Err(e) => {
@@ -823,7 +1020,7 @@ impl VoiceEngine {
         }
 
         // 3. Synthesize spoken response (OpenAI TTS primary if configured -> local Kokoro-82M fallback)
-        if self.openai_key.is_some() {
+        if self.active_openai_key().is_some() {
             match self.synthesize_openai(&reply_text).await {
                 Ok(wav_bytes) => return Ok(wav_bytes),
                 Err(e) => {
@@ -880,13 +1077,12 @@ impl VoiceEngine {
 
     async fn transcribe_openai(&self, wav_path: &Path, model: &str) -> Result<String> {
         let key = self
-            .openai_key
-            .as_deref()
-            .ok_or_else(|| anyhow!("OPENAI_API_KEY not set"))?;
+            .active_openai_key()
+            .ok_or_else(|| anyhow!("OPENAI_API_KEY not set or OpenAI provider not active"))?;
         self.transcribe_remote_whisper(
             wav_path,
             "https://api.openai.com/v1/audio/transcriptions",
-            Some(key),
+            Some(key.as_str()),
             model,
             "openai",
         )
@@ -1045,9 +1241,9 @@ impl VoiceEngine {
 
     async fn call_openai_chat(&self, messages: &[ChatMessage]) -> Result<String> {
         let key = self
-            .openai_key
-            .as_deref()
-            .ok_or_else(|| anyhow!("OPENAI_API_KEY not set"))?;
+            .active_openai_key()
+            .ok_or_else(|| anyhow!("OPENAI_API_KEY not set or OpenAI provider not active"))?;
+        let openai_model = self.llm.read().unwrap().openai_model.clone();
 
         #[derive(Serialize)]
         struct OaiReq<'a> {
@@ -1067,9 +1263,9 @@ impl VoiceEngine {
         let resp = self
             .http
             .post("https://api.openai.com/v1/chat/completions")
-            .bearer_auth(key)
+            .bearer_auth(&key)
             .json(&OaiReq {
-                model: &self.openai_model,
+                model: &openai_model,
                 messages,
                 max_tokens: 180,
             })
@@ -1095,9 +1291,8 @@ impl VoiceEngine {
 
     async fn synthesize_openai(&self, text: &str) -> Result<Vec<u8>> {
         let key = self
-            .openai_key
-            .as_deref()
-            .ok_or_else(|| anyhow!("OPENAI_API_KEY not set"))?;
+            .active_openai_key()
+            .ok_or_else(|| anyhow!("OPENAI_API_KEY not set or OpenAI provider not active"))?;
 
         #[derive(Serialize)]
         struct TtsReq<'a> {
@@ -1158,6 +1353,12 @@ impl VoiceEngine {
                 "2.4",
                 "-tp",
                 "0.0",
+                "-bs",
+                "1",
+                "-bo",
+                "1",
+                "-t",
+                "8",
             ]);
         if !self.stt_language.eq_ignore_ascii_case("auto") {
             cmd = cmd.args(["-l", &self.stt_language]);
@@ -1196,7 +1397,7 @@ impl VoiceEngine {
             content: user_text.to_string(),
         });
 
-        let reply = if self.openai_key.is_some() {
+        let reply = if self.active_openai_key().is_some() {
             match self.call_openai_chat(&messages).await {
                 Ok(r) => r,
                 Err(e) => {
@@ -1204,7 +1405,7 @@ impl VoiceEngine {
                     self.call_ollama(&messages).await?
                 }
             }
-        } else if self.prefer_cloud && self.openrouter_key.is_some() {
+        } else if self.active_openrouter_key().is_some() {
             match self.call_openrouter(&messages).await {
                 Ok(r) => r,
                 Err(e) => {
@@ -1213,17 +1414,7 @@ impl VoiceEngine {
                 }
             }
         } else {
-            match self.call_ollama(&messages).await {
-                Ok(r) => r,
-                Err(e) => {
-                    if self.openrouter_key.is_some() {
-                        warn!(error = %e, "Ollama failed, falling back to OpenRouter");
-                        self.call_openrouter(&messages).await?
-                    } else {
-                        return Err(e);
-                    }
-                }
-            }
+            self.call_ollama(&messages).await?
         };
 
         // Update rolling conversation window (max 12 messages)
@@ -1258,11 +1449,12 @@ impl VoiceEngine {
         }
 
         let url = format!("{}/api/chat", self.ollama_url.trim_end_matches('/'));
+        let ollama_model = self.llm.read().unwrap().ollama_model.clone();
         let resp = self
             .http
             .post(&url)
             .json(&OllamaReq {
-                model: &self.ollama_model,
+                model: &ollama_model,
                 messages,
                 stream: false,
             })
@@ -1279,9 +1471,9 @@ impl VoiceEngine {
 
     async fn call_openrouter(&self, messages: &[ChatMessage]) -> Result<String> {
         let key = self
-            .openrouter_key
-            .as_deref()
-            .ok_or_else(|| anyhow!("OPENROUTER_API_KEY not set"))?;
+            .active_openrouter_key()
+            .ok_or_else(|| anyhow!("OPENROUTER_API_KEY not set or OpenRouter provider not active"))?;
+        let openrouter_model = self.llm.read().unwrap().openrouter_model.clone();
 
         #[derive(Serialize)]
         struct OrReq<'a> {
@@ -1300,9 +1492,11 @@ impl VoiceEngine {
         let resp = self
             .http
             .post("https://openrouter.ai/api/v1/chat/completions")
-            .bearer_auth(key)
+            .bearer_auth(&key)
+            .header("HTTP-Referer", "https://fieldlog.local")
+            .header("X-Title", "FieldLog Node")
             .json(&OrReq {
-                model: &self.openrouter_model,
+                model: &openrouter_model,
                 messages,
             })
             .send()
@@ -1323,6 +1517,93 @@ impl VoiceEngine {
             .next()
             .map(|c| c.message.content.trim().to_string())
             .ok_or_else(|| anyhow!("OpenRouter returned empty choices"))
+    }
+
+    /// Pre-warm the persistent Kokoro-82M ONNX TTS worker in the background so the first voice turn has zero cold-start.
+    pub async fn warm_kokoro(&self) {
+        let mut guard = self.kokoro_worker.lock().await;
+        if guard.is_none() {
+            if let Ok(worker) = self.spawn_kokoro_worker() {
+                *guard = Some(worker);
+                info!("warm Kokoro-82M TTS worker spawned");
+            }
+        }
+    }
+
+    fn spawn_kokoro_worker(&self) -> Result<WarmKokoroWorker> {
+        let py = self
+            .kokoro_python
+            .as_ref()
+            .ok_or_else(|| anyhow!("kokoro venv python not found"))?;
+        let model_dir = self
+            .kokoro_model_dir
+            .as_ref()
+            .ok_or_else(|| anyhow!("kokoro models dir not found"))?;
+        let (supervisor_id, mut child) = ProcessSupervisor::global()
+            .command(ProcessCategory::VoiceTts, "kokoro-warm-worker", py)
+            .arg("-u")
+            .arg("-c")
+            .arg(KOKORO_WORKER_PY)
+            .arg(model_dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .context("failed to spawn warm kokoro worker")?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| anyhow!("missing kokoro worker stdin"))?;
+        let stdout = BufReader::new(
+            child
+                .stdout
+                .take()
+                .ok_or_else(|| anyhow!("missing kokoro worker stdout"))?,
+        );
+        Ok(WarmKokoroWorker {
+            supervisor_id,
+            _child: child,
+            stdin,
+            stdout,
+        })
+    }
+
+    /// Synthesize raw 24kHz PCM16LE bytes using the warm persistent Kokoro-82M worker (zero cold start, zero temp files).
+    async fn synthesize_kokoro_pcm(&self, text: &str) -> Result<Vec<u8>> {
+        let mut guard = self.kokoro_worker.lock().await;
+        if guard.is_none() {
+            *guard = Some(self.spawn_kokoro_worker()?);
+        }
+        let req = serde_json::json!({
+            "text": text,
+            "voice": self.kokoro_voice,
+            "speed": 1.0
+        })
+        .to_string();
+
+        let attempt = async {
+            let worker = guard.as_mut().ok_or_else(|| anyhow!("no kokoro worker"))?;
+            worker.stdin.write_all(req.as_bytes()).await?;
+            worker.stdin.write_all(b"\n").await?;
+            worker.stdin.flush().await?;
+            let mut len_buf = [0u8; 4];
+            worker.stdout.read_exact(&mut len_buf).await?;
+            let pcm_len = u32::from_be_bytes(len_buf) as usize;
+            if pcm_len == 0 {
+                return Err(anyhow!("warm kokoro worker returned empty PCM"));
+            }
+            let mut pcm = vec![0u8; pcm_len];
+            worker.stdout.read_exact(&mut pcm).await?;
+            Ok(pcm)
+        }
+        .await;
+
+        if attempt.is_err() {
+            // Reset dead worker so next call respawns cleanly
+            *guard = None;
+        }
+        attempt
     }
 
     async fn synthesize_speech(&self, text: &str, out_wav: &Path) -> Result<()> {
@@ -1628,7 +1909,7 @@ impl VoiceEngine {
 
         // Stream LLM tokens -> sentence chunks -> concurrent PCM TTS
         let (sent_tx, mut sent_rx) = tokio::sync::mpsc::channel::<String>(16);
-        let full_reply = if self.openai_key.is_some() {
+        let full_reply = if self.active_openai_key().is_some() {
             let llm_fut = self.stream_openai_sentences(&messages, sent_tx);
             let tts_fut = async {
                 while let Some(sentence) = sent_rx.recv().await {
@@ -1644,11 +1925,16 @@ impl VoiceEngine {
         } else {
             drop(sent_tx);
             let reply = self.generate_reply(&transcript).await?;
-            let wav = self.synthesize_reply_wav(&reply).await?;
-            let pcm = if wav.len() > 44 && &wav[0..4] == b"RIFF" {
-                &wav[44..]
-            } else {
-                &wav[..]
+            let pcm = match self.synthesize_kokoro_pcm(&reply).await {
+                Ok(p) => p,
+                Err(_) => {
+                    let wav = self.synthesize_reply_wav(&reply).await?;
+                    if wav.len() > 44 && &wav[0..4] == b"RIFF" {
+                        wav[44..].to_vec()
+                    } else {
+                        wav
+                    }
+                }
             };
             for chunk in pcm.chunks(8192) {
                 let _ = tx.send(Ok(Self::frame_packet(2, chunk))).await;
@@ -1683,9 +1969,9 @@ impl VoiceEngine {
         sent_tx: tokio::sync::mpsc::Sender<String>,
     ) -> Result<String> {
         let key = self
-            .openai_key
-            .as_deref()
-            .ok_or_else(|| anyhow!("OPENAI_API_KEY not set"))?;
+            .active_openai_key()
+            .ok_or_else(|| anyhow!("OPENAI_API_KEY not set or OpenAI provider not active"))?;
+        let openai_model = self.llm.read().unwrap().openai_model.clone();
 
         #[derive(Serialize)]
         struct StreamReq<'a> {
@@ -1698,9 +1984,9 @@ impl VoiceEngine {
         let resp = self
             .http
             .post("https://api.openai.com/v1/chat/completions")
-            .bearer_auth(key)
+            .bearer_auth(&key)
             .json(&StreamReq {
-                model: &self.openai_model,
+                model: &openai_model,
                 messages,
                 max_tokens: 130,
                 stream: true,
@@ -1777,9 +2063,8 @@ impl VoiceEngine {
         tx: &tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>,
     ) -> Result<()> {
         let key = self
-            .openai_key
-            .as_deref()
-            .ok_or_else(|| anyhow!("OPENAI_API_KEY not set"))?;
+            .active_openai_key()
+            .ok_or_else(|| anyhow!("OPENAI_API_KEY not set or OpenAI provider not active"))?;
 
         #[derive(Serialize)]
         struct TtsReq<'a> {
@@ -1860,7 +2145,7 @@ impl VoiceEngine {
             sentences
         };
 
-        if self.openai_key.is_some() {
+        if self.active_openai_key().is_some() {
             for sentence in chunks {
                 let delta = serde_json::json!({"type":"sentence","text":sentence}).to_string();
                 let _ = tx.send(Ok(Self::frame_packet(1, delta.as_bytes()))).await;
@@ -1869,14 +2154,36 @@ impl VoiceEngine {
                 }
             }
         } else {
-            let wav = self.synthesize_reply_wav(reply_text).await?;
-            let pcm = if wav.len() > 44 && &wav[0..4] == b"RIFF" {
-                &wav[44..]
-            } else {
-                &wav[..]
-            };
-            for chunk in pcm.chunks(8192) {
-                let _ = tx.send(Ok(Self::frame_packet(2, chunk))).await;
+            for sentence in chunks {
+                if tx.is_closed() {
+                    break;
+                }
+                let delta = serde_json::json!({"type":"sentence","text":sentence}).to_string();
+                if tx.send(Ok(Self::frame_packet(1, delta.as_bytes()))).await.is_err() {
+                    break;
+                }
+                let pcm_res = match self.synthesize_kokoro_pcm(&sentence).await {
+                    Ok(pcm) => Ok(pcm),
+                    Err(_) => self.synthesize_reply_wav(&sentence).await.map(|wav| {
+                        if wav.len() > 44 && &wav[0..4] == b"RIFF" {
+                            wav[44..].to_vec()
+                        } else {
+                            wav
+                        }
+                    }),
+                };
+                match pcm_res {
+                    Ok(pcm) => {
+                        for chunk in pcm.chunks(8192) {
+                            if tx.send(Ok(Self::frame_packet(2, chunk))).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        warn!(error = %e, "local TTS synthesis failed for agent sentence");
+                    }
+                }
             }
         }
 
@@ -1895,9 +2202,8 @@ impl VoiceEngine {
         tools: Option<serde_json::Value>,
     ) -> Result<serde_json::Value> {
         let key = self
-            .openai_key
-            .as_deref()
-            .ok_or_else(|| anyhow!("OPENAI_API_KEY not configured on server"))?;
+            .active_openai_key()
+            .ok_or_else(|| anyhow!("OpenAI provider not active or OPENAI_API_KEY not configured"))?;
 
         let voice_name = self.resolve_openai_voice(voice_override);
         let instructions = instructions_override.unwrap_or(SYSTEM_PROMPT);
@@ -1916,8 +2222,8 @@ impl VoiceEngine {
                     "turn_detection": {
                         "type": "server_vad",
                         "threshold": 0.52,
-                        "prefix_padding_ms": 220,
-                        "silence_duration_ms": 480,
+                        "prefix_padding_ms": 180,
+                        "silence_duration_ms": 350,
                         "interrupt_response": true,
                         "create_response": true
                     }

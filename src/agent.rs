@@ -13,7 +13,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Instant;
 use tokio::sync::{broadcast, Mutex};
 use tracing::{info, warn};
@@ -87,6 +87,38 @@ struct BgTaskEntry {
     child: tokio::process::Child,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PersistedLlmConfig {
+    pub provider: String,
+    pub openai_model: String,
+    pub openrouter_model: String,
+    pub ollama_model: String,
+}
+
+#[derive(Debug, Clone)]
+struct LlmRuntimeState {
+    provider: String,
+    openai_key: Option<String>,
+    openai_model: String,
+    openrouter_key: Option<String>,
+    openrouter_model: String,
+    ollama_model: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LlmConfigStatus {
+    pub provider: String,
+    pub active_provider: String,
+    pub active_model: String,
+    pub ollama_model: String,
+    pub openai_model: String,
+    pub openrouter_model: String,
+    pub openai_configured: bool,
+    pub openrouter_configured: bool,
+    pub deepseek_configured: bool,
+    pub ollama_enabled: bool,
+}
+
 pub struct AgentHarness {
     http: Client,
     data_dir: PathBuf,
@@ -94,6 +126,7 @@ pub struct AgentHarness {
     runs_path: PathBuf,
     memory_path: PathBuf,
     transcripts_path: PathBuf,
+    llm_config_path: PathBuf,
     store: Arc<CasStore>,
     shell: Arc<ShellManager>,
     continuity: Arc<ContinuityStore>,
@@ -102,14 +135,14 @@ pub struct AgentHarness {
     history: Mutex<Vec<Value>>,
     memory_lock: Mutex<()>,
     bg_tasks: Mutex<HashMap<String, BgTaskEntry>>,
-    openai_key: Option<String>,
-    openai_model: String,
+    llm: RwLock<LlmRuntimeState>,
     deep_model: String,
     deepseek_key: Option<String>,
     deepseek_base_url: String,
     deepseek_model: String,
     deepseek_reasoner_model: String,
-    agent_provider: String,
+    ollama_url: String,
+    ollama_enabled: bool,
     agy_bin: String,
     gh_bin: String,
     rg_bin: String,
@@ -127,10 +160,22 @@ impl AgentHarness {
         let workspace_root = env::var("FIELDLOG_WORKSPACE")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from(format!("{}/dev", home)));
+        let is_cloud_server = env::var("RAILWAY_PUBLIC_DOMAIN").is_ok() || env::var("PORT").is_ok();
+        let prefer_cloud = env::var("PREFER_CLOUD_LLM")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(is_cloud_server);
+        // Always load keys if present so user can switch to Cloud Models at runtime without restarting,
+        // while keeping Local (Ollama) as the default unless PREFER_CLOUD_LLM=1 or saved in llm_config.json.
         let openai_key = env::var("OPENAI_API_KEY").ok().filter(|s| !s.is_empty());
-        let openai_model = env::var("FIELDLOG_AGENT_MODEL")
+        let openrouter_key = env::var("OPENROUTER_API_KEY")
+            .or_else(|_| env::var("OPEN_ROUTER_KEY"))
+            .ok()
+            .filter(|s| !s.is_empty());
+        let mut openai_model = env::var("FIELDLOG_AGENT_MODEL")
             .or_else(|_| env::var("OPENAI_MODEL"))
             .unwrap_or_else(|_| "gpt-4o-mini".to_string());
+        let mut openrouter_model = env::var("OPENROUTER_MODEL")
+            .unwrap_or_else(|_| "openai/gpt-4o-mini".to_string());
         let deep_model = env::var("FIELDLOG_DEEP_AGENT_MODEL")
             .unwrap_or_else(|_| "gpt-4o".to_string());
         let deepseek_key = env::var("DEEPSEEK_API_KEY").ok().filter(|s| !s.is_empty());
@@ -140,16 +185,52 @@ impl AgentHarness {
             .unwrap_or_else(|_| "deepseek-chat".to_string());
         let deepseek_reasoner_model = env::var("DEEPSEEK_REASONER_MODEL")
             .unwrap_or_else(|_| "deepseek-reasoner".to_string());
-        let agent_provider = env::var("FIELDLOG_AGENT_PROVIDER")
+        let ollama_url = env::var("OLLAMA_URL")
+            .unwrap_or_else(|_| "http://127.0.0.1:11434".to_string());
+        let mut ollama_model = env::var("FIELDLOG_OLLAMA_AGENT_MODEL")
+            .or_else(|_| env::var("OLLAMA_MODEL"))
+            .unwrap_or_else(|_| "qwen2.5:3b".to_string());
+        let ollama_enabled = !ollama_url.trim().is_empty()
+            && !env::var("OLLAMA_DISABLED")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false)
+            && (!is_cloud_server || env::var("OLLAMA_URL").is_ok());
+        let mut agent_provider = env::var("FIELDLOG_AGENT_PROVIDER")
             .unwrap_or_else(|_| {
-                if openai_key.is_some() {
+                if prefer_cloud && openai_key.is_some() {
                     "openai".to_string()
-                } else if deepseek_key.is_some() {
+                } else if prefer_cloud && openrouter_key.is_some() {
+                    "openrouter".to_string()
+                } else if deepseek_key.is_some() && prefer_cloud {
                     "deepseek".to_string()
-                } else {
+                } else if ollama_enabled {
+                    "ollama".to_string()
+                } else if openai_key.is_some() {
                     "openai".to_string()
+                } else if openrouter_key.is_some() {
+                    "openrouter".to_string()
+                } else {
+                    "ollama".to_string()
                 }
             });
+
+        let llm_config_path = data_dir.join("llm_config.json");
+        if let Ok(raw) = std::fs::read_to_string(&llm_config_path) {
+            if let Ok(saved) = serde_json::from_str::<PersistedLlmConfig>(&raw) {
+                if !saved.provider.trim().is_empty() {
+                    agent_provider = saved.provider;
+                }
+                if !saved.openai_model.trim().is_empty() {
+                    openai_model = saved.openai_model;
+                }
+                if !saved.openrouter_model.trim().is_empty() {
+                    openrouter_model = saved.openrouter_model;
+                }
+                if !saved.ollama_model.trim().is_empty() {
+                    ollama_model = saved.ollama_model;
+                }
+            }
+        }
 
         let agy_bin = env::var("AGY_BIN").unwrap_or_else(|_| {
             let local = format!("{}/.local/bin/agy", home);
@@ -191,6 +272,7 @@ impl AgentHarness {
             runs_path: data_dir.join("agent_runs.jsonl"),
             memory_path: data_dir.join("agent_memory.json"),
             transcripts_path: data_dir.join("transcripts.jsonl"),
+            llm_config_path,
             store,
             shell,
             continuity,
@@ -199,14 +281,21 @@ impl AgentHarness {
             history: Mutex::new(Vec::new()),
             memory_lock: Mutex::new(()),
             bg_tasks: Mutex::new(HashMap::new()),
-            openai_key,
-            openai_model,
+            llm: RwLock::new(LlmRuntimeState {
+                provider: agent_provider,
+                openai_key,
+                openai_model,
+                openrouter_key,
+                openrouter_model,
+                ollama_model,
+            }),
             deep_model,
             deepseek_key,
             deepseek_base_url,
             deepseek_model,
             deepseek_reasoner_model,
-            agent_provider,
+            ollama_url,
+            ollama_enabled,
             agy_bin,
             gh_bin,
             rg_bin,
@@ -219,7 +308,118 @@ impl AgentHarness {
     }
 
     pub fn is_enabled(&self) -> bool {
-        self.openai_key.is_some() || self.deepseek_key.is_some()
+        let g = self.llm.read().unwrap();
+        g.openai_key.is_some()
+            || g.openrouter_key.is_some()
+            || self.deepseek_key.is_some()
+            || self.ollama_enabled
+    }
+
+    pub fn active_provider(&self) -> String {
+        let g = self.llm.read().unwrap();
+        if g.provider.eq_ignore_ascii_case("openai") && g.openai_key.is_some() {
+            "openai".to_string()
+        } else if g.provider.eq_ignore_ascii_case("openrouter") && g.openrouter_key.is_some() {
+            "openrouter".to_string()
+        } else if g.provider.eq_ignore_ascii_case("deepseek") && self.deepseek_key.is_some() {
+            "deepseek".to_string()
+        } else if g.provider.eq_ignore_ascii_case("ollama") && self.ollama_enabled {
+            "ollama".to_string()
+        } else if self.ollama_enabled {
+            "ollama".to_string()
+        } else if g.openai_key.is_some() {
+            "openai".to_string()
+        } else if g.openrouter_key.is_some() {
+            "openrouter".to_string()
+        } else if self.deepseek_key.is_some() {
+            "deepseek".to_string()
+        } else {
+            "none".to_string()
+        }
+    }
+
+    pub fn active_model(&self) -> String {
+        let active = self.active_provider();
+        let g = self.llm.read().unwrap();
+        match active.as_str() {
+            "deepseek" => self.deepseek_model.clone(),
+            "openai" => g.openai_model.clone(),
+            "openrouter" => g.openrouter_model.clone(),
+            "ollama" => g.ollama_model.clone(),
+            _ => "none".to_string(),
+        }
+    }
+
+    pub fn llm_config_status(&self) -> LlmConfigStatus {
+        let active_provider = self.active_provider();
+        let active_model = self.active_model();
+        let g = self.llm.read().unwrap();
+        LlmConfigStatus {
+            provider: g.provider.clone(),
+            active_provider,
+            active_model,
+            ollama_model: g.ollama_model.clone(),
+            openai_model: g.openai_model.clone(),
+            openrouter_model: g.openrouter_model.clone(),
+            openai_configured: g.openai_key.is_some(),
+            openrouter_configured: g.openrouter_key.is_some(),
+            deepseek_configured: self.deepseek_key.is_some(),
+            ollama_enabled: self.ollama_enabled,
+        }
+    }
+
+    pub fn update_llm_config(
+        &self,
+        provider: Option<String>,
+        openai_model: Option<String>,
+        openrouter_model: Option<String>,
+        ollama_model: Option<String>,
+        openai_api_key: Option<String>,
+        openrouter_api_key: Option<String>,
+    ) -> Result<LlmConfigStatus> {
+        let persisted = {
+            let mut g = self.llm.write().unwrap();
+            if let Some(p) = provider {
+                let norm = p.trim().to_ascii_lowercase();
+                if matches!(norm.as_str(), "ollama" | "openai" | "openrouter" | "deepseek") {
+                    g.provider = norm;
+                }
+            }
+            if let Some(m) = openai_model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                g.openai_model = m;
+            }
+            if let Some(m) = openrouter_model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                g.openrouter_model = m;
+            }
+            if let Some(m) = ollama_model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                g.ollama_model = m;
+            }
+            if let Some(k) = openai_api_key.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                g.openai_key = Some(k);
+            }
+            if let Some(k) = openrouter_api_key.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                g.openrouter_key = Some(k);
+            }
+            PersistedLlmConfig {
+                provider: g.provider.clone(),
+                openai_model: g.openai_model.clone(),
+                openrouter_model: g.openrouter_model.clone(),
+                ollama_model: g.ollama_model.clone(),
+            }
+        };
+        if let Ok(json) = serde_json::to_string_pretty(&persisted) {
+            let _ = std::fs::write(&self.llm_config_path, json);
+        }
+        Ok(self.llm_config_status())
+    }
+
+    fn openai_key_if_cloud(&self) -> Option<String> {
+        let g = self.llm.read().unwrap();
+        if g.provider.eq_ignore_ascii_case("openai") {
+            g.openai_key.clone()
+        } else {
+            None
+        }
     }
 
     pub fn deepseek_configured(&self) -> bool {
@@ -375,7 +575,8 @@ impl AgentHarness {
 
     /// Run a multi-step agentic tool-calling turn and return the spoken reply + full tool trace.
     pub async fn run_turn(&self, user_prompt: &str) -> Result<AgentRun> {
-        self.run_turn_internal(user_prompt, &self.openai_model, 10, true)
+        let model = self.llm.read().unwrap().openai_model.clone();
+        self.run_turn_internal(user_prompt, &model, 10, true)
             .await
     }
 
@@ -392,32 +593,50 @@ impl AgentHarness {
         max_steps: usize,
         include_history: bool,
     ) -> Result<AgentRun> {
-        let use_deepseek = self.agent_provider.eq_ignore_ascii_case("deepseek")
-            && self.deepseek_key.is_some();
-        let (endpoint, api_key, effective_model) = if use_deepseek {
-            (
-                format!(
-                    "{}/v1/chat/completions",
-                    self.deepseek_base_url.trim_end_matches('/')
+        let active = self.active_provider();
+        let llm_snap = self.llm.read().unwrap().clone();
+        let (endpoint, api_key, effective_model, is_openrouter): (String, Option<String>, String, bool) =
+            match active.as_str() {
+                "deepseek" => (
+                    format!(
+                        "{}/v1/chat/completions",
+                        self.deepseek_base_url.trim_end_matches('/')
+                    ),
+                    self.deepseek_key.clone(),
+                    if include_history {
+                        self.deepseek_model.clone()
+                    } else {
+                        self.deepseek_reasoner_model.clone()
+                    },
+                    false,
                 ),
-                self.deepseek_key
-                    .as_deref()
-                    .ok_or_else(|| anyhow!("DEEPSEEK_API_KEY not set"))?,
-                if include_history {
-                    self.deepseek_model.as_str()
-                } else {
-                    self.deepseek_reasoner_model.as_str()
-                },
-            )
-        } else {
-            (
-                "https://api.openai.com/v1/chat/completions".to_string(),
-                self.openai_key
-                    .as_deref()
-                    .ok_or_else(|| anyhow!("OPENAI_API_KEY or DEEPSEEK_API_KEY required for agentic tool-calling harness"))?,
-                model,
-            )
-        };
+                "openai" => (
+                    "https://api.openai.com/v1/chat/completions".to_string(),
+                    llm_snap.openai_key.clone(),
+                    model.to_string(),
+                    false,
+                ),
+                "openrouter" => (
+                    "https://openrouter.ai/api/v1/chat/completions".to_string(),
+                    llm_snap.openrouter_key.clone(),
+                    llm_snap.openrouter_model.clone(),
+                    true,
+                ),
+                "ollama" => (
+                    format!(
+                        "{}/v1/chat/completions",
+                        self.ollama_url.trim_end_matches('/')
+                    ),
+                    None,
+                    llm_snap.ollama_model.clone(),
+                    false,
+                ),
+                _ => {
+                    return Err(anyhow!(
+                        "No agent LLM provider available (configure Ollama locally, or select OpenAI / OpenRouter with an API key)"
+                    ));
+                }
+            };
 
         let sys_prompt = self.system_prompt_with_context().await;
         let mut messages = vec![json!({
@@ -461,11 +680,16 @@ impl AgentHarness {
                 "max_tokens": 900
             });
 
-            let resp = self
-                .http
-                .post(&endpoint)
-                .bearer_auth(api_key)
-                .json(&payload)
+            let mut req = self.http.post(&endpoint).json(&payload);
+            if let Some(key) = api_key.as_deref() {
+                req = req.bearer_auth(key);
+            }
+            if is_openrouter {
+                req = req
+                    .header("HTTP-Referer", "https://fieldlog.local")
+                    .header("X-Title", "FieldLog Node");
+            }
+            let resp = req
                 .send()
                 .await
                 .context("failed connecting to Agent LLM API")?;
@@ -521,8 +745,11 @@ impl AgentHarness {
             for tc in tool_calls {
                 let call_id = tc["id"].as_str().unwrap_or("call_0").to_string();
                 let name = tc["function"]["name"].as_str().unwrap_or("").to_string();
-                let args_str = tc["function"]["arguments"].as_str().unwrap_or("{}");
-                let args: Value = serde_json::from_str(args_str).unwrap_or_else(|_| json!({}));
+                let args: Value = match &tc["function"]["arguments"] {
+                    Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| json!({})),
+                    Value::Object(_) => tc["function"]["arguments"].clone(),
+                    _ => json!({}),
+                };
 
                 info!(tool = %name, "agent executing tool");
                 let t0 = Instant::now();
@@ -591,7 +818,7 @@ impl AgentHarness {
             prompt: user_prompt.to_string(),
             reply: final_reply,
             tools_used: traces,
-            model: model.to_string(),
+            model: effective_model.to_string(),
         };
         self.append_run(&run);
         self.emit_work(
@@ -1463,9 +1690,52 @@ impl AgentHarness {
                 Ok(clean.chars().take(4500).collect())
             }
             "control_fieldlog" => {
-                // Handled client-side in Realtime WebRTC DataChannel; fallback ack for server-side turns
                 let action = args["action"].as_str().unwrap_or("unknown");
-                Ok(format!("Requested UI action '{}'.", action))
+                if action == "switch_model" {
+                    let provider_raw = args["provider"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                    let model_raw = args["model"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                    let inferred_provider = provider_raw.map(|p| p.to_ascii_lowercase()).or_else(|| {
+                        model_raw.map(|m| {
+                            let ml = m.to_ascii_lowercase();
+                            if ml.contains('/') || ml.contains("claude") || ml.contains("gemini") || ml.contains("deepseek") || ml.contains("llama") {
+                                "openrouter".to_string()
+                            } else if ml.starts_with("gpt-") || ml.starts_with("o1") || ml.starts_with("o3") || ml.starts_with("o4") {
+                                "openai".to_string()
+                            } else {
+                                "ollama".to_string()
+                            }
+                        })
+                    });
+                    let normalized_model = model_raw.map(|m| {
+                        let ml = m.to_ascii_lowercase();
+                        match ml.as_str() {
+                            "claude" | "claude-3.5-sonnet" | "sonnet" => "anthropic/claude-3.5-sonnet".to_string(),
+                            "gemini" | "gemini-flash" | "gemini-2.5-flash" => "google/gemini-2.5-flash".to_string(),
+                            "deepseek" | "deepseek-v3" => "deepseek/deepseek-chat-v3-0324".to_string(),
+                            "llama" | "llama-free" => "meta-llama/llama-3.3-70b-instruct:free".to_string(),
+                            _ => m.to_string(),
+                        }
+                    });
+                    let target_prov = inferred_provider.as_deref().unwrap_or("");
+                    let openai_model = if target_prov == "openai" { normalized_model.clone() } else { None };
+                    let openrouter_model = if target_prov == "openrouter" { normalized_model.clone() } else { None };
+                    let ollama_model = if target_prov == "ollama" { normalized_model.clone() } else { None };
+                    let status = self.update_llm_config(
+                        inferred_provider,
+                        openai_model,
+                        openrouter_model,
+                        ollama_model,
+                        None,
+                        None,
+                    )?;
+                    Ok(format!(
+                        "Switched AI brain to {} ({}). It will take effect on the next turn.",
+                        status.active_provider, status.active_model
+                    ))
+                } else {
+                    // Handled client-side in Realtime WebRTC DataChannel; fallback ack for server-side turns
+                    Ok(format!("Requested UI action '{}'.", action))
+                }
             }
             _ => Err(anyhow!("unknown tool: {}", name)),
         }
@@ -1483,9 +1753,11 @@ impl AgentHarness {
         };
 
         // 1. DeepSeek native server-side web search (deepseek_web_search) when configured or requested
+        let openai_key = self.openai_key_if_cloud();
+        let active_provider = self.active_provider();
         let prefer_deepseek = provider.map(|p| p.eq_ignore_ascii_case("deepseek")).unwrap_or(false)
             || (self.deepseek_key.is_some()
-                && (self.agent_provider.eq_ignore_ascii_case("deepseek") || self.openai_key.is_none()));
+                && (active_provider.eq_ignore_ascii_case("deepseek") || openai_key.is_none()));
         if prefer_deepseek {
             if let Ok(res) = self.run_deepseek_web_search(&effective_query, false).await {
                 if !res.trim().is_empty() {
@@ -1495,7 +1767,7 @@ impl AgentHarness {
         }
 
         // 2. OpenAI native web_search_preview via Responses API (fast, accurate, no CAPTCHAs)
-        if let Some(key) = self.openai_key.as_deref() {
+        if let Some(key) = openai_key.as_deref() {
             let payload = json!({
                 "model": "gpt-4o-mini",
                 "tools": [{ "type": "web_search_preview" }],
@@ -1703,7 +1975,7 @@ impl AgentHarness {
         }
 
         // 2. OpenAI gpt-4o + web_search_preview synthesis
-        if let Some(key) = self.openai_key.as_deref() {
+        if let Some(key) = self.openai_key_if_cloud().as_deref() {
             let payload = json!({
                 "model": &self.deep_model,
                 "tools": [{ "type": "web_search_preview" }],
@@ -1788,9 +2060,8 @@ impl AgentHarness {
 
         // Graceful fallback to OpenAI deep_model when DEEPSEEK_API_KEY is not set
         let key = self
-            .openai_key
-            .as_deref()
-            .ok_or_else(|| anyhow!("Neither DEEPSEEK_API_KEY nor OPENAI_API_KEY is configured"))?;
+            .openai_key_if_cloud()
+            .ok_or_else(|| anyhow!("Neither DEEPSEEK_API_KEY nor active OpenAI provider is configured"))?;
         let payload = json!({
             "model": &self.deep_model,
             "messages": [
@@ -2637,15 +2908,19 @@ impl AgentHarness {
         if include_ui_control {
             specs.push(json!({
                 "name": "control_fieldlog",
-                "description": "Control the live FieldLog app UI directly by voice: start/stop video recording, toggle screenshare, toggle split sidekick, switch voice, or open dashboard/transcriptions.",
+                "description": "Control the live FieldLog app UI or switch the active AI brain/model directly by voice: switch_model (ollama/openai/openrouter), start/stop video recording, toggle/turn off/turn on camera video signal, toggle screenshare, toggle split sidekick, switch voice, or open dashboard/transcriptions.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "action": {
                             "type": "string",
                             "enum": [
+                                "switch_model",
                                 "start_recording",
                                 "stop_recording",
+                                "toggle_video",
+                                "turn_off_video",
+                                "turn_on_video",
                                 "toggle_screenshare",
                                 "toggle_captions",
                                 "toggle_split_sidekick",
@@ -2654,6 +2929,15 @@ impl AgentHarness {
                                 "open_transcriptions",
                                 "stop_voice"
                             ]
+                        },
+                        "provider": {
+                            "type": "string",
+                            "enum": ["ollama", "openai", "openrouter"],
+                            "description": "Target LLM provider when action is switch_model"
+                        },
+                        "model": {
+                            "type": "string",
+                            "description": "Optional target model slug when action is switch_model (e.g. 'gpt-4o', 'gpt-4o-mini', 'anthropic/claude-3.5-sonnet', 'google/gemini-2.5-flash', 'qwen2.5:3b')"
                         },
                         "voice": {
                             "type": "string",

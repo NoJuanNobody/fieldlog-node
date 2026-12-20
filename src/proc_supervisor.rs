@@ -730,6 +730,128 @@ impl SupervisedCommand {
         let id = self.register_child(&child);
         Ok((id, child))
     }
+
+    /// Synchronous `output()` for call sites that cannot `.await` (for example
+    /// CoreAudio device discovery inside a std `RwLock` critical section).
+    pub fn output_blocking(mut self) -> std::io::Result<Output> {
+        let stdin_was_none = self.stdin.is_none();
+        let mut cmd = std::process::Command::new(&self.program);
+        cmd.args(&self.args);
+        if let Some(ref cwd) = self.cwd {
+            cmd.current_dir(cwd);
+        }
+        if self.clear_env {
+            cmd.env_clear();
+        }
+        for (k, v) in &self.envs {
+            cmd.env(k, v);
+        }
+        if stdin_was_none {
+            cmd.stdin(Stdio::null());
+        } else if let Some(cfg) = self.stdin.take() {
+            cmd.stdin(cfg);
+        }
+        cmd.stdout(Stdio::piped());
+        cmd.stderr(Stdio::piped());
+
+        let child = cmd.spawn()?;
+        let id = self.register_child_std(&child);
+        let output = child.wait_with_output()?;
+
+        self.supervisor
+            .record_captured_output_blocking(&id, "stdout", &output.stdout);
+        self.supervisor
+            .record_captured_output_blocking(&id, "stderr", &output.stderr);
+        self.supervisor
+            .mark_exited_blocking(&id, output.status.code());
+        Ok(output)
+    }
+}
+
+impl ProcessSupervisor {
+    fn record_captured_output_blocking(&self, id: &str, stream: &str, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        let text = String::from_utf8_lossy(bytes);
+        for line in text.lines() {
+            let ts = Utc::now().to_rfc3339();
+            {
+                let mut guard = self.processes.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(proc) = guard.iter_mut().find(|p| p.id == id) {
+                    proc.output_tail.push_back(OutputLine {
+                        stream: stream.to_string(),
+                        line: line.to_string(),
+                        ts: ts.clone(),
+                    });
+                    while proc.output_tail.len() > MAX_OUTPUT_TAIL_LINES {
+                        proc.output_tail.pop_front();
+                    }
+                }
+            }
+            let _ = self.tx.send(ProcessEvent::Output {
+                id: id.to_string(),
+                stream: stream.to_string(),
+                line: line.to_string(),
+                ts,
+            });
+        }
+    }
+
+    fn mark_exited_blocking(&self, id: &str, exit_code: Option<i32>) {
+        let ended_at = Utc::now().to_rfc3339();
+        let status = match exit_code {
+            Some(0) => ProcessStatus::Exited,
+            _ => ProcessStatus::Failed,
+        };
+
+        let updated = {
+            let mut guard = self.processes.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(proc) = guard.iter_mut().find(|p| p.id == id) {
+                if proc.status != ProcessStatus::Running {
+                    false
+                } else {
+                    proc.status = status;
+                    proc.exit_code = exit_code;
+                    proc.ended_at = Some(ended_at.clone());
+                    true
+                }
+            } else {
+                false
+            }
+        };
+
+        if updated {
+            let event = ProcessEvent::Exited {
+                id: id.to_string(),
+                exit_code,
+                status,
+                ended_at,
+            };
+            let _ = self.tx.send(event.clone());
+            self.append_audit(&event);
+        }
+    }
+}
+
+impl SupervisedCommand {
+    fn register_child_std(&self, child: &std::process::Child) -> String {
+        let program = self.program.to_string_lossy().into_owned();
+        let raw_args: Vec<String> = self
+            .args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let cwd = self.cwd.as_ref().map(|p| p.to_string_lossy().into_owned());
+        self.supervisor.register_spawn(
+            Some(child.id()),
+            self.category,
+            self.label.clone(),
+            program,
+            &raw_args,
+            cwd,
+        )
+    }
 }
 
 #[cfg(test)]
