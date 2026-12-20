@@ -126,6 +126,8 @@ struct NodeInfo {
     total_bytes: u64,
     neural_vad_ducking: bool,
     agent_harness_enabled: bool,
+    agent_provider: String,
+    agent_model: String,
     agent_tool_count: usize,
     deepseek_configured: bool,
     agy_available: bool,
@@ -424,6 +426,10 @@ async fn main() -> anyhow::Result<()> {
     // Local Mac node: spawn single authoritative background signal poller (eliminates duplicate-pane mailbox stealing)
     if !is_cloud_server {
         spawn_local_signal_poller(Arc::clone(&state));
+        let warm_state = Arc::clone(&state);
+        tokio::spawn(async move {
+            warm_state.voice.warm_kokoro().await;
+        });
     }
 
     let cors_layer = if is_cloud_server {
@@ -518,6 +524,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/agent/realtime-log", post(agent_realtime_log))
         .route("/api/agent/memory", get(agent_memory_list).post(agent_memory_upsert))
         .route("/api/agent/memory/{key}", delete(agent_memory_delete))
+        .route("/api/llm/config", get(get_llm_config).post(set_llm_config))
         .route("/api/continuity/brief", get(continuity_brief))
         .route("/api/continuity/reviewed", post(continuity_reviewed))
         .route("/api/continuity/checkpoints", get(continuity_list_checkpoints).post(continuity_create_checkpoint))
@@ -780,12 +787,109 @@ async fn node_info(
         total_bytes,
         neural_vad_ducking: state.vad.is_enabled(),
         agent_harness_enabled: state.agent.is_enabled(),
+        agent_provider: state.agent.active_provider(),
+        agent_model: state.agent.active_model(),
         agent_tool_count: state.agent.tool_count(),
         deepseek_configured: state.agent.deepseek_configured(),
         agy_available: state.agent.agy_available(),
         out_of_credits: state.voice.out_of_credits(),
         voice: state.voice.capabilities(),
     }))
+}
+
+#[derive(Deserialize)]
+struct LlmConfigUpdateReq {
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    openai_model: Option<String>,
+    #[serde(default)]
+    openrouter_model: Option<String>,
+    #[serde(default)]
+    ollama_model: Option<String>,
+    #[serde(default)]
+    openai_api_key: Option<String>,
+    #[serde(default)]
+    openrouter_api_key: Option<String>,
+}
+
+fn upsert_fieldlog_env_key(var_name: &str, value: &str) {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.contains('\n') || trimmed.contains('\r') {
+        return;
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    let dir = PathBuf::from(&home).join(".config").join("fieldlog");
+    let _ = std::fs::create_dir_all(&dir);
+    let env_path = dir.join("env");
+    let existing = std::fs::read_to_string(&env_path).unwrap_or_default();
+    let prefix_export = format!("export {}=", var_name);
+    let prefix_plain = format!("{}=", var_name);
+    let mut lines: Vec<String> = existing
+        .lines()
+        .filter(|l| {
+            let t = l.trim_start();
+            !t.starts_with(&prefix_export) && !t.starts_with(&prefix_plain)
+        })
+        .map(String::from)
+        .collect();
+    // Single-quote safely for POSIX shell
+    let escaped = trimmed.replace('\'', "'\\''");
+    lines.push(format!("export {}='{}'", var_name, escaped));
+    let content = format!("{}\n", lines.join("\n"));
+    if std::fs::write(&env_path, content).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&env_path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+}
+
+async fn get_llm_config(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<agent::LlmConfigStatus>, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    Ok(Json(state.agent.llm_config_status()))
+}
+
+async fn set_llm_config(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<LlmConfigUpdateReq>,
+) -> Result<Json<agent::LlmConfigStatus>, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    if let Some(ref k) = req.openai_api_key {
+        if !k.trim().is_empty() {
+            upsert_fieldlog_env_key("OPENAI_API_KEY", k);
+        }
+    }
+    if let Some(ref k) = req.openrouter_api_key {
+        if !k.trim().is_empty() {
+            upsert_fieldlog_env_key("OPENROUTER_API_KEY", k);
+        }
+    }
+    state.voice.update_llm_config(
+        req.provider.clone(),
+        req.openai_model.clone(),
+        req.openrouter_model.clone(),
+        req.ollama_model.clone(),
+        req.openai_api_key.clone(),
+        req.openrouter_api_key.clone(),
+    );
+    let status = state
+        .agent
+        .update_llm_config(
+            req.provider,
+            req.openai_model,
+            req.openrouter_model,
+            req.ollama_model,
+            req.openai_api_key,
+            req.openrouter_api_key,
+        )
+        .map_err(internal_err)?;
+    Ok(Json(status))
 }
 
 async fn get_credits_flag(State(state): State<Arc<AppState>>) -> impl IntoResponse {
@@ -1406,6 +1510,18 @@ async fn sync_log(
     Ok(Json(events))
 }
 
+fn sync_voice_llm(state: &AppState) {
+    let st = state.agent.llm_config_status();
+    state.voice.update_llm_config(
+        Some(st.provider),
+        Some(st.openai_model),
+        Some(st.openrouter_model),
+        Some(st.ollama_model),
+        None,
+        None,
+    );
+}
+
 async fn agent_run(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1422,6 +1538,7 @@ async fn agent_run(
         }
         internal_err(e)
     })?;
+    sync_voice_llm(&state);
     Ok(Json(run))
 }
 
@@ -1448,6 +1565,7 @@ async fn agent_exec_tool(
         return Err((StatusCode::BAD_REQUEST, "empty tool name".to_string()));
     }
     let res = state.agent.execute_single_tool(req.tool.trim(), &req.args).await;
+    sync_voice_llm(&state);
     Ok(Json(res))
 }
 
@@ -2277,6 +2395,7 @@ async fn voice_turn(
         } else {
             match state.agent.run_turn(&transcript).await {
                 Ok(run) => {
+                    sync_voice_llm(&state);
                     info!(
                         tools = run.tools_used.len(),
                         reply = %run.reply,
@@ -2360,8 +2479,17 @@ async fn voice_turn_stream(
                     return;
                 }
                 Ok(transcript) if !transcript.trim().is_empty() => {
+                    // Emit transcript immediately after STT so client captions update without waiting for LLM+TTS
+                    let tr_meta = serde_json::json!({"type":"transcript","text":transcript}).to_string();
+                    let mut tr_pkt = Vec::with_capacity(5 + tr_meta.len());
+                    tr_pkt.push(1u8);
+                    tr_pkt.extend_from_slice(&(tr_meta.len() as u32).to_be_bytes());
+                    tr_pkt.extend_from_slice(tr_meta.as_bytes());
+                    let _ = tx.send(Ok(Bytes::from(tr_pkt))).await;
+
                     match state_clone.agent.run_turn(&transcript).await {
                         Ok(run) => {
+                            sync_voice_llm(&state_clone);
                             info!(
                                 tools = run.tools_used.len(),
                                 "streaming voice-agent turn completed"

@@ -54,6 +54,76 @@
       opacity: 1;
     }
 
+    #preview.video-off {
+      opacity: 0 !important;
+      pointer-events: none;
+    }
+
+    #video-off-stage {
+      position: absolute;
+      inset: 0;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      z-index: 2;
+      pointer-events: none;
+      color: rgba(230, 242, 236, 0.78);
+      font: 500 13px/1.3 -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+    }
+
+    body.video-off #video-off-stage {
+      display: flex;
+    }
+
+    body.remote-call-active #video-off-stage,
+    body.screen-mode-active #video-off-stage {
+      display: none;
+    }
+
+    #video-off-stage .video-off-icon {
+      width: 56px;
+      height: 56px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(239, 68, 68, 0.14);
+      border: 1px solid rgba(248, 113, 113, 0.38);
+      color: #f87171;
+    }
+
+    #video-off-stage .video-off-icon svg {
+      width: 24px;
+      height: 24px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    #btn-video-resume {
+      pointer-events: auto;
+      margin-top: 2px;
+      padding: 7px 14px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: rgba(18, 26, 22, 0.78);
+      color: #e6f2ec;
+      font: 600 12px/1 -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+      cursor: pointer;
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      transition: background 0.18s ease, border-color 0.18s ease;
+    }
+
+    #btn-video-resume:hover {
+      background: rgba(16, 185, 129, 0.22);
+      border-color: rgba(16, 185, 129, 0.55);
+    }
+
     /* Subtle cinema vignette */
     .vignette {
       position: fixed;
@@ -114,14 +184,45 @@
       stroke: var(--emerald);
     }
 
-    /* Top-right screen record toggle button */
-    #btn-screen {
+    /* Top-right action bar (prevents overlap and auto-closes gap when Sidekick hides dashboard) */
+    #top-actions {
       position: fixed;
       top: max(16px, env(safe-area-inset-top));
-      right: 140px;
+      right: 44px;
+      z-index: 25;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* Top-right camera video signal toggle button */
+    #btn-camera {
       width: 40px;
       height: 40px;
-      z-index: 25;
+      background: var(--glass);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+    }
+
+    #btn-camera svg {
+      width: 18px;
+      height: 18px;
+    }
+
+    #btn-camera.video-off {
+      border-color: rgba(248, 113, 113, 0.72);
+      background: rgba(239, 68, 68, 0.22);
+      box-shadow: 0 0 16px rgba(239, 68, 68, 0.34);
+    }
+
+    #btn-camera.video-off svg {
+      stroke: #f87171;
+    }
+
+    /* Top-right screen record toggle button */
+    #btn-screen {
+      width: 40px;
+      height: 40px;
       background: var(--glass);
       backdrop-filter: blur(18px);
       -webkit-backdrop-filter: blur(18px);
@@ -341,15 +442,11 @@
 
     /* Top-right Audio & Video Sources button */
     #btn-headphones {
-      position: fixed;
-      top: max(16px, env(safe-area-inset-top));
-      right: 92px;
       width: auto;
       height: 38px;
       padding: 0 11px;
       gap: 6px;
       border-radius: 999px;
-      z-index: 25;
       background: rgba(12, 18, 15, 0.82);
       border: 1px solid rgba(16, 185, 129, 0.42);
       color: #e6f2ec;
@@ -375,12 +472,8 @@
 
     /* Top-right dashboard icon button */
     #btn-dashboard {
-      position: fixed;
-      top: max(16px, env(safe-area-inset-top));
-      right: 44px;
       width: 40px;
       height: 40px;
-      z-index: 25;
       background: var(--glass);
       backdrop-filter: blur(18px);
       -webkit-backdrop-filter: blur(18px);
@@ -396,17 +489,9 @@
       display: none !important;
     }
 
-    body.sidekick-open #btn-headphones {
-      right: 44px;
-    }
-
     #btn-captions {
-      position: fixed;
-      top: max(16px, env(safe-area-inset-top));
-      right: 188px;
       width: 40px;
       height: 40px;
-      z-index: 25;
       background: var(--glass);
       backdrop-filter: blur(18px);
       -webkit-backdrop-filter: blur(18px);
@@ -419,10 +504,6 @@
       color: #10b981;
       border-color: rgba(16, 185, 129, 0.55);
       box-shadow: 0 0 14px rgba(16, 185, 129, 0.25);
-    }
-
-    body.sidekick-open #btn-captions {
-      right: 140px;
     }
 
     #live-captions {
@@ -476,10 +557,6 @@
 
     #live-captions .cap-interim {
       color: rgba(255, 255, 255, 0.62);
-    }
-
-    body.sidekick-open #btn-screen {
-      right: 92px;
     }
 
     /* Top-right minimal node status indicator */
@@ -1062,6 +1139,17 @@
   <div id="stage">
     <video id="remote-video" autoplay playsinline></video>
     <video id="preview" autoplay playsinline muted></video>
+    <div id="video-off-stage" aria-live="polite">
+      <div class="video-off-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24">
+          <path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"></path>
+          <path d="M10.66 5H14a2 2 0 0 1 2 2v3.34l1 1L23 7v10"></path>
+          <line x1="1" y1="1" x2="23" y2="23"></line>
+        </svg>
+      </div>
+      <span>Video signal off</span>
+      <button id="btn-video-resume" type="button">Turn camera on</button>
+    </div>
     <canvas id="screen-canvas" width="1920" height="1080"></canvas>
   </div>
   <div id="call-bar">
@@ -1086,21 +1174,36 @@
       <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6a1 1 0 0 1 1-1h1V3H7v2h1a1 1 0 0 1 1 1z"></path>
     </svg>
   </button>
-  <button id="btn-captions" class="icon-btn active" aria-label="Toggle live transcription captions" title="Live Transcription Captions (CC)">CC</button>
-  <button id="btn-screen" class="icon-btn" aria-label="Toggle screen recording for YouTube clips" title="Screen Record + Camera PiP (YouTube-ready)">
-    <svg viewBox="0 0 24 24">
-      <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
-      <line x1="8" y1="21" x2="16" y2="21"></line>
-      <line x1="12" y1="17" x2="12" y2="21"></line>
-    </svg>
-  </button>
-  <button id="btn-headphones" class="icon-btn" aria-label="Open Audio & Video Source selector and mixer" title="Audio & Video Sources (Camera, Mics, Screen, System Audio)">
-    <svg viewBox="0 0 24 24">
-      <path d="M3 18v-6a9 9 0 0 1 18 0v6"></path>
-      <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"></path>
-    </svg>
-    <span>Sources</span>
-  </button>
+  <div id="top-actions">
+    <button id="btn-camera" class="icon-btn" aria-label="Turn off video signal" title="Turn off video signal (Camera)">
+      <svg id="btn-camera-icon" viewBox="0 0 24 24">
+        <polygon points="23 7 16 12 23 17 23 7"></polygon>
+        <rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect>
+      </svg>
+    </button>
+    <button id="btn-captions" class="icon-btn active" aria-label="Toggle live transcription captions" title="Live Transcription Captions (CC)">CC</button>
+    <button id="btn-screen" class="icon-btn" aria-label="Toggle screen recording for YouTube clips" title="Screen Record + Camera PiP (YouTube-ready)">
+      <svg viewBox="0 0 24 24">
+        <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+        <line x1="8" y1="21" x2="16" y2="21"></line>
+        <line x1="12" y1="17" x2="12" y2="21"></line>
+      </svg>
+    </button>
+    <button id="btn-headphones" class="icon-btn" aria-label="Open Audio & Video Source selector and mixer" title="Audio & Video Sources (Camera, Mics, Screen, System Audio)">
+      <svg viewBox="0 0 24 24">
+        <path d="M3 18v-6a9 9 0 0 1 18 0v6"></path>
+        <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"></path>
+      </svg>
+      <span>Sources</span>
+    </button>
+    <a id="btn-dashboard" class="icon-btn" href="/dashboard" aria-label="Open node dashboard">
+      <svg viewBox="0 0 24 24">
+        <line x1="4" y1="6" x2="20" y2="6"></line>
+        <line x1="4" y1="12" x2="20" y2="12"></line>
+        <line x1="4" y1="18" x2="14" y2="18"></line>
+      </svg>
+    </a>
+  </div>
   <div id="mixer-popover" aria-label="Audio and video source selector">
     <div class="mixer-title">
       <span>Audio &amp; Video Sources</span>
@@ -1112,13 +1215,6 @@
     </div>
     <div id="mixer-list"></div>
   </div>
-  <a id="btn-dashboard" class="icon-btn" href="/dashboard" aria-label="Open node dashboard">
-    <svg viewBox="0 0 24 24">
-      <line x1="4" y1="6" x2="20" y2="6"></line>
-      <line x1="4" y1="12" x2="20" y2="12"></line>
-      <line x1="4" y1="18" x2="14" y2="18"></line>
-    </svg>
-  </a>
   <div id="status-dot" aria-label="Node status"></div>
   <a id="agent-hud" href="/dashboard" aria-live="polite" title="Open agent activity in Dashboard">
     <span class="hud-dot"></span>
@@ -1196,6 +1292,9 @@
     const preview = document.getElementById('preview');
     const recAura = document.getElementById('rec-aura');
     const btnFloat = document.getElementById('btn-float');
+    const btnCamera = document.getElementById('btn-camera');
+    const btnCameraIcon = document.getElementById('btn-camera-icon');
+    const btnVideoResume = document.getElementById('btn-video-resume');
     const btnScreen = document.getElementById('btn-screen');
     const btnHeadphones = document.getElementById('btn-headphones');
     const mixerPopover = document.getElementById('mixer-popover');
@@ -1231,8 +1330,32 @@
     let voiceChunks = [];
     let voiceState = 'idle'; // idle | listening | thinking | speaking
     let voiceSessionActive = false;
+    let voiceTurnEpoch = 0;
+    let activeVoiceStreamAbort = null;
+    let activeScheduledSources = [];
     let activeAudioSource = null;
     let aiGainNode = null;
+
+    function cancelActiveVoicePlayback() {
+      voiceTurnEpoch += 1;
+      if (activeVoiceStreamAbort) {
+        try { activeVoiceStreamAbort.abort(); } catch (_) {}
+        activeVoiceStreamAbort = null;
+      }
+      for (const s of activeScheduledSources) {
+        try { s.onended = null; s.stop(); } catch (_) {}
+        try { s.disconnect(); } catch (_) {}
+      }
+      activeScheduledSources = [];
+      if (activeAudioSource) {
+        try { activeAudioSource.onended = null; activeAudioSource.stop(); } catch (_) {}
+        activeAudioSource = null;
+      }
+      if (aiGainNode) {
+        try { aiGainNode.disconnect(); } catch (_) {}
+        aiGainNode = null;
+      }
+    }
     let vadRaf = null;
     let vadAnalyser = null;
     let vadSource = null;
@@ -1266,28 +1389,146 @@
     let selectedVideoDeviceId = localStorage.getItem('fieldlog_video_source') || '';
     let selectedPrimaryMicId = localStorage.getItem('fieldlog_primary_mic') || '';
     let selectedAudioOutputId = localStorage.getItem('fieldlog_audio_output') || '';
+    let videoSignalOff = localStorage.getItem('fieldlog_video_off') === '1';
     let detectedVideoInputs = [];
     let detectedAudioOutputs = [];
+
+    function updateVideoSignalUI() {
+      document.body.classList.toggle('video-off', videoSignalOff);
+      if (preview) preview.classList.toggle('video-off', videoSignalOff);
+      if (btnCamera) {
+        btnCamera.classList.toggle('video-off', videoSignalOff);
+        const label = videoSignalOff ? 'Turn on video signal (Camera)' : 'Turn off video signal (Camera)';
+        btnCamera.title = label;
+        btnCamera.setAttribute('aria-label', label);
+        btnCamera.setAttribute('aria-pressed', videoSignalOff ? 'true' : 'false');
+      }
+      if (btnCameraIcon) {
+        btnCameraIcon.innerHTML = videoSignalOff
+          ? '<path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"></path><path d="M10.66 5H14a2 2 0 0 1 2 2v3.34l1 1L23 7v10"></path><line x1="1" y1="1" x2="23" y2="23"></line>'
+          : '<polygon points="23 7 16 12 23 17 23 7"></polygon><rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect>';
+      }
+    }
+
+    async function syncActivePeerCallVideoTrack(newTrackOrNull) {
+      if (typeof activePc === 'undefined' || !activePc) return;
+      try {
+        let sender = activePc.getSenders().find((s) => s.track && s.track.kind === 'video');
+        if (!sender && typeof activePc.getTransceivers === 'function') {
+          const tr = activePc.getTransceivers().find(
+            (t) => t.sender?.track?.kind === 'video' || t.receiver?.track?.kind === 'video'
+          );
+          if (tr) sender = tr.sender;
+        }
+        if (sender && typeof sender.replaceTrack === 'function') {
+          await sender.replaceTrack(newTrackOrNull);
+        }
+      } catch (_) {}
+    }
+
+    async function setVideoSignalEnabled(enabled, { silent = false } = {}) {
+      const nextOff = !enabled;
+      videoSignalOff = nextOff;
+      try { localStorage.setItem('fieldlog_video_off', videoSignalOff ? '1' : '0'); } catch (_) {}
+
+      if (videoSignalOff) {
+        await syncActivePeerCallVideoTrack(null);
+        if (mediaStream) {
+          for (const vt of mediaStream.getVideoTracks()) {
+            try { mediaStream.removeTrack(vt); } catch (_) {}
+            try { vt.stop(); } catch (_) {}
+          }
+        }
+        preview.srcObject = null;
+        preview.classList.remove('ready');
+        updateVideoSignalUI();
+        renderMixerPopover();
+        if (!silent) {
+          chime(340, 0.08, 0.04);
+          showAgentHud('Video signal off', false, 1800);
+        }
+        return false;
+      }
+
+      // Turning video signal back ON
+      updateVideoSignalUI();
+      try {
+        let videoConstraint = selectedVideoDeviceId
+          ? { deviceId: { ideal: selectedVideoDeviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+          : { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } };
+        let fresh;
+        try {
+          fresh = await navigator.mediaDevices.getUserMedia({ video: videoConstraint, audio: false });
+        } catch (_) {
+          fresh = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        }
+        const newTrack = fresh.getVideoTracks()[0];
+        if (!newTrack) throw new Error('No camera track available');
+        newTrack.addEventListener('ended', () => {
+          if (!videoSignalOff && mediaStream && !mediaStream.getVideoTracks().some((t) => t.readyState === 'live')) {
+            setTimeout(() => ensureCamera(true).catch(() => {}), 800);
+          }
+        });
+        if (mediaStream) {
+          for (const old of mediaStream.getVideoTracks()) {
+            try { mediaStream.removeTrack(old); } catch (_) {}
+            try { old.stop(); } catch (_) {}
+          }
+          mediaStream.addTrack(newTrack);
+        } else {
+          mediaStream = fresh;
+        }
+        preview.srcObject = mediaStream;
+        preview.play().catch(() => {});
+        preview.classList.add('ready');
+        await syncActivePeerCallVideoTrack(newTrack);
+        updateVideoSignalUI();
+        refreshAudioInputDevices().catch(() => {});
+        renderMixerPopover();
+        if (!silent) {
+          chime(560, 0.08, 0.04);
+          showAgentHud('Video signal on', false, 1800);
+        }
+        return true;
+      } catch (err) {
+        videoSignalOff = true;
+        try { localStorage.setItem('fieldlog_video_off', '1'); } catch (_) {}
+        updateVideoSignalUI();
+        renderMixerPopover();
+        if (!silent) showAgentHud(`Camera failed: ${err.message || err}`, true, 2600);
+        return false;
+      }
+    }
+
+    async function toggleVideoSignal() {
+      return await setVideoSignalEnabled(videoSignalOff);
+    }
+
+    if (btnCamera) btnCamera.addEventListener('click', () => { toggleVideoSignal(); });
+    if (btnVideoResume) btnVideoResume.addEventListener('click', () => { setVideoSignalEnabled(true); });
+    updateVideoSignalUI();
 
     async function ensureCamera(forceReacquire = false) {
       const hasLiveVideo = mediaStream && mediaStream.getVideoTracks().some((t) => t.readyState === 'live');
       const hasLiveAudio = mediaStream && mediaStream.getAudioTracks().some((t) => t.readyState === 'live');
-      if (!forceReacquire && hasLiveVideo && hasLiveAudio) return mediaStream;
+      if (!forceReacquire && hasLiveAudio && (videoSignalOff || hasLiveVideo)) return mediaStream;
       if (mediaStream) {
         try { mediaStream.getTracks().forEach((t) => t.stop()); } catch (_) {}
         mediaStream = null;
       }
-      let videoConstraint = { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } };
+      let videoConstraint = videoSignalOff ? false : { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } };
       let audioConstraint = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
       try {
         const devices = await navigator.mediaDevices.enumerateDevices();
         const isBuiltIn = (d) => /macbook|built-in|facetime|internal/i.test(d.label || '');
-        const cams = devices.filter((d) => d.kind === 'videoinput' && d.deviceId);
-        const savedCam = selectedVideoDeviceId && cams.find((d) => d.deviceId === selectedVideoDeviceId);
-        const preferredCam = savedCam || cams.find((d) => isBuiltIn(d)) || cams[0];
-        if (preferredCam) {
-          selectedVideoDeviceId = preferredCam.deviceId;
-          videoConstraint = { deviceId: { ideal: preferredCam.deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } };
+        if (!videoSignalOff) {
+          const cams = devices.filter((d) => d.kind === 'videoinput' && d.deviceId);
+          const savedCam = selectedVideoDeviceId && cams.find((d) => d.deviceId === selectedVideoDeviceId);
+          const preferredCam = savedCam || cams.find((d) => isBuiltIn(d)) || cams[0];
+          if (preferredCam) {
+            selectedVideoDeviceId = preferredCam.deviceId;
+            videoConstraint = { deviceId: { ideal: preferredCam.deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } };
+          }
         }
         const mics = devices.filter((d) => d.kind === 'audioinput' && d.deviceId);
         const savedMic = selectedPrimaryMicId && mics.find((d) => d.deviceId === selectedPrimaryMicId);
@@ -1301,20 +1542,27 @@
           audio: audioConstraint
         });
       } catch (_) {
-        // Fallback to unconstrained default camera + mic if saved device was unplugged
-        mediaStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+        // Fallback to unconstrained default camera + mic (or audio-only when video signal is off)
+        mediaStream = await navigator.mediaDevices.getUserMedia({ video: !videoSignalOff, audio: true });
       }
       // Auto-recover if macOS sleep/wake or device unplug kills a track
       for (const track of mediaStream.getTracks()) {
         track.addEventListener('ended', () => {
-          if (mediaStream && !mediaStream.getVideoTracks().some((t) => t.readyState === 'live')) {
+          if (track.kind === 'video' && videoSignalOff) return;
+          if (mediaStream && !videoSignalOff && !mediaStream.getVideoTracks().some((t) => t.readyState === 'live')) {
             setTimeout(() => ensureCamera(true).catch(() => {}), 800);
           }
         });
       }
-      preview.srcObject = mediaStream;
-      preview.play().catch(() => {});
-      preview.classList.add('ready');
+      if (videoSignalOff) {
+        preview.srcObject = null;
+        preview.classList.remove('ready');
+      } else {
+        preview.srcObject = mediaStream;
+        preview.play().catch(() => {});
+        preview.classList.add('ready');
+      }
+      updateVideoSignalUI();
       refreshAudioInputDevices().catch(() => {});
       return mediaStream;
     }
@@ -1326,8 +1574,16 @@
     });
 
     async function switchVideoSource(deviceId) {
+      if (deviceId === '__off__') {
+        await setVideoSignalEnabled(false);
+        return;
+      }
       selectedVideoDeviceId = deviceId || '';
       try { localStorage.setItem('fieldlog_video_source', selectedVideoDeviceId); } catch (_) {}
+      if (videoSignalOff) {
+        await setVideoSignalEnabled(true);
+        return;
+      }
       try {
         const videoConstraint = deviceId
           ? { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
@@ -1342,11 +1598,14 @@
           }
           mediaStream.addTrack(newTrack);
           preview.srcObject = mediaStream;
+          preview.classList.add('ready');
         } else {
           mediaStream = fresh;
           preview.srcObject = mediaStream;
           preview.classList.add('ready');
         }
+        await syncActivePeerCallVideoTrack(newTrack);
+        updateVideoSignalUI();
         showAgentHud(`Camera: ${newTrack.label || 'Switched'}`, false, 2000);
       } catch (err) {
         showAgentHud(`Camera switch failed: ${err.message}`, true, 2600);
@@ -1412,21 +1671,42 @@
       return types.find((t) => MediaRecorder.isTypeSupported(t)) || 'video/webm';
     }
 
+    function pickAudioMime() {
+      const types = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4'
+      ];
+      return types.find((t) => MediaRecorder.isTypeSupported(t)) || 'audio/webm';
+    }
+
     async function capturePosterBlob() {
       const ctx = posterCanvas.getContext('2d');
-      const vw = preview.videoWidth || 640;
-      const vh = preview.videoHeight || 480;
       const cw = posterCanvas.width;
       const ch = posterCanvas.height;
+      if (videoSignalOff && !screenModeActive) {
+        ctx.fillStyle = '#0c1210';
+        ctx.fillRect(0, 0, cw, ch);
+        ctx.fillStyle = 'rgba(230, 242, 236, 0.72)';
+        ctx.font = '600 18px -apple-system, BlinkMacSystemFont, Inter, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('Audio Field Log', cw / 2, ch / 2);
+        return new Promise((resolve) => posterCanvas.toBlob(resolve, 'image/jpeg', 0.78));
+      }
+      const sourceEl = (screenModeActive && screenCanvas && screenCanvas.width > 0) ? screenCanvas : preview;
+      const vw = sourceEl.videoWidth || sourceEl.width || 640;
+      const vh = sourceEl.videoHeight || sourceEl.height || 480;
       const scale = Math.max(cw / vw, ch / vh);
       const sw = cw / scale;
       const sh = ch / scale;
       const sx = (vw - sw) / 2;
       const sy = (vh - sh) / 2;
       ctx.save();
-      ctx.translate(cw, 0);
-      ctx.scale(-1, 1);
-      ctx.drawImage(preview, sx, sy, sw, sh, 0, 0, cw, ch);
+      if (sourceEl === preview) {
+        ctx.translate(cw, 0);
+        ctx.scale(-1, 1);
+      }
+      ctx.drawImage(sourceEl, sx, sy, sw, sh, 0, 0, cw, ch);
       ctx.restore();
       return new Promise((resolve) => posterCanvas.toBlob(resolve, 'image/jpeg', 0.78));
     }
@@ -1504,6 +1784,59 @@
       try { localStorage.setItem('fieldlog_mixer_cfg', JSON.stringify(mixerCfg)); } catch (_) {}
       applyLiveMixerGains();
     }
+
+    let llmConfigState = {
+      provider: 'ollama',
+      active_provider: 'ollama',
+      active_model: 'qwen2.5:3b',
+      ollama_model: 'qwen2.5:3b',
+      openai_model: 'gpt-4o-mini',
+      openrouter_model: 'openai/gpt-4o-mini',
+      openai_configured: false,
+      openrouter_configured: false,
+    };
+
+    const OPENAI_MODEL_OPTIONS = [
+      ['gpt-4o-mini', 'GPT-4o Mini (fast)'],
+      ['gpt-4o', 'GPT-4o (smart)'],
+      ['gpt-4.1-mini', 'GPT-4.1 Mini'],
+      ['gpt-4.1', 'GPT-4.1'],
+    ];
+
+    const OPENROUTER_MODEL_OPTIONS = [
+      ['openai/gpt-4o-mini', 'GPT-4o Mini'],
+      ['anthropic/claude-3.5-sonnet', 'Claude 3.5 Sonnet'],
+      ['google/gemini-2.5-flash', 'Gemini 2.5 Flash'],
+      ['deepseek/deepseek-chat-v3-0324', 'DeepSeek V3'],
+      ['meta-llama/llama-3.3-70b-instruct:free', 'Llama 3.3 70B (Free)'],
+    ];
+
+    async function refreshLlmConfig() {
+      try {
+        const r = await fetch('/api/llm/config');
+        if (r.ok) {
+          llmConfigState = await r.json();
+        }
+      } catch (_) {}
+      return llmConfigState;
+    }
+
+    async function saveLlmConfig(patch) {
+      const r = await fetch('/api/llm/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      if (r.ok) {
+        llmConfigState = await r.json();
+        if (llmConfigState.active_provider !== 'openai' && realtimePc) {
+          window.fieldlogStopRealtime();
+        }
+      }
+      return llmConfigState;
+    }
+
+    refreshLlmConfig();
 
     function applyLiveMixerGains() {
       const vb = getVoiceBoostGain();
@@ -1623,8 +1956,12 @@
 
       let knobDragY = null;
       let knobStartVal = vbInit;
+      knobEl.addEventListener('mousedown', (ev) => {
+        ev.stopPropagation();
+      });
       knobEl.addEventListener('pointerdown', (ev) => {
         ev.preventDefault();
+        ev.stopPropagation();
         knobEl.setPointerCapture(ev.pointerId);
         knobDragY = ev.clientY;
         knobStartVal = getVoiceBoostGain();
@@ -1642,6 +1979,89 @@
       }, { passive: false });
       knobEl.addEventListener('dblclick', () => setVoiceBoost(1.7));
       mixerList.appendChild(knobPanel);
+
+      // Cloud / Local AI Brain Picker (Ollama, OpenAI, OpenRouter)
+      const brainRow = document.createElement('div');
+      brainRow.className = 'voice-select-row';
+      const curProv = llmConfigState.provider || 'ollama';
+      brainRow.innerHTML = `<span>🧠 AI Brain</span><select class="voice-select">
+        <option value="ollama" ${curProv === 'ollama' ? 'selected' : ''}>Local · Ollama (${llmConfigState.ollama_model || 'qwen2.5:3b'})</option>
+        <option value="openai" ${curProv === 'openai' ? 'selected' : ''}>Cloud · OpenAI${llmConfigState.openai_configured ? ' ✓' : ' (key needed)'}</option>
+        <option value="openrouter" ${curProv === 'openrouter' ? 'selected' : ''}>Cloud · OpenRouter${llmConfigState.openrouter_configured ? ' ✓' : ' (key needed)'}</option>
+      </select>`;
+      mixerList.appendChild(brainRow);
+
+      const cloudModelRow = document.createElement('div');
+      cloudModelRow.className = 'voice-select-row';
+      const cloudKeyRow = document.createElement('div');
+      cloudKeyRow.className = 'voice-select-row';
+      cloudKeyRow.style.gap = '6px';
+
+      const showKeyInput = (prov) => {
+        const placeholder = prov === 'openai' ? 'sk-...' : 'sk-or-v1-...';
+        cloudKeyRow.innerHTML = `<input type="password" class="voice-select" placeholder="${placeholder}" style="flex:1;min-width:0;" /><button type="button" class="voice-select" style="width:auto;padding:3px 10px;cursor:pointer;">Save</button>`;
+        const inp = cloudKeyRow.querySelector('input');
+        const btn = cloudKeyRow.querySelector('button');
+        btn.addEventListener('click', async () => {
+          const val = (inp.value || '').trim();
+          if (!val) return;
+          btn.textContent = '…';
+          await saveLlmConfig(prov === 'openai'
+            ? { provider: 'openai', openai_api_key: val }
+            : { provider: 'openrouter', openrouter_api_key: val });
+          inp.value = '';
+          syncCloudSubrows();
+        });
+      };
+
+      const syncCloudSubrows = () => {
+        const prov = llmConfigState.provider || 'ollama';
+        if (prov === 'openai' || prov === 'openrouter') {
+          const opts = prov === 'openai' ? OPENAI_MODEL_OPTIONS : OPENROUTER_MODEL_OPTIONS;
+          const curModel = prov === 'openai'
+            ? (llmConfigState.openai_model || 'gpt-4o-mini')
+            : (llmConfigState.openrouter_model || 'openai/gpt-4o-mini');
+          const hasCur = opts.some(([id]) => id === curModel);
+          const allOpts = hasCur ? opts : [[curModel, curModel], ...opts];
+          cloudModelRow.style.display = 'flex';
+          cloudModelRow.innerHTML = `<span>☁️ Model</span><select class="voice-select">${allOpts.map(([id, lbl]) =>
+            `<option value="${id}" ${curModel === id ? 'selected' : ''}>${lbl}</option>`
+          ).join('')}</select>`;
+          cloudModelRow.querySelector('select').addEventListener('change', async (ev) => {
+            const val = ev.target.value;
+            await saveLlmConfig(prov === 'openai' ? { openai_model: val } : { openrouter_model: val });
+          });
+
+          const keyOk = prov === 'openai' ? llmConfigState.openai_configured : llmConfigState.openrouter_configured;
+          cloudKeyRow.style.display = 'flex';
+          if (keyOk) {
+            cloudKeyRow.innerHTML = `<span style="color:#4ade80;font-size:11px;">🔑 ${prov === 'openai' ? 'OpenAI' : 'OpenRouter'} key ready</span><button type="button" class="voice-select" style="width:auto;padding:3px 8px;cursor:pointer;">Update</button>`;
+            cloudKeyRow.querySelector('button').addEventListener('click', () => {
+              showKeyInput(prov);
+            });
+          } else {
+            showKeyInput(prov);
+          }
+        } else {
+          cloudModelRow.style.display = 'none';
+          cloudKeyRow.style.display = 'none';
+        }
+      };
+
+      brainRow.querySelector('select').addEventListener('change', async (ev) => {
+        const prov = ev.target.value;
+        await saveLlmConfig({ provider: prov });
+        syncCloudSubrows();
+      });
+
+      mixerList.appendChild(cloudModelRow);
+      mixerList.appendChild(cloudKeyRow);
+      syncCloudSubrows();
+      refreshLlmConfig().then(() => {
+        const sel = brainRow.querySelector('select');
+        if (sel) sel.value = llmConfigState.provider || 'ollama';
+        syncCloudSubrows();
+      });
 
       // Voice Persona Picker (11 OpenAI voices) + Realtime Fast Mode toggle
       const voiceRow = document.createElement('div');
@@ -1673,6 +2093,7 @@
         wrap.innerHTML = `<div class="mixer-slider-head"><span>${label}</span><span class="pct">${pctVal}%</span></div><input data-key="${key}" type="range" min="0" max="${maxVal}" step="0.05" value="${mixerCfg[key] ?? 1.0}" />`;
         const inp = wrap.querySelector('input');
         const pct = wrap.querySelector('.pct');
+        inp.addEventListener('mousedown', (ev) => ev.stopPropagation());
         inp.addEventListener('input', () => {
           mixerCfg[key] = parseFloat(inp.value);
           if (key === 'micGain') {
@@ -1706,9 +2127,20 @@
         mixerList.appendChild(box);
       };
 
-      const activeVidId = mediaStream?.getVideoTracks?.()[0]?.getSettings?.()?.deviceId || selectedVideoDeviceId;
+      const videoToggleRow = document.createElement('label');
+      videoToggleRow.className = 'mixer-row';
+      videoToggleRow.innerHTML = `<span>📹 Video Signal (Camera)</span><input type="checkbox" ${!videoSignalOff ? 'checked' : ''} />`;
+      videoToggleRow.querySelector('input').addEventListener('change', (ev) => {
+        setVideoSignalEnabled(ev.target.checked);
+      });
+      mixerList.appendChild(videoToggleRow);
+
+      const activeVidId = videoSignalOff
+        ? '__off__'
+        : (mediaStream?.getVideoTracks?.()[0]?.getSettings?.()?.deviceId || selectedVideoDeviceId);
       const activeMicId = mediaStream?.getAudioTracks?.()[0]?.getSettings?.()?.deviceId || selectedPrimaryMicId;
-      addDeviceSelect('📹 Video Source (Camera)', detectedVideoInputs, activeVidId, 'Auto (Default Camera)', switchVideoSource);
+      const videoSourceOptions = [{ deviceId: '__off__', label: 'Off (No Video Signal)', kind: 'videoinput' }, ...detectedVideoInputs];
+      addDeviceSelect('📹 Video Source (Camera)', videoSourceOptions, activeVidId, 'Auto (Default Camera)', switchVideoSource);
       addDeviceSelect('🎙️ Primary Mic (Voice Assistant)', detectedAudioInputs, activeMicId, 'System Default Mic', switchPrimaryMic);
       if (detectedAudioOutputs.length > 0 && typeof HTMLMediaElement !== 'undefined' && 'setSinkId' in HTMLMediaElement.prototype) {
         addDeviceSelect('🔊 Audio Output (Speakers)', detectedAudioOutputs, selectedAudioOutputId, 'System Default Output', switchAudioOutput);
@@ -1852,6 +2284,7 @@
     }
 
     function updateScreenVisualState() {
+      document.body.classList.toggle('screen-mode-active', screenModeActive);
       if (btnScreen) btnScreen.classList.toggle('active', screenModeActive);
       if (screenCanvas) screenCanvas.classList.toggle('active', screenModeActive);
       syncNativeScreenStream(sysAudioState.screenStreamUrl || '');
@@ -1897,7 +2330,7 @@
         }
 
         // Composite rounded Camera PiP in bottom-right corner for YouTube-ready clips
-        if (preview && preview.readyState >= 2 && preview.videoWidth > 0) {
+        if (!videoSignalOff && preview && preview.readyState >= 2 && preview.videoWidth > 0) {
           const pipW = Math.round(cw * 0.19);
           const pipH = Math.round(pipW * (preview.videoHeight / preview.videoWidth));
           const x = cw - pipW - 28;
@@ -2475,7 +2908,8 @@
       try {
         const camStream = await ensureCamera();
         const { stream, audioMode, audioSources, videoBitrate } = await buildRecordingStream(camStream);
-        const mimeType = pickVideoMime();
+        const hasVideoTrack = stream.getVideoTracks().length > 0;
+        const mimeType = hasVideoTrack ? pickVideoMime() : pickAudioMime();
 
         const res = await fetch('/api/entries', {
           method: 'POST',
@@ -2501,7 +2935,10 @@
 
         uploadChain = Promise.resolve();
         chunkStartTime = Date.now();
-        videoRecorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: videoBitrate || 1800000 });
+        const recorderOpts = hasVideoTrack
+          ? { mimeType, videoBitsPerSecond: videoBitrate || 1800000 }
+          : { mimeType };
+        videoRecorder = new MediaRecorder(stream, recorderOpts);
 
         videoRecorder.ondataavailable = (ev) => {
           if (!ev.data || ev.data.size === 0 || !activeEntryId) return;
@@ -2639,27 +3076,19 @@
         const ds = downsampleTo16k(input, audioCtx.sampleRate);
         for (let i = 0; i < ds.length; i++) vadPcmBuffer.push(ds[i]);
 
-        // Every ~160ms (2560 samples @ 16kHz = 5 Silero 512-sample frames)
-        if (vadPcmBuffer.length >= 2560) {
-          const frame = new Float32Array(vadPcmBuffer.splice(0, 2560));
+        // Every ~96ms (1536 samples @ 16kHz = 3 Silero 512-sample frames) for snappy end-of-speech detection
+        if (vadPcmBuffer.length >= 1536) {
+          const frame = new Float32Array(vadPcmBuffer.splice(0, 1536));
           scoreNeuralVad(frame).then((prob) => onVadFrame(prob));
         }
       };
-    }
-
-    function pickAudioMime() {
-      const candidates = [
-        'audio/webm;codecs=opus',
-        'audio/webm',
-        'audio/mp4'
-      ];
-      return candidates.find((t) => MediaRecorder.isTypeSupported(t)) || '';
     }
 
     async function startVoiceListenTurn() {
       if (!voiceSessionActive) return;
       try {
         stopVad();
+        cancelActiveVoicePlayback();
         fetch('/api/voice/vad/reset', { method: 'POST' }).catch(() => {});
 
         const stream = await ensureCamera();
@@ -2674,7 +3103,7 @@
           if (e.data && e.data.size > 0) voiceChunks.push(e.data);
         };
 
-        voiceRecorder.start(250);
+        voiceRecorder.start(100);
         setVoiceUI('listening');
 
         if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
@@ -2684,7 +3113,7 @@
         let speechStartedAt = 0;
         let lastSpeechAt = performance.now();
         let consecutiveListenFrames = 0;
-        const SILENCE_MS = 1200;
+        const SILENCE_MS = 700;
         const MAX_TURN_MS = 25000;
         const MIN_CONSECUTIVE_SPEECH_FRAMES = 3;
 
@@ -2733,6 +3162,8 @@
     async function finishVoiceTurnAndReply() {
       stopVad();
       if (!voiceRecorder || voiceRecorder.state === 'inactive') return;
+      cancelActiveVoicePlayback();
+      const myEpoch = voiceTurnEpoch;
       setVoiceUI('thinking');
       chime(440, 0.06, 0.04);
 
@@ -2742,27 +3173,28 @@
         rec.stop();
       });
 
-      if (!voiceSessionActive) {
-        setVoiceUI('idle');
+      if (!voiceSessionActive || myEpoch !== voiceTurnEpoch) {
+        if (!voiceSessionActive) setVoiceUI('idle');
         return;
       }
 
-      let activeStreamAbort = null;
-      let scheduledSources = [];
+      const activeStreamAbort = new AbortController();
+      activeVoiceStreamAbort = activeStreamAbort;
 
       try {
         const blob = new Blob(voiceChunks, { type: rec.mimeType || 'audio/webm' });
-        activeStreamAbort = new AbortController();
         const vParam = encodeURIComponent(getSelectedVoice());
         const res = await fetch(`/api/voice/turn/stream?voice=${vParam}`, {
           method: 'POST',
           body: blob,
           signal: activeStreamAbort.signal
         });
+        if (myEpoch !== voiceTurnEpoch || !voiceSessionActive) return;
         if (!res.ok || !res.body) throw new Error('stream voice turn failed');
 
         if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
         if (audioCtx.state === 'suspended') await audioCtx.resume();
+        if (myEpoch !== voiceTurnEpoch || !voiceSessionActive) return;
 
         aiGainNode = audioCtx.createGain();
         aiGainNode.gain.setValueAtTime(getVoiceBoostGain(), audioCtx.currentTime);
@@ -2791,20 +3223,23 @@
         } catch (_) {}
 
         const stopAllScheduled = () => {
-          try { if (activeStreamAbort) activeStreamAbort.abort(); } catch (_) {}
-          for (const s of scheduledSources) {
-            try { s.stop(); } catch (_) {}
+          if (myEpoch === voiceTurnEpoch) {
+            cancelActiveVoicePlayback();
           }
-          scheduledSources = [];
         };
 
         const finishPlayback = () => {
+          if (myEpoch !== voiceTurnEpoch) return;
           stopVad();
           activeAudioSource = null;
-          aiGainNode = null;
+          if (activeVoiceStreamAbort === activeStreamAbort) activeVoiceStreamAbort = null;
+          if (aiGainNode) {
+            try { aiGainNode.disconnect(); } catch (_) {}
+            aiGainNode = null;
+          }
           if (voiceSessionActive) {
             setTimeout(() => {
-              if (voiceSessionActive) startVoiceListenTurn();
+              if (voiceSessionActive && myEpoch === voiceTurnEpoch) startVoiceListenTurn();
             }, bargedIn ? 60 : 180);
           } else {
             setVoiceUI('idle');
@@ -2812,14 +3247,15 @@
         };
 
         const beginSpeakingState = async () => {
-          if (startedSpeaking) return;
+          if (startedSpeaking || myEpoch !== voiceTurnEpoch) return;
           startedSpeaking = true;
           setVoiceUI('speaking');
           fetch('/api/voice/vad/reset', { method: 'POST' }).catch(() => {});
           const stream = await ensureCamera();
+          if (myEpoch !== voiceTurnEpoch || !voiceSessionActive) return;
           const audioOnly = new MediaStream(stream.getAudioTracks());
           attachNeuralMicTap(audioOnly, (prob) => {
-            if (!voiceSessionActive || voiceState !== 'speaking' || !aiGainNode) return;
+            if (myEpoch !== voiceTurnEpoch || !voiceSessionActive || voiceState !== 'speaking' || !aiGainNode) return;
             const t = audioCtx.currentTime;
             if (prob >= duckCfg.thresh) {
               consecutiveSpeechFrames += 1;
@@ -2833,8 +3269,15 @@
                 aiGainNode.gain.cancelScheduledValues(t);
                 aiGainNode.gain.setTargetAtTime(0.0, t, 0.02);
                 setTimeout(() => {
+                  if (myEpoch !== voiceTurnEpoch) return;
                   stopAllScheduled();
-                  finishPlayback();
+                  if (voiceSessionActive) {
+                    setTimeout(() => {
+                      if (voiceSessionActive) startVoiceListenTurn();
+                    }, 60);
+                  } else {
+                    setVoiceUI('idle');
+                  }
                 }, 65);
               }
             } else {
@@ -2849,7 +3292,7 @@
         };
 
         const schedulePcmChunk = (u8) => {
-          if (bargedIn || !voiceSessionActive || !aiGainNode || u8.byteLength < 2) return;
+          if (myEpoch !== voiceTurnEpoch || bargedIn || !voiceSessionActive || !aiGainNode || u8.byteLength < 2) return;
           const samples = Math.floor(u8.byteLength / 2);
           const buf = audioCtx.createBuffer(1, samples, 24000);
           const ch = buf.getChannelData(0);
@@ -2864,10 +3307,10 @@
           src.start(startAt);
           nextPlayTime = startAt + buf.duration;
           activeAudioSource = src;
-          scheduledSources.push(src);
+          activeScheduledSources.push(src);
           src.onended = () => {
-            scheduledSources = scheduledSources.filter((s) => s !== src);
-            if (streamDone && scheduledSources.length === 0 && !bargedIn) {
+            activeScheduledSources = activeScheduledSources.filter((s) => s !== src);
+            if (myEpoch === voiceTurnEpoch && streamDone && activeScheduledSources.length === 0 && !bargedIn) {
               finishPlayback();
             }
           };
@@ -2886,7 +3329,7 @@
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
-          if (bargedIn || !voiceSessionActive) {
+          if (myEpoch !== voiceTurnEpoch || bargedIn || !voiceSessionActive) {
             try { await reader.cancel(); } catch (_) {}
             break;
           }
@@ -2897,6 +3340,7 @@
             if (pending.length < 5 + len) break;
             const payload = pending.slice(5, 5 + len);
             pending = pending.slice(5 + len);
+            if (myEpoch !== voiceTurnEpoch || bargedIn || !voiceSessionActive) break;
             if (kind === 1) {
               try {
                 const evt = JSON.parse(new TextDecoder().decode(payload));
@@ -2915,18 +3359,17 @@
           }
         }
         streamDone = true;
-        if (!startedSpeaking && !bargedIn) {
-          finishPlayback();
-        } else if (scheduledSources.length === 0 && !bargedIn) {
+        if (myEpoch === voiceTurnEpoch && (!startedSpeaking || activeScheduledSources.length === 0) && !bargedIn) {
           finishPlayback();
         }
       } catch (err) {
         if (err && err.name === 'AbortError') return;
+        if (myEpoch !== voiceTurnEpoch) return;
         stopVad();
         setStatus('error');
         if (voiceSessionActive) {
           setTimeout(() => {
-            if (voiceSessionActive) startVoiceListenTurn();
+            if (voiceSessionActive && myEpoch === voiceTurnEpoch) startVoiceListenTurn();
           }, 900);
         } else {
           setVoiceUI('idle');
@@ -3081,6 +3524,17 @@
         case 'toggle_screenshare':
           if (btnScreen) btnScreen.click();
           return { ok: true, output: 'Toggled screen recording mode.' };
+        case 'toggle_video': {
+          const on = await toggleVideoSignal();
+          return { ok: true, output: on ? 'Turned camera video signal on.' : 'Turned camera video signal off.' };
+        }
+        case 'turn_off_video':
+          await setVideoSignalEnabled(false);
+          return { ok: true, output: 'Turned camera video signal off.' };
+        case 'turn_on_video': {
+          const on = await setVideoSignalEnabled(true);
+          return { ok: on, output: on ? 'Turned camera video signal on.' : 'Could not turn camera video signal on.' };
+        }
         case 'toggle_captions': {
           const on = toggleLiveCaptions();
           return { ok: true, output: on ? 'Enabled live transcription captions.' : 'Disabled live transcription captions.' };
@@ -3480,11 +3934,7 @@
     function stopVoiceSession() {
       voiceSessionActive = false;
       stopVad();
-      if (activeAudioSource) {
-        try { activeAudioSource.stop(); } catch (_) {}
-        activeAudioSource = null;
-      }
-      aiGainNode = null;
+      cancelActiveVoicePlayback();
       if (voiceRecorder && voiceRecorder.state !== 'inactive') {
         try { voiceRecorder.stop(); } catch (_) {}
       }
@@ -3503,14 +3953,15 @@
         stopVoiceSession();
       } else {
         chime(600, 0.08, 0.05);
-        // Ultra-fast path: try OpenAI Realtime WebRTC (~350ms latency) first when enabled
-        if (mixerCfg.fastRealtime !== false) {
+        // Ultra-fast path: use OpenAI Realtime WebRTC (~350ms latency) when OpenAI cloud provider is selected
+        await refreshLlmConfig();
+        if (llmConfigState.active_provider === 'openai' && mixerCfg.fastRealtime !== false) {
           try {
             setVoiceUI('thinking');
             await window.fieldlogStartRealtime();
             return;
           } catch (_) {
-            // Fall through seamlessly to fast streaming PCM pipeline / local Ollama
+            // Fall through seamlessly to streaming PCM pipeline
           }
         }
         voiceSessionActive = true;
@@ -3677,7 +4128,7 @@
     if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.windowDrag) {
       document.addEventListener('mousedown', (e) => {
         if (e.button !== 0) return;
-        if (e.target.closest('button, a, .tile, #player-controls, #player-scrub, #vault-grid')) return;
+        if (e.target.closest('button, a, input, select, textarea, label, [role="slider"], [contenteditable="true"], .tile, #player-controls, #player-scrub, #vault-grid, #mixer-popover, .mixer-slider-row, .rotary-knob, .voice-knob-panel, #call-bar')) return;
         window.webkit.messageHandlers.windowDrag.postMessage({});
       });
     }
@@ -4003,6 +4454,7 @@
           }
           t.onunmute = () => {
             remoteVideo.classList.add('active');
+            document.body.classList.add('remote-call-active');
             preview.classList.add('pip');
             kickRemotePlay();
           };
@@ -4011,6 +4463,7 @@
           remoteCallStream.addTrack(ev.track);
         }
         remoteVideo.classList.add('active');
+        document.body.classList.add('remote-call-active');
         preview.classList.add('pip');
         kickRemotePlay();
         if (!activeMediaFlowing) setCallStatus('Connecting…');
@@ -4262,6 +4715,7 @@
       remoteVideo.onloadedmetadata = null;
       remoteVideo.srcObject = null;
       remoteVideo.classList.remove('active');
+      document.body.classList.remove('remote-call-active');
       preview.classList.remove('pip');
       btnCallAccept.style.display = 'none';
       if (reasonText) {

@@ -451,9 +451,15 @@
       $("mMl").textContent = `${d.ml_residual_db >= 0 ? "+" : ""}${d.ml_residual_db} dB`;
       $("adaptiveReason").textContent = d.reason;
       $("mlUpdates").textContent = a.ml_model.updates_count;
-      $("vSpl").textContent = `${c.ambient_spl_db} dB`; $("inSpl").value = c.ambient_spl_db;
-      $("vSpeed").textContent = `${c.speed_kmh} km/h`; $("inSpeed").value = c.speed_kmh;
-      $("vWeather").textContent = Number(c.weather_noise_index).toFixed(2); $("inWeather").value = c.weather_noise_index;
+      if (document.activeElement !== $("inSpl")) {
+        $("vSpl").textContent = `${c.ambient_spl_db} dB`; $("inSpl").value = c.ambient_spl_db;
+      }
+      if (document.activeElement !== $("inSpeed")) {
+        $("vSpeed").textContent = `${c.speed_kmh} km/h`; $("inSpeed").value = c.speed_kmh;
+      }
+      if (document.activeElement !== $("inWeather")) {
+        $("vWeather").textContent = Number(c.weather_noise_index).toFixed(2); $("inWeather").value = c.weather_noise_index;
+      }
       $("inActivity").value = c.activity;
       $("inMeeting").checked = !!c.calendar_in_meeting;
       $("guidanceBtn").classList.toggle("active", !!c.guidance_active);
@@ -517,9 +523,21 @@
     });
 
     async function pushCtx(patch) { render((await api("/api/audio/adaptive/context", "POST", patch)).state); }
-    $("inSpl").addEventListener("input", (e) => pushCtx({ ambient_spl_db: parseFloat(e.target.value) }));
-    $("inSpeed").addEventListener("input", (e) => pushCtx({ speed_kmh: parseFloat(e.target.value) }));
-    $("inWeather").addEventListener("input", (e) => pushCtx({ weather_noise_index: parseFloat(e.target.value) }));
+    $("inSpl").addEventListener("input", (e) => {
+      const v = parseFloat(e.target.value);
+      $("vSpl").textContent = `${v} dB`;
+      pushCtx({ ambient_spl_db: v });
+    });
+    $("inSpeed").addEventListener("input", (e) => {
+      const v = parseFloat(e.target.value);
+      $("vSpeed").textContent = `${v} km/h`;
+      pushCtx({ speed_kmh: v });
+    });
+    $("inWeather").addEventListener("input", (e) => {
+      const v = parseFloat(e.target.value);
+      $("vWeather").textContent = v.toFixed(2);
+      pushCtx({ weather_noise_index: v });
+    });
     $("inActivity").addEventListener("change", (e) => pushCtx({ activity: e.target.value }));
     $("inMeeting").addEventListener("change", (e) => pushCtx({ calendar_in_meeting: e.target.checked }));
     $("guidanceBtn").addEventListener("click", () => {

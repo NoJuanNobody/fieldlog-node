@@ -1189,8 +1189,12 @@
 
     let dashKnobDragY = null;
     let dashKnobStartVal = mixerState.voiceBoost;
+    dashKnobEl.addEventListener('mousedown', (ev) => {
+      ev.stopPropagation();
+    });
     dashKnobEl.addEventListener('pointerdown', (ev) => {
       ev.preventDefault();
+      ev.stopPropagation();
       dashKnobEl.setPointerCapture(ev.pointerId);
       dashKnobDragY = ev.clientY;
       dashKnobStartVal = mixerState.voiceBoost;
@@ -1484,8 +1488,15 @@
       renderCreditsFlag(info.out_of_credits || (info.voice && info.voice.out_of_credits) || { active: false });
       const elAgentPill = document.getElementById('agent-pill');
       if (elAgentPill) {
+        const providerLabel = info.agent_provider === 'ollama'
+          ? `Local (${info.agent_model || 'ollama'})`
+          : info.agent_provider === 'openrouter'
+            ? `OpenRouter (${info.agent_model || 'openrouter'})`
+            : info.agent_provider === 'deepseek'
+              ? `DeepSeek (${info.agent_model || 'deepseek-chat'})`
+              : `OpenAI (${info.agent_model || 'gpt-4o-mini'})`;
         elAgentPill.textContent = info.agent_harness_enabled
-          ? `${toolCount} tools · Realtime + web + ${info.workspace_root || '~/dev'}`
+          ? `${toolCount} tools · ${providerLabel} · ${info.workspace_root || '~/dev'}`
           : 'Harness offline';
       }
       const elMem = document.getElementById('agent-memories');
@@ -2048,7 +2059,7 @@
     // Allow dragging native floating window from topbar background
     if (window.webkit?.messageHandlers?.windowDrag) {
       document.querySelector('.topbar').addEventListener('mousedown', (e) => {
-        if (e.button !== 0 || e.target.closest('button, a')) return;
+        if (e.button !== 0 || e.target.closest('button, a, input, select, textarea, label, [role="slider"]')) return;
         window.webkit.messageHandlers.windowDrag.postMessage({});
       });
     }
