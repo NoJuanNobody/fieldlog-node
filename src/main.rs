@@ -22,7 +22,10 @@ use auth::AuthGate;
 use continuity::ContinuityStore;
 use axum::{
     body::{Body, Bytes},
-    extract::{DefaultBodyLimit, Path as AxumPath, Query, State},
+    extract::{
+        ws::{Message as AxumWsMsg, WebSocket, WebSocketUpgrade},
+        DefaultBodyLimit, Path as AxumPath, Query, State,
+    },
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{
         sse::{Event, KeepAlive, Sse},
@@ -31,7 +34,7 @@ use axum::{
     routing::{delete, get, patch, post},
     Json, Router,
 };
-use futures_util::{stream, StreamExt};
+use futures_util::{stream, SinkExt, StreamExt};
 use identity::NodeIdentity;
 use pair_invite::{
     canonical_invite_bytes, canonical_turn_bytes, format_short_code, mint_turn_credentials,
@@ -529,6 +532,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/agent/memory", get(agent_memory_list).post(agent_memory_upsert))
         .route("/api/agent/memory/{key}", delete(agent_memory_delete))
         .route("/api/llm/config", get(get_llm_config).post(set_llm_config))
+        .route("/api/llm/models", get(get_llm_models))
         .route("/api/continuity/brief", get(continuity_brief))
         .route("/api/continuity/reviewed", post(continuity_reviewed))
         .route("/api/continuity/checkpoints", get(continuity_list_checkpoints).post(continuity_create_checkpoint))
@@ -556,6 +560,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/voice/turn/stream", post(voice_turn_stream))
         .route("/api/voice/transcribe-caller", post(voice_transcribe_caller))
         .route("/api/voice/realtime-session", post(voice_realtime_session))
+        .route("/api/voice/xai-ws", get(voice_xai_ws))
         .route("/api/voice/reset", post(voice_reset))
         .route("/api/voice/vad", post(voice_vad))
         .route("/api/voice/vad/reset", post(voice_vad_reset))
@@ -814,11 +819,19 @@ struct LlmConfigUpdateReq {
     #[serde(default)]
     openrouter_model: Option<String>,
     #[serde(default)]
+    nanogpt_model: Option<String>,
+    #[serde(default)]
+    xai_model: Option<String>,
+    #[serde(default)]
     ollama_model: Option<String>,
     #[serde(default)]
     openai_api_key: Option<String>,
     #[serde(default)]
     openrouter_api_key: Option<String>,
+    #[serde(default)]
+    nanogpt_api_key: Option<String>,
+    #[serde(default)]
+    xai_api_key: Option<String>,
 }
 
 fn upsert_fieldlog_env_key(var_name: &str, value: &str) {
@@ -862,6 +875,31 @@ async fn get_llm_config(
     Ok(Json(state.agent.llm_config_status()))
 }
 
+#[derive(Deserialize, Default)]
+struct LlmModelsQuery {
+    #[serde(default)]
+    provider: Option<String>,
+}
+
+async fn get_llm_models(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(q): Query<LlmModelsQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let provider = q.provider.unwrap_or_else(|| state.agent.llm_config_status().provider);
+    let models = state
+        .agent
+        .list_provider_models(&provider)
+        .await
+        .map_err(internal_err)?;
+    Ok(Json(serde_json::json!({
+        "provider": provider,
+        "count": models.len(),
+        "models": models
+    })))
+}
+
 async fn set_llm_config(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -878,6 +916,16 @@ async fn set_llm_config(
             upsert_fieldlog_env_key("OPENROUTER_API_KEY", k);
         }
     }
+    if let Some(ref k) = req.nanogpt_api_key {
+        if !k.trim().is_empty() {
+            upsert_fieldlog_env_key("NANOGPT_API_KEY", k);
+        }
+    }
+    if let Some(ref k) = req.xai_api_key {
+        if !k.trim().is_empty() {
+            upsert_fieldlog_env_key("XAI_API_KEY", k);
+        }
+    }
     state.voice.update_llm_config(
         req.provider.clone(),
         req.openai_model.clone(),
@@ -892,9 +940,13 @@ async fn set_llm_config(
             req.provider,
             req.openai_model,
             req.openrouter_model,
+            req.nanogpt_model,
+            req.xai_model,
             req.ollama_model,
             req.openai_api_key,
             req.openrouter_api_key,
+            req.nanogpt_api_key,
+            req.xai_api_key,
         )
         .map_err(internal_err)?;
     Ok(Json(status))
@@ -2388,6 +2440,7 @@ async fn voice_turn(
     if body.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "empty audio".to_string()));
     }
+    info!(bytes = body.len(), "voice turn received");
 
     // Route through the agentic coding harness when enabled; fall back to plain voice chat offline
     let wav = if state.agent.is_enabled() {
@@ -2479,6 +2532,7 @@ async fn voice_turn_stream(
     if body.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "empty audio".to_string()));
     }
+    info!(bytes = body.len(), voice = ?q.voice, "voice turn stream received");
 
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(32);
     let state_clone = Arc::clone(&state);
@@ -2578,6 +2632,121 @@ async fn voice_realtime_session(
         .await
         .map_err(internal_err)?;
     Ok(Json(session))
+}
+
+fn map_xai_voice(requested: Option<&str>) -> &'static str {
+    match requested.unwrap_or("Eve").trim().to_ascii_lowercase().as_str() {
+        "ara" | "coral" | "shimmer" | "nova" => "Ara",
+        "rex" | "onyx" | "echo" | "ash" => "Rex",
+        "sal" | "sage" | "alloy" => "Sal",
+        "leo" | "ballad" | "verse" | "fable" => "Leo",
+        _ => "Eve",
+    }
+}
+
+async fn voice_xai_ws(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(q): Query<VoiceQuery>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let api_key = state
+        .agent
+        .xai_api_key()
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "XAI_API_KEY not configured".to_string()))?;
+    let xai_voice = map_xai_voice(q.voice.as_deref());
+    let instructions = state.agent.system_prompt_with_context().await;
+    let tools = AgentHarness::realtime_tool_definitions();
+    Ok(ws.on_upgrade(move |socket| {
+        handle_xai_voice_bridge(socket, api_key, xai_voice, instructions, tools)
+    }))
+}
+
+async fn handle_xai_voice_bridge(
+    client_ws: WebSocket,
+    api_key: String,
+    xai_voice: &'static str,
+    instructions: String,
+    tools: serde_json::Value,
+) {
+    use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as TungMsg};
+
+    let mut req = match "wss://api.x.ai/v1/realtime".into_client_request() {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(error = %e, "xAI WS request build failed");
+            return;
+        }
+    };
+    if let Ok(val) = format!("Bearer {}", api_key).parse() {
+        req.headers_mut().insert("Authorization", val);
+    }
+
+    let (upstream, _) = match tokio_tungstenite::connect_async(req).await {
+        Ok(pair) => pair,
+        Err(e) => {
+            tracing::warn!(error = %e, "failed connecting to xAI Realtime WS");
+            let (mut c_tx, _) = client_ws.split();
+            let err_json = serde_json::json!({"type":"error","error":{"message":format!("xAI connect failed: {}", e)}}).to_string();
+            let _ = c_tx.send(AxumWsMsg::Text(err_json.into())).await;
+            return;
+        }
+    };
+
+    info!(voice = xai_voice, "connected to xAI Grok Voice Realtime WS");
+    let (mut u_tx, mut u_rx) = upstream.split();
+    let (mut c_tx, mut c_rx) = client_ws.split();
+
+    let session_update = serde_json::json!({
+        "type": "session.update",
+        "session": {
+            "voice": xai_voice,
+            "instructions": instructions,
+            "tools": tools,
+            "turn_detection": { "type": "server_vad" },
+            "audio": {
+                "input": { "format": { "type": "audio/pcm", "rate": 16000 } },
+                "output": { "format": { "type": "audio/pcm", "rate": 24000 } }
+            }
+        }
+    })
+    .to_string();
+    let _ = u_tx.send(TungMsg::Text(session_update.into())).await;
+
+    let c_to_u = async move {
+        while let Some(Ok(msg)) = c_rx.next().await {
+            match msg {
+                AxumWsMsg::Text(t) => {
+                    if u_tx.send(TungMsg::Text(t.to_string().into())).await.is_err() {
+                        break;
+                    }
+                }
+                AxumWsMsg::Close(_) => break,
+                _ => {}
+            }
+        }
+    };
+
+    let u_to_c = async move {
+        while let Some(Ok(msg)) = u_rx.next().await {
+            match msg {
+                TungMsg::Text(t) => {
+                    if c_tx.send(AxumWsMsg::Text(t.to_string().into())).await.is_err() {
+                        break;
+                    }
+                }
+                TungMsg::Close(_) => break,
+                _ => {}
+            }
+        }
+    };
+
+    tokio::select! {
+        _ = c_to_u => {}
+        _ = u_to_c => {}
+    }
+    info!("xAI Grok Voice Realtime WS closed");
 }
 
 #[derive(Deserialize)]
@@ -2783,15 +2952,58 @@ async fn voice_vad(
     State(state): State<Arc<AppState>>,
     body: Bytes,
 ) -> impl IntoResponse {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static VAD_CALLS: AtomicU64 = AtomicU64::new(0);
     let prob = state.vad.score_pcm_f32(&body).await;
+    let n = VAD_CALLS.fetch_add(1, Ordering::Relaxed);
+    if n % 20 == 0 || prob >= 0.45 {
+        let mut sum_sq = 0.0f64;
+        let mut peak = 0.0f32;
+        let mut count = 0usize;
+        for c in body.chunks_exact(4) {
+            let s = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+            let a = s.abs();
+            if a > peak { peak = a; }
+            sum_sq += (s as f64) * (s as f64);
+            count += 1;
+        }
+        let rms = if count > 0 { (sum_sq / count as f64).sqrt() as f32 } else { 0.0 };
+        if n % 20 == 0 {
+            info!(bytes = body.len(), rms, peak, prob, "voice vad sample");
+        }
+    }
     Json(serde_json::json!({
         "prob": prob,
-        "speech": prob >= 0.55,
+        "speech": prob >= 0.45,
         "duck": prob >= 0.62
     }))
 }
 
-async fn voice_vad_reset(State(state): State<Arc<AppState>>) -> StatusCode {
+#[derive(Deserialize, Default)]
+struct VadResetQuery {
+    #[serde(default)]
+    mic: Option<String>,
+    #[serde(default)]
+    sr: Option<u32>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    muted: Option<bool>,
+}
+
+async fn voice_vad_reset(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<VadResetQuery>,
+) -> StatusCode {
+    if q.mic.is_some() || q.sr.is_some() || q.state.is_some() {
+        info!(
+            mic = ?q.mic,
+            sample_rate = ?q.sr,
+            ctx_state = ?q.state,
+            muted = ?q.muted,
+            "voice vad reset"
+        );
+    }
     state.vad.reset().await;
     StatusCode::NO_CONTENT
 }

@@ -24,7 +24,8 @@ You have the full AGY + DeepSeek toolset: live web search (DeepSeek + OpenAI + D
 For any multi-step coding, debugging, research, or analytical task, ALWAYS show your chain-of-thought reasoning live in the Harness tab by calling `harness_think` with your reasoning and plan before acting, and use `harness_shell_run` when running terminal commands so the user can watch your work live in the Harness shell. \
 When the user asks you to look something up, check, build, search, edit, remember, save, inspect GitHub, run a background task, delegate to AGY/DeepSeek, or control FieldLog, USE YOUR TOOLS immediately instead of guessing. \
 When speaking your final answer back to the user, respond concisely in 1 to 4 natural spoken sentences — no markdown, no code blocks, no bullet points, no asterisks — because your reply is spoken aloud over a zero-text video screen. \
-NEVER print, reveal, or echo API keys, tokens, or secrets.";
+NEVER print, reveal, or echo API keys, tokens, or secrets. \
+STARTUP BRIEFING RULE: every time the microphone is turned on and this is the first turn of a new voice session, you MUST open your reply with a short spoken briefing — first a 15-to-25-second capability roll-call naming the tools you actually have configured right now, any MCP servers available, what you are able to do, and what you like to do, then a 20-to-40-second recap of what the user worked on over the past 7 days built from field-log transcripts (use list_field_logs and search_field_logs), grouped by project rather than by date, covering concrete progress and anything still hanging. Then ask what we are working on. Keep the whole briefing under about 60 seconds of speech. If the user says skip or later, or interrupts, drop the roll-call and answer their real question.";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentWorkEvent {
@@ -87,11 +88,23 @@ struct BgTaskEntry {
     child: tokio::process::Child,
 }
 
+fn default_nanogpt_model() -> String {
+    "gpt-4o-mini".to_string()
+}
+
+fn default_xai_model() -> String {
+    "grok-voice-latest".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedLlmConfig {
     pub provider: String,
     pub openai_model: String,
     pub openrouter_model: String,
+    #[serde(default = "default_nanogpt_model")]
+    pub nanogpt_model: String,
+    #[serde(default = "default_xai_model")]
+    pub xai_model: String,
     pub ollama_model: String,
 }
 
@@ -102,6 +115,10 @@ struct LlmRuntimeState {
     openai_model: String,
     openrouter_key: Option<String>,
     openrouter_model: String,
+    nanogpt_key: Option<String>,
+    nanogpt_model: String,
+    xai_key: Option<String>,
+    xai_model: String,
     ollama_model: String,
 }
 
@@ -113,8 +130,12 @@ pub struct LlmConfigStatus {
     pub ollama_model: String,
     pub openai_model: String,
     pub openrouter_model: String,
+    pub nanogpt_model: String,
+    pub xai_model: String,
     pub openai_configured: bool,
     pub openrouter_configured: bool,
+    pub nanogpt_configured: bool,
+    pub xai_configured: bool,
     pub deepseek_configured: bool,
     pub ollama_enabled: bool,
 }
@@ -136,6 +157,7 @@ pub struct AgentHarness {
     memory_lock: Mutex<()>,
     bg_tasks: Mutex<HashMap<String, BgTaskEntry>>,
     llm: RwLock<LlmRuntimeState>,
+    nanogpt_base_url: String,
     deep_model: String,
     deepseek_key: Option<String>,
     deepseek_base_url: String,
@@ -171,11 +193,25 @@ impl AgentHarness {
             .or_else(|_| env::var("OPEN_ROUTER_KEY"))
             .ok()
             .filter(|s| !s.is_empty());
+        let nanogpt_key = env::var("NANOGPT_API_KEY")
+            .or_else(|_| env::var("NANO_GPT_API_KEY"))
+            .ok()
+            .filter(|s| !s.is_empty());
+        let xai_key = env::var("XAI_API_KEY")
+            .or_else(|_| env::var("GROK_API_KEY"))
+            .ok()
+            .filter(|s| !s.is_empty());
+        let nanogpt_base_url = env::var("NANOGPT_BASE_URL")
+            .unwrap_or_else(|_| "https://nano-gpt.com/api/v1".to_string());
         let mut openai_model = env::var("FIELDLOG_AGENT_MODEL")
             .or_else(|_| env::var("OPENAI_MODEL"))
             .unwrap_or_else(|_| "gpt-4o-mini".to_string());
         let mut openrouter_model = env::var("OPENROUTER_MODEL")
             .unwrap_or_else(|_| "openai/gpt-4o-mini".to_string());
+        let mut nanogpt_model = env::var("NANOGPT_MODEL")
+            .unwrap_or_else(|_| "gpt-4o-mini".to_string());
+        let mut xai_model = env::var("XAI_MODEL")
+            .unwrap_or_else(|_| "grok-voice-latest".to_string());
         let deep_model = env::var("FIELDLOG_DEEP_AGENT_MODEL")
             .unwrap_or_else(|_| "gpt-4o".to_string());
         let deepseek_key = env::var("DEEPSEEK_API_KEY").ok().filter(|s| !s.is_empty());
@@ -225,6 +261,12 @@ impl AgentHarness {
                 }
                 if !saved.openrouter_model.trim().is_empty() {
                     openrouter_model = saved.openrouter_model;
+                }
+                if !saved.nanogpt_model.trim().is_empty() {
+                    nanogpt_model = saved.nanogpt_model;
+                }
+                if !saved.xai_model.trim().is_empty() {
+                    xai_model = saved.xai_model;
                 }
                 if !saved.ollama_model.trim().is_empty() {
                     ollama_model = saved.ollama_model;
@@ -287,8 +329,13 @@ impl AgentHarness {
                 openai_model,
                 openrouter_key,
                 openrouter_model,
+                nanogpt_key,
+                nanogpt_model,
+                xai_key,
+                xai_model,
                 ollama_model,
             }),
+            nanogpt_base_url,
             deep_model,
             deepseek_key,
             deepseek_base_url,
@@ -311,8 +358,14 @@ impl AgentHarness {
         let g = self.llm.read().unwrap();
         g.openai_key.is_some()
             || g.openrouter_key.is_some()
+            || g.nanogpt_key.is_some()
+            || g.xai_key.is_some()
             || self.deepseek_key.is_some()
             || self.ollama_enabled
+    }
+
+    pub fn xai_api_key(&self) -> Option<String> {
+        self.llm.read().unwrap().xai_key.clone()
     }
 
     pub fn active_provider(&self) -> String {
@@ -321,6 +374,10 @@ impl AgentHarness {
             "openai".to_string()
         } else if g.provider.eq_ignore_ascii_case("openrouter") && g.openrouter_key.is_some() {
             "openrouter".to_string()
+        } else if g.provider.eq_ignore_ascii_case("nanogpt") && g.nanogpt_key.is_some() {
+            "nanogpt".to_string()
+        } else if g.provider.eq_ignore_ascii_case("xai") && g.xai_key.is_some() {
+            "xai".to_string()
         } else if g.provider.eq_ignore_ascii_case("deepseek") && self.deepseek_key.is_some() {
             "deepseek".to_string()
         } else if g.provider.eq_ignore_ascii_case("ollama") && self.ollama_enabled {
@@ -331,6 +388,10 @@ impl AgentHarness {
             "openai".to_string()
         } else if g.openrouter_key.is_some() {
             "openrouter".to_string()
+        } else if g.nanogpt_key.is_some() {
+            "nanogpt".to_string()
+        } else if g.xai_key.is_some() {
+            "xai".to_string()
         } else if self.deepseek_key.is_some() {
             "deepseek".to_string()
         } else {
@@ -345,6 +406,8 @@ impl AgentHarness {
             "deepseek" => self.deepseek_model.clone(),
             "openai" => g.openai_model.clone(),
             "openrouter" => g.openrouter_model.clone(),
+            "nanogpt" => g.nanogpt_model.clone(),
+            "xai" => g.xai_model.clone(),
             "ollama" => g.ollama_model.clone(),
             _ => "none".to_string(),
         }
@@ -361,8 +424,12 @@ impl AgentHarness {
             ollama_model: g.ollama_model.clone(),
             openai_model: g.openai_model.clone(),
             openrouter_model: g.openrouter_model.clone(),
+            nanogpt_model: g.nanogpt_model.clone(),
+            xai_model: g.xai_model.clone(),
             openai_configured: g.openai_key.is_some(),
             openrouter_configured: g.openrouter_key.is_some(),
+            nanogpt_configured: g.nanogpt_key.is_some(),
+            xai_configured: g.xai_key.is_some(),
             deepseek_configured: self.deepseek_key.is_some(),
             ollama_enabled: self.ollama_enabled,
         }
@@ -373,15 +440,19 @@ impl AgentHarness {
         provider: Option<String>,
         openai_model: Option<String>,
         openrouter_model: Option<String>,
+        nanogpt_model: Option<String>,
+        xai_model: Option<String>,
         ollama_model: Option<String>,
         openai_api_key: Option<String>,
         openrouter_api_key: Option<String>,
+        nanogpt_api_key: Option<String>,
+        xai_api_key: Option<String>,
     ) -> Result<LlmConfigStatus> {
         let persisted = {
             let mut g = self.llm.write().unwrap();
             if let Some(p) = provider {
                 let norm = p.trim().to_ascii_lowercase();
-                if matches!(norm.as_str(), "ollama" | "openai" | "openrouter" | "deepseek") {
+                if matches!(norm.as_str(), "ollama" | "openai" | "openrouter" | "nanogpt" | "xai" | "deepseek") {
                     g.provider = norm;
                 }
             }
@@ -390,6 +461,12 @@ impl AgentHarness {
             }
             if let Some(m) = openrouter_model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
                 g.openrouter_model = m;
+            }
+            if let Some(m) = nanogpt_model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                g.nanogpt_model = m;
+            }
+            if let Some(m) = xai_model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                g.xai_model = m;
             }
             if let Some(m) = ollama_model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
                 g.ollama_model = m;
@@ -400,10 +477,18 @@ impl AgentHarness {
             if let Some(k) = openrouter_api_key.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
                 g.openrouter_key = Some(k);
             }
+            if let Some(k) = nanogpt_api_key.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                g.nanogpt_key = Some(k);
+            }
+            if let Some(k) = xai_api_key.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                g.xai_key = Some(k);
+            }
             PersistedLlmConfig {
                 provider: g.provider.clone(),
                 openai_model: g.openai_model.clone(),
                 openrouter_model: g.openrouter_model.clone(),
+                nanogpt_model: g.nanogpt_model.clone(),
+                xai_model: g.xai_model.clone(),
                 ollama_model: g.ollama_model.clone(),
             }
         };
@@ -411,6 +496,117 @@ impl AgentHarness {
             let _ = std::fs::write(&self.llm_config_path, json);
         }
         Ok(self.llm_config_status())
+    }
+
+    pub async fn list_provider_models(&self, provider: &str) -> Result<Vec<Value>> {
+        let prov = provider.trim().to_ascii_lowercase();
+        let (openai_key, openrouter_key, nanogpt_key) = {
+            let g = self.llm.read().unwrap();
+            (g.openai_key.clone(), g.openrouter_key.clone(), g.nanogpt_key.clone())
+        };
+        match prov.as_str() {
+            "openrouter" => {
+                let mut req = self.http.get("https://openrouter.ai/api/v1/models");
+                if let Some(k) = openrouter_key.as_deref() {
+                    req = req.bearer_auth(k);
+                }
+                let body: Value = req.send().await?.error_for_status()?.json().await?;
+                let mut out: Vec<Value> = body["data"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|m| {
+                        let id = m["id"].as_str()?.trim().to_string();
+                        if id.is_empty() { return None; }
+                        let name = m["name"].as_str().unwrap_or(&id).trim().to_string();
+                        Some(json!({ "id": id, "name": name }))
+                    })
+                    .collect();
+                out.sort_by(|a, b| a["id"].as_str().unwrap_or("").cmp(b["id"].as_str().unwrap_or("")));
+                Ok(out)
+            }
+            "nanogpt" => {
+                let url = format!("{}/models", self.nanogpt_base_url.trim_end_matches('/'));
+                let mut req = self.http.get(&url);
+                if let Some(k) = nanogpt_key.as_deref() {
+                    req = req.bearer_auth(k);
+                }
+                let body: Value = req.send().await?.error_for_status()?.json().await?;
+                let items = body["data"].as_array().or_else(|| body.as_array()).cloned().unwrap_or_default();
+                let mut out: Vec<Value> = items
+                    .into_iter()
+                    .filter_map(|m| {
+                        let id = m["id"].as_str()?.trim().to_string();
+                        if id.is_empty() { return None; }
+                        let name = m["name"].as_str().unwrap_or(&id).trim().to_string();
+                        Some(json!({ "id": id, "name": name }))
+                    })
+                    .collect();
+                out.sort_by(|a, b| a["id"].as_str().unwrap_or("").cmp(b["id"].as_str().unwrap_or("")));
+                Ok(out)
+            }
+            "openai" => {
+                let mut out = vec![
+                    json!({ "id": "gpt-4o-mini", "name": "GPT-4o Mini (fast)" }),
+                    json!({ "id": "gpt-4o", "name": "GPT-4o (smart)" }),
+                    json!({ "id": "gpt-4.1-mini", "name": "GPT-4.1 Mini" }),
+                    json!({ "id": "gpt-4.1", "name": "GPT-4.1" }),
+                ];
+                if let Some(k) = openai_key.as_deref() {
+                    if let Ok(resp) = self.http.get("https://api.openai.com/v1/models").bearer_auth(k).send().await {
+                        if let Ok(body) = resp.json::<Value>().await {
+                            let mut seen: std::collections::HashSet<String> = out.iter().filter_map(|v| v["id"].as_str().map(String::from)).collect();
+                            for m in body["data"].as_array().cloned().unwrap_or_default() {
+                                if let Some(id) = m["id"].as_str() {
+                                    if (id.starts_with("gpt-") || id.starts_with("o1") || id.starts_with("o3") || id.starts_with("o4")) && seen.insert(id.to_string()) {
+                                        out.push(json!({ "id": id, "name": id }));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(out)
+            }
+            "xai" => {
+                let mut out = vec![
+                    json!({ "id": "grok-voice-latest", "name": "Grok Voice (Realtime Speech-to-Speech)" }),
+                ];
+                let xai_key = self.llm.read().unwrap().xai_key.clone();
+                if let Some(k) = xai_key.as_deref() {
+                    if let Ok(resp) = self.http.get("https://api.x.ai/v1/models").bearer_auth(k).send().await {
+                        if let Ok(body) = resp.json::<Value>().await {
+                            for m in body["data"].as_array().cloned().unwrap_or_default() {
+                                if let Some(id) = m["id"].as_str() {
+                                    if id.starts_with("grok-") && !id.contains("imagine") {
+                                        out.push(json!({ "id": id, "name": id }));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(out)
+            }
+            "ollama" => {
+                let url = format!("{}/api/tags", self.ollama_url.trim_end_matches('/'));
+                let body: Value = self.http.get(&url).send().await?.error_for_status()?.json().await?;
+                let out: Vec<Value> = body["models"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|m| {
+                        let id = m["name"].as_str()?.trim().to_string();
+                        if id.is_empty() { return None; }
+                        Some(json!({ "id": id, "name": id }))
+                    })
+                    .collect();
+                Ok(out)
+            }
+            _ => Ok(Vec::new()),
+        }
     }
 
     fn openai_key_if_cloud(&self) -> Option<String> {
@@ -439,6 +635,38 @@ impl AgentHarness {
 
     pub async fn reset(&self) {
         self.history.lock().await.clear();
+    }
+
+    /// Build the full agentic system prompt enriched with a live capability manifest
+    /// (tools + MCP servers actually present) plus workspace path and top persistent memories.
+    pub async fn capability_manifest(&self) -> String {
+        let mut caps: Vec<&str> = Vec::new();
+        caps.push("web search & deep multi-source research");
+        caps.push("URL fetching");
+        if self.deepseek_configured() {
+            caps.push("DeepSeek chain-of-thought reasoning");
+        }
+        if self.agy_available() {
+            caps.push("AGY CLI delegation (MCP servers + skills)");
+        }
+        caps.push("GitHub CLI (repos, issues, PRs)");
+        caps.push("Context Palace federated memory lake");
+        caps.push("codebase search, find, read, write, multi-edit");
+        caps.push("git status & diff");
+        caps.push("interactive Harness PTY shell");
+        caps.push("background shell tasks");
+        caps.push("field-log transcript search");
+        caps.push("markdown notes");
+        caps.push("persistent memory");
+        caps.push("live FieldLog UI control");
+        format!(
+            "Live capability manifest for this session ({} tools): {}.",
+            Self::realtime_tool_definitions()
+                .as_array()
+                .map(|a| a.len())
+                .unwrap_or(0),
+            caps.join(", ")
+        )
     }
 
     /// Build the full agentic system prompt enriched with workspace path and top persistent memories.
@@ -506,7 +734,7 @@ impl AgentHarness {
         info!(tool = %name, "realtime/api agent executing tool");
         let t0 = Instant::now();
         if name != "harness_think" {
-            let arg_preview: String = args.to_string().chars().take(260).collect();
+            let arg_preview: String = args.to_string().chars().take(2400).collect();
             self.emit_work(
                 "tool_start",
                 format!("Running {}", name),
@@ -524,11 +752,12 @@ impl AgentHarness {
         let dur_ms = t0.elapsed().as_millis() as u64;
         let bounded: String = output.chars().take(6000).collect();
         let preview: String = bounded.chars().take(280).collect();
+        let stream_detail: String = bounded.chars().take(2400).collect();
         if name != "harness_think" {
             self.emit_work(
                 "tool_result",
                 format!("{} {}", name, if ok { "succeeded" } else { "failed" }),
-                preview.clone(),
+                stream_detail,
                 Some(name.to_string()),
                 Some(ok),
                 Some(dur_ms),
@@ -595,7 +824,7 @@ impl AgentHarness {
     ) -> Result<AgentRun> {
         let active = self.active_provider();
         let llm_snap = self.llm.read().unwrap().clone();
-        let (endpoint, api_key, effective_model, is_openrouter): (String, Option<String>, String, bool) =
+        let (mut endpoint, mut api_key, mut effective_model, mut is_openrouter): (String, Option<String>, String, bool) =
             match active.as_str() {
                 "deepseek" => (
                     format!(
@@ -621,6 +850,25 @@ impl AgentHarness {
                     llm_snap.openrouter_key.clone(),
                     llm_snap.openrouter_model.clone(),
                     true,
+                ),
+                "nanogpt" => (
+                    format!(
+                        "{}/chat/completions",
+                        self.nanogpt_base_url.trim_end_matches('/')
+                    ),
+                    llm_snap.nanogpt_key.clone(),
+                    llm_snap.nanogpt_model.clone(),
+                    false,
+                ),
+                "xai" => (
+                    "https://api.x.ai/v1/chat/completions".to_string(),
+                    llm_snap.xai_key.clone(),
+                    if llm_snap.xai_model == "grok-voice-latest" {
+                        "grok-4.20-0309-non-reasoning".to_string()
+                    } else {
+                        llm_snap.xai_model.clone()
+                    },
+                    false,
                 ),
                 "ollama" => (
                     format!(
@@ -689,7 +937,7 @@ impl AgentHarness {
                     .header("HTTP-Referer", "https://fieldlog.local")
                     .header("X-Title", "FieldLog Node");
             }
-            let resp = req
+            let mut resp = req
                 .send()
                 .await
                 .context("failed connecting to Agent LLM API")?;
@@ -697,7 +945,41 @@ impl AgentHarness {
             if !resp.status().is_success() {
                 let status = resp.status();
                 let err_body = resp.text().await.unwrap_or_default();
-                return Err(anyhow!("Agent LLM HTTP {}: {}", status, err_body));
+                // If a cloud LLM fails (e.g. deprecated OpenRouter model 404 or out of credits),
+                // fall back to local Ollama WITH FULL TOOL ACCESS instead of dropping to tool-less voice.
+                if api_key.is_some() && self.ollama_enabled {
+                    warn!(
+                        status = %status,
+                        model = %effective_model,
+                        error = %err_body,
+                        "cloud agent LLM failed, falling back to local Ollama with tools"
+                    );
+                    endpoint = format!("{}/v1/chat/completions", self.ollama_url.trim_end_matches('/'));
+                    api_key = None;
+                    effective_model = llm_snap.ollama_model.clone();
+                    is_openrouter = false;
+                    let retry_payload = json!({
+                        "model": effective_model,
+                        "messages": messages,
+                        "tools": tools,
+                        "tool_choice": "auto",
+                        "max_tokens": 900
+                    });
+                    resp = self
+                        .http
+                        .post(&endpoint)
+                        .json(&retry_payload)
+                        .send()
+                        .await
+                        .context("failed connecting to local Ollama fallback")?;
+                    if !resp.status().is_success() {
+                        let st2 = resp.status();
+                        let eb2 = resp.text().await.unwrap_or_default();
+                        return Err(anyhow!("Agent LLM HTTP {} (Ollama fallback HTTP {}): {}", status, st2, eb2));
+                    }
+                } else {
+                    return Err(anyhow!("Agent LLM HTTP {}: {}", status, err_body));
+                }
             }
 
             let body: Value = resp.json().await?;
@@ -754,7 +1036,7 @@ impl AgentHarness {
                 info!(tool = %name, "agent executing tool");
                 let t0 = Instant::now();
                 if name != "harness_think" {
-                    let arg_preview: String = args.to_string().chars().take(260).collect();
+                    let arg_preview: String = args.to_string().chars().take(2400).collect();
                     self.emit_work(
                         "tool_start",
                         format!("Running {}", name),
@@ -772,11 +1054,12 @@ impl AgentHarness {
                 let dur_ms = t0.elapsed().as_millis() as u64;
 
                 let preview: String = output.chars().take(280).collect();
+                let stream_detail: String = output.chars().take(2400).collect();
                 if name != "harness_think" {
                     self.emit_work(
                         "tool_result",
                         format!("{} {}", name, if ok { "succeeded" } else { "failed" }),
-                        preview.clone(),
+                        stream_detail,
                         Some(name.clone()),
                         Some(ok),
                         Some(dur_ms),
@@ -1294,11 +1577,22 @@ impl AgentHarness {
                 }
 
                 let cwd = self.resolve_safe_path(args["cwd"].as_str().unwrap_or("."))?;
+                let task_id = format!("bg_{}", &Uuid::new_v4().simple().to_string()[..8]);
+                let log_path = env::temp_dir().join(format!("fieldlog_{}.log", task_id));
+                let log_file = std::fs::File::create(&log_path)?;
+                let log_err = log_file.try_clone()?;
+
                 let filtered_env: Vec<(std::ffi::OsString, std::ffi::OsString)> =
                     std::env::vars_os()
-                        .filter(|(k, _)| k != "OPENAI_API_KEY" && k != "OPENROUTER_API_KEY")
+                        .filter(|(k, _)| {
+                            k != "OPENAI_API_KEY"
+                                && k != "OPENROUTER_API_KEY"
+                                && k != "NANOGPT_API_KEY"
+                                && k != "XAI_API_KEY"
+                                && k != "DEEPSEEK_API_KEY"
+                        })
                         .collect();
-                let fut = ProcessSupervisor::global()
+                let (supervisor_id, mut child) = ProcessSupervisor::global()
                     .command(
                         ProcessCategory::AgentShell,
                         format!("run_command: {}", cmd.chars().take(60).collect::<String>()),
@@ -1308,21 +1602,50 @@ impl AgentHarness {
                     .current_dir(&cwd)
                     .env_clear()
                     .envs(filtered_env)
-                    .output();
+                    .stdout(Stdio::from(log_file))
+                    .stderr(Stdio::from(log_err))
+                    .spawn()
+                    .context("failed spawning command")?;
 
-                let out = tokio::time::timeout(std::time::Duration::from_secs(30), fut)
-                    .await
-                    .map_err(|_| anyhow!("command timed out after 30s"))??;
-
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                let combined = format!(
-                    "exit_code={}\nstdout:\n{}\nstderr:\n{}",
-                    out.status.code().unwrap_or(-1),
-                    stdout.chars().take(3500).collect::<String>(),
-                    stderr.chars().take(1200).collect::<String>()
-                );
-                Ok(combined)
+                // Keep voice responsive: wait up to 8s; if still running, promote to bg_tasks instead of blocking voice
+                match tokio::time::timeout(std::time::Duration::from_secs(8), child.wait()).await {
+                    Ok(Ok(status)) => {
+                        let raw = std::fs::read_to_string(&log_path).unwrap_or_default();
+                        let _ = std::fs::remove_file(&log_path);
+                        let combined = format!(
+                            "exit_code={}\noutput:\n{}",
+                            status.code().unwrap_or(-1),
+                            raw.chars().take(4200).collect::<String>()
+                        );
+                        Ok(combined)
+                    }
+                    Ok(Err(e)) => {
+                        let _ = std::fs::remove_file(&log_path);
+                        Err(anyhow!("command failed: {}", e))
+                    }
+                    Err(_) => {
+                        let pid = child.id().unwrap_or(0);
+                        let entry = BgTaskEntry {
+                            task_id: task_id.clone(),
+                            supervisor_id,
+                            command: cmd.to_string(),
+                            cwd: cwd.display().to_string(),
+                            pid,
+                            log_path: log_path.clone(),
+                            started_at: Utc::now().to_rfc3339(),
+                            child,
+                        };
+                        self.bg_tasks.lock().await.insert(task_id.clone(), entry);
+                        Ok(json!({
+                            "status": "running_in_background",
+                            "task_id": task_id,
+                            "pid": pid,
+                            "log_path": log_path.display().to_string(),
+                            "note": "Command exceeded 8s so it was promoted to a background task to keep voice unblocked. Tell the user it is running in the background and use background_task(action='logs', task_id=...) to check progress."
+                        })
+                        .to_string())
+                    }
+                }
             }
             "list_field_logs" => {
                 let limit = args["limit"].as_u64().unwrap_or(15).min(50) as usize;
@@ -1535,7 +1858,13 @@ impl AgentHarness {
                     "accept-edits" | "auto" | "plan" => mode,
                     _ => "plan",
                 };
-                let fut = ProcessSupervisor::global()
+                // Never block voice: spawn AGY as a tracked background task and return immediately
+                let task_id = format!("agy_{}", &Uuid::new_v4().simple().to_string()[..8]);
+                let log_path = env::temp_dir().join(format!("fieldlog_{}.log", task_id));
+                let log_file = std::fs::File::create(&log_path)?;
+                let log_err = log_file.try_clone()?;
+
+                let (supervisor_id, child) = ProcessSupervisor::global()
                     .command(
                         ProcessCategory::Agy,
                         format!(
@@ -1551,24 +1880,37 @@ impl AgentHarness {
                         "--output-format",
                         "text",
                         "--print-timeout",
-                        "90s",
+                        "0",
                         "--mode",
                         safe_mode,
                     ])
                     .current_dir(&cwd)
-                    .output();
-                let out = tokio::time::timeout(std::time::Duration::from_secs(95), fut)
-                    .await
-                    .map_err(|_| anyhow!("agy delegation timed out after 95s"))??;
-                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                if !stdout.is_empty() {
-                    Ok(stdout.chars().take(5500).collect())
-                } else if !stderr.is_empty() {
-                    Err(anyhow!("agy exited {}: {}", out.status.code().unwrap_or(-1), stderr))
-                } else {
-                    Ok("AGY completed with empty output.".to_string())
-                }
+                    .stdout(Stdio::from(log_file))
+                    .stderr(Stdio::from(log_err))
+                    .spawn()
+                    .context("failed spawning background agy task")?;
+                let pid = child.id().unwrap_or(0);
+                let entry = BgTaskEntry {
+                    task_id: task_id.clone(),
+                    supervisor_id,
+                    command: format!("agy ({}) {}", safe_mode, prompt.chars().take(120).collect::<String>()),
+                    cwd: cwd.display().to_string(),
+                    pid,
+                    log_path: log_path.clone(),
+                    started_at: Utc::now().to_rfc3339(),
+                    child,
+                };
+                self.bg_tasks.lock().await.insert(task_id.clone(), entry);
+                Ok(json!({
+                    "status": "started_in_background",
+                    "task_id": task_id,
+                    "pid": pid,
+                    "mode": safe_mode,
+                    "cwd": cwd.display().to_string(),
+                    "log_path": log_path.display().to_string(),
+                    "note": "Antigravity (agy) was launched in the background so voice stays instant and unblocked. Briefly confirm to the user that it has started, and use background_task(action='logs', task_id=...) later to inspect its output."
+                })
+                .to_string())
             }
             "github_tool" => {
                 self.run_github_tool(args).await
@@ -1709,8 +2051,7 @@ impl AgentHarness {
                     let normalized_model = model_raw.map(|m| {
                         let ml = m.to_ascii_lowercase();
                         match ml.as_str() {
-                            "claude" | "claude-3.5-sonnet" | "sonnet" => "anthropic/claude-3.5-sonnet".to_string(),
-                            "gemini" | "gemini-flash" | "gemini-2.5-flash" => "google/gemini-2.5-flash".to_string(),
+                            "claude" | "claude-sonnet" | "sonnet" => "anthropic/claude-sonnet-4".to_string(),
                             "deepseek" | "deepseek-v3" => "deepseek/deepseek-chat-v3-0324".to_string(),
                             "llama" | "llama-free" => "meta-llama/llama-3.3-70b-instruct:free".to_string(),
                             _ => m.to_string(),
@@ -1719,12 +2060,18 @@ impl AgentHarness {
                     let target_prov = inferred_provider.as_deref().unwrap_or("");
                     let openai_model = if target_prov == "openai" { normalized_model.clone() } else { None };
                     let openrouter_model = if target_prov == "openrouter" { normalized_model.clone() } else { None };
+                    let nanogpt_model = if target_prov == "nanogpt" { normalized_model.clone() } else { None };
+                    let xai_model = if target_prov == "xai" { normalized_model.clone() } else { None };
                     let ollama_model = if target_prov == "ollama" { normalized_model.clone() } else { None };
                     let status = self.update_llm_config(
                         inferred_provider,
                         openai_model,
                         openrouter_model,
+                        nanogpt_model,
+                        xai_model,
                         ollama_model,
+                        None,
+                        None,
                         None,
                         None,
                     )?;
@@ -2362,6 +2709,8 @@ impl AgentHarness {
                         .filter(|(k, _)| {
                             k != "OPENAI_API_KEY"
                                 && k != "OPENROUTER_API_KEY"
+                                && k != "NANOGPT_API_KEY"
+                                && k != "XAI_API_KEY"
                                 && k != "DEEPSEEK_API_KEY"
                         })
                         .collect();
@@ -2785,7 +3134,7 @@ impl AgentHarness {
             }),
             json!({
                 "name": "delegate_to_agy",
-                "description": "Delegate a task directly to the local Antigravity (agy) CLI agent, unlocking Gemini 4 Neon, all 18 MCP servers (Linear, LinkedIn, ArtCraft/DeckCraft/PDFCraft/SoundCraft/FigCraft, Chrome DevTools), and installed AGY skills.",
+                "description": "Delegate a task to the local Antigravity (agy) CLI agent in the background (non-blocking, returns a task_id immediately so voice is never blocked). Unlocks Gemini 4 Neon, all MCP servers, and AGY skills. Check progress later with background_task(action='logs', task_id=...).",
                 "parameters": {
                     "type": "object",
                     "properties": {

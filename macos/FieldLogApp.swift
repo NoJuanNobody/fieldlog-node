@@ -7,6 +7,110 @@ import ScreenCaptureKit
 import Network
 import UserNotifications
 
+/// Native CoreAudio microphone capture via AVAudioEngine (bypasses WKWebView's
+/// com.apple.WebKit.GPU VoiceProcessor zero-buffer bug on macOS when Bluetooth/VPIO is active).
+final class NativeMicCapture {
+    private let queue = DispatchQueue(label: "local.fieldlog.nativemic", qos: .userInteractive)
+    private var engine: AVAudioEngine?
+    private var active = false
+    private var accum: [Float] = []
+    private var agcGain: Float = 1.0
+    var onMicPacket: ((String) -> Void)?
+
+    private func logApp(_ msg: String) {
+        let logFile = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/fieldlog-app.log").path
+        let line = "[\(ISO8601DateFormatter().string(from: Date()))] NativeMicCapture: \(msg)\n"
+        if let fh = FileHandle(forWritingAtPath: logFile) {
+            fh.seekToEndOfFile()
+            if let d = line.data(using: .utf8) { fh.write(d) }
+            fh.closeFile()
+        } else {
+            try? line.write(toFile: logFile, atomically: true, encoding: .utf8)
+        }
+    }
+
+    func start() {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            if self.active { return }
+            let eng = AVAudioEngine()
+            let input = eng.inputNode
+            let fmt = input.outputFormat(forBus: 0)
+            guard fmt.sampleRate > 0 && fmt.channelCount > 0 else {
+                self.logApp("invalid input format sr=\(fmt.sampleRate) ch=\(fmt.channelCount)")
+                return
+            }
+            let inRate = fmt.sampleRate
+            let ratio = inRate / 16000.0
+            self.accum.removeAll(keepingCapacity: true)
+            self.agcGain = 1.0
+            input.installTap(onBus: 0, bufferSize: 2048, format: fmt) { [weak self] buffer, _ in
+                guard let self = self, let chData = buffer.floatChannelData else { return }
+                let frameCount = Int(buffer.frameLength)
+                guard frameCount > 0 else { return }
+                let ch0 = chData[0]
+                let outLen = Int(Double(frameCount) / ratio)
+                guard outLen > 0 else { return }
+                // Measure raw peak for adaptive AGC (handles quiet Bluetooth HFP 16kHz mics)
+                var rawPeak: Float = 0.0
+                for i in 0..<frameCount {
+                    let a = abs(ch0[i])
+                    if a > rawPeak { rawPeak = a }
+                }
+                if rawPeak > 0.0002 {
+                    let desired = min(120.0, max(1.0, 0.28 / rawPeak))
+                    // Fast attack if clipping risk, smooth ramp-up for quiet mics
+                    let alpha: Float = desired < self.agcGain ? 0.5 : 0.25
+                    self.agcGain = self.agcGain + alpha * (desired - self.agcGain)
+                }
+                let g = self.agcGain
+                self.accum.reserveCapacity(self.accum.count + outLen)
+                for i in 0..<outLen {
+                    let idx = min(frameCount - 1, Int(Double(i) * ratio))
+                    let s = ch0[idx] * g
+                    self.accum.append(max(-0.98, min(0.98, s)))
+                }
+                while self.accum.count >= 1536 {
+                    let chunk = Array(self.accum.prefix(1536))
+                    self.accum.removeFirst(1536)
+                    let data = chunk.withUnsafeBufferPointer { ptr in
+                        Data(buffer: ptr)
+                    }
+                    let b64 = data.base64EncodedString()
+                    DispatchQueue.main.async { [weak self] in
+                        self?.onMicPacket?(b64)
+                    }
+                }
+            }
+            do {
+                eng.prepare()
+                try eng.start()
+                self.engine = eng
+                self.active = true
+                self.logApp("started sr=\(inRate) ch=\(fmt.channelCount)")
+            } catch {
+                input.removeTap(onBus: 0)
+                self.logApp("start failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func stop() {
+        queue.async { [weak self] in
+            guard let self = self, self.active else { return }
+            self.active = false
+            if let eng = self.engine {
+                eng.inputNode.removeTap(onBus: 0)
+                eng.stop()
+            }
+            self.engine = nil
+            self.accum.removeAll(keepingCapacity: false)
+            self.logApp("stopped")
+        }
+    }
+}
+
 /// Zero-bridge local loopback MJPEG server (Discord-style low-latency frame pacing:
 /// drops frames if socket is busy so latency never accumulates, avoids base64 + WKWebView JS bridge).
 final class LocalScreenStreamServer {
@@ -564,6 +668,10 @@ final class FloatingPanel: NSPanel {
     override var canBecomeMain: Bool { true }
 }
 
+final class NonDraggableContainerView: NSView {
+    override var mouseDownCanMoveWindow: Bool { false }
+}
+
 final class ToolbarView: NSView {
     var contextMenuProvider: (() -> NSMenu)?
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -739,6 +847,7 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
     private var screenVideoActive = false
     private var systemAudioStatus = "idle"
     private var sysAudioCaptureObj: AnyObject?
+    private let nativeMicCapture = NativeMicCapture()
 
     // Live Process Supervisor polling + floating HUD state
     private var activeProcessCount = 0
@@ -863,6 +972,12 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         applyFloatingState(isFloating)
         applySidekickState(isSidekickOpen, animate: false)
         setupSystemAudioCapture()
+        nativeMicCapture.onMicPacket = { [weak self] b64 in
+            self?.cameraWebView?.evaluateJavaScript(
+                "window.__fieldlogPushNativeMic && window.__fieldlogPushNativeMic('\(b64)')",
+                completionHandler: nil
+            )
+        }
         loadCurrentServer()
         startProcessPolling()
         showPanelNearStatusItem()
@@ -1507,6 +1622,7 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         camConfig.userContentController.add(self, name: "sidekickToggle")
         camConfig.userContentController.add(self, name: "windowDrag")
         camConfig.userContentController.add(self, name: "systemAudioToggle")
+        camConfig.userContentController.add(self, name: "nativeMicToggle")
         camConfig.userContentController.add(self, name: "separateMusicToggle")
         camConfig.userContentController.add(self, name: "screenCaptureToggle")
         camConfig.userContentController.add(self, name: "copyText")
@@ -1521,6 +1637,7 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         sideConfig.userContentController.add(self, name: "copyText")
         sideConfig.userContentController.add(self, name: "startCall")
         sideConfig.userContentController.add(self, name: "openPrivacySettings")
+        sideConfig.userContentController.add(self, name: "focusWebView")
 
         // Split view below toolbar
         let splitRect = NSRect(x: 0, y: 0, width: root.bounds.width, height: root.bounds.height - toolbarHeight)
@@ -1536,7 +1653,7 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         cameraWebView.navigationDelegate = self
         cameraWebView.setValue(false, forKey: "drawsBackground")
 
-        sidekickContainer = NSView(frame: NSRect(x: 0, y: 0, width: splitWidth - compactWidth, height: splitRect.height))
+        sidekickContainer = NonDraggableContainerView(frame: NSRect(x: 0, y: 0, width: splitWidth - compactWidth, height: splitRect.height))
         sidekickContainer.autoresizingMask = [.width, .height]
         sidekickWebView = WKWebView(frame: sidekickContainer.bounds, configuration: sideConfig)
         sidekickWebView.translatesAutoresizingMaskIntoConstraints = false
@@ -1632,6 +1749,8 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         }
         if let url = URL(string: activeBaseURL + path) {
             sidekickWebView.load(URLRequest(url: url))
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(sidekickWebView)
         }
     }
 
@@ -1749,10 +1868,21 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
             toggleFloatAction()
         } else if message.name == "systemAudioToggle" {
             toggleHeadphoneCapture()
+        } else if message.name == "nativeMicToggle" {
+            let enable = (message.body as? Bool) ?? false
+            if enable {
+                nativeMicCapture.start()
+            } else {
+                nativeMicCapture.stop()
+            }
         } else if message.name == "separateMusicToggle" {
             toggleSeparateMusicApps()
         } else if message.name == "screenCaptureToggle" {
             toggleScreenCapture()
+        } else if message.name == "focusWebView" {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(sidekickWebView)
         } else if message.name == "copyText" {
             if let text = message.body as? String, !text.isEmpty {
                 let pb = NSPasteboard.general
@@ -1847,6 +1977,10 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
             pushAudioStateToWebView()
             pushSidekickStateToWebView()
             dispatchPendingPairToken()
+        } else if webView === sidekickWebView {
+            if webView.url?.path == "/harness" {
+                window.makeFirstResponder(sidekickWebView)
+            }
         }
     }
 
