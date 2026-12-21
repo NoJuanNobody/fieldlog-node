@@ -1912,11 +1912,23 @@ impl VoiceEngine {
         let full_reply = if self.active_openai_key().is_some() {
             let llm_fut = self.stream_openai_sentences(&messages, sent_tx);
             let tts_fut = async {
+                let mut use_local_fallback = false;
                 while let Some(sentence) = sent_rx.recv().await {
+                    if tx.is_closed() {
+                        break;
+                    }
                     let delta = serde_json::json!({"type":"sentence","text":sentence}).to_string();
-                    let _ = tx.send(Ok(Self::frame_packet(1, delta.as_bytes()))).await;
-                    if let Err(e) = self.stream_openai_pcm(&sentence, voice_override, tx).await {
-                        warn!(error = %e, "streaming PCM TTS failed for sentence");
+                    if tx.send(Ok(Self::frame_packet(1, delta.as_bytes()))).await.is_err() {
+                        break;
+                    }
+                    if !use_local_fallback {
+                        if let Err(e) = self.stream_openai_pcm(&sentence, voice_override, tx).await {
+                            warn!(error = %e, "streaming OpenAI PCM TTS failed; falling back to local Kokoro-82M");
+                            use_local_fallback = true;
+                            self.stream_local_tts_pcm(&sentence, tx).await;
+                        }
+                    } else {
+                        self.stream_local_tts_pcm(&sentence, tx).await;
                     }
                 }
             };
@@ -2124,6 +2136,38 @@ impl VoiceEngine {
     }
 
     /// Stream an already-generated agent reply sentence-by-sentence as 24kHz PCM audio frames.
+    async fn stream_local_tts_pcm(
+        &self,
+        sentence: &str,
+        tx: &tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>,
+    ) {
+        let pcm_res = match self.synthesize_kokoro_pcm(sentence).await {
+            Ok(pcm) => Ok(pcm),
+            Err(kokoro_err) => {
+                warn!(error = %kokoro_err, "warm Kokoro-82M worker failed; falling back to CLI WAV TTS");
+                self.synthesize_reply_wav(sentence).await.map(|wav| {
+                    if wav.len() > 44 && &wav[0..4] == b"RIFF" {
+                        wav[44..].to_vec()
+                    } else {
+                        wav
+                    }
+                })
+            }
+        };
+        match pcm_res {
+            Ok(pcm) => {
+                for chunk in pcm.chunks(8192) {
+                    if tx.send(Ok(Self::frame_packet(2, chunk))).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            Err(e) => {
+                warn!(error = %e, "local TTS synthesis failed for sentence");
+            }
+        }
+    }
+
     pub async fn stream_text_reply_pcm(
         &self,
         transcript: &str,
@@ -2145,45 +2189,23 @@ impl VoiceEngine {
             sentences
         };
 
-        if self.active_openai_key().is_some() {
-            for sentence in chunks {
-                let delta = serde_json::json!({"type":"sentence","text":sentence}).to_string();
-                let _ = tx.send(Ok(Self::frame_packet(1, delta.as_bytes()))).await;
-                if let Err(e) = self.stream_openai_pcm(&sentence, voice_override, tx).await {
-                    warn!(error = %e, "streaming PCM TTS failed for agent sentence");
-                }
+        let mut use_local_fallback = self.active_openai_key().is_none();
+        for sentence in chunks {
+            if tx.is_closed() {
+                break;
             }
-        } else {
-            for sentence in chunks {
-                if tx.is_closed() {
-                    break;
+            let delta = serde_json::json!({"type":"sentence","text":sentence}).to_string();
+            if tx.send(Ok(Self::frame_packet(1, delta.as_bytes()))).await.is_err() {
+                break;
+            }
+            if !use_local_fallback {
+                if let Err(e) = self.stream_openai_pcm(&sentence, voice_override, tx).await {
+                    warn!(error = %e, "streaming OpenAI PCM TTS failed for agent sentence; falling back to local Kokoro-82M");
+                    use_local_fallback = true;
+                    self.stream_local_tts_pcm(&sentence, tx).await;
                 }
-                let delta = serde_json::json!({"type":"sentence","text":sentence}).to_string();
-                if tx.send(Ok(Self::frame_packet(1, delta.as_bytes()))).await.is_err() {
-                    break;
-                }
-                let pcm_res = match self.synthesize_kokoro_pcm(&sentence).await {
-                    Ok(pcm) => Ok(pcm),
-                    Err(_) => self.synthesize_reply_wav(&sentence).await.map(|wav| {
-                        if wav.len() > 44 && &wav[0..4] == b"RIFF" {
-                            wav[44..].to_vec()
-                        } else {
-                            wav
-                        }
-                    }),
-                };
-                match pcm_res {
-                    Ok(pcm) => {
-                        for chunk in pcm.chunks(8192) {
-                            if tx.send(Ok(Self::frame_packet(2, chunk))).await.is_err() {
-                                break;
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        warn!(error = %e, "local TTS synthesis failed for agent sentence");
-                    }
-                }
+            } else {
+                self.stream_local_tts_pcm(&sentence, tx).await;
             }
         }
 
