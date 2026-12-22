@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FieldLog Skydive</title>
+<style>
+  body { font-family: -apple-system, system-ui, sans-serif; margin: 2rem auto; max-width: 760px; padding: 0 1rem; line-height: 1.45; }
+  .card { border: 1px solid #ddd; border-radius: 12px; padding: 1rem 1.25rem; margin: 1rem 0; }
+  .armed { border-color: #c0392b; background: #fdf2f2; }
+  button { padding: .45rem .9rem; border-radius: 8px; border: 1px solid #bbb; background: #f7f7f7; cursor: pointer; }
+  button.primary { background: #111; color: #fff; border-color: #111; }
+  input[type=text] { width: 100%; padding: .6rem; border: 1px solid #bbb; border-radius: 8px; box-sizing: border-box; }
+  pre { background: #f6f6f6; padding: .75rem; border-radius: 8px; overflow-x: auto; white-space: pre-wrap; }
+  .row { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+  .muted { color: #666; font-size: .9em; }
+</style>
+</head>
+<body>
+<h1>Skydive control</h1>
+<p class="muted">Text / voice-transcript commands go through the instant grammar and the
+4-layer SafetyGate. Confirm verdicts wait here for approval. Double-Escape or any
+human key press stops execution until reset. Audits record verb + outcome only —
+never command text.</p>
+
+<div class="card" id="status-card">
+  <div class="row"><strong>Status</strong> <span id="status">loading…</span></div>
+  <p class="muted" id="arm-note"></p>
+  <div class="row">
+    <button id="mode-dry">Dry-run</button>
+    <button id="mode-live">Arm live (persistent)</button>
+    <button id="mode-off">Off</button>
+    <button id="reset">Reset kill switch</button>
+  </div>
+  <p class="muted">Live stays armed across sessions once enabled — no per-session
+  re-arming. Disarm any time with Dry-run / Off, or <code>FIELDLOG_SKYDIVE=dry-run</code>.</p>
+</div>
+
+<div class="card">
+  <label for="cmd"><strong>Command</strong></label>
+  <p class="muted">Examples: <code>scroll down 2</code>, <code>again</code>,
+  <code>click 400 300</code>, <code>press cmd+delete</code> (needs approval),
+  <code>drag 10 20 200 200</code>. Unsupported verbs report as unsupported.</p>
+  <input type="text" id="cmd" placeholder="scroll down" autocomplete="off">
+  <div class="row" style="margin-top:.6rem"><button class="primary" id="send">Send</button></div>
+  <pre id="result" hidden></pre>
+</div>
+
+<div class="card">
+  <strong>Pending approvals</strong>
+  <div id="pending"><p class="muted">None.</p></div>
+</div>
+
+<script>
+const token = window.__fieldlogLocalToken
+  || new URLSearchParams(location.search).get('token')
+  || localStorage.getItem('fieldlog_local_token') || '';
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    ...opts,
+    headers: { 'Content-Type': 'application/json',
+               ...(token ? { 'X-FieldLog-Local-Token': token } : {}),
+               ...(opts.headers || {}) },
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || ('HTTP ' + res.status));
+  return body;
+}
+function show(obj) {
+  const el = document.getElementById('result');
+  el.hidden = false;
+  el.textContent = JSON.stringify(obj, null, 2);
+}
+async function refresh() {
+  try {
+    const s = await api('/api/skydive/status');
+    document.getElementById('status').textContent =
+      `${s.mode} · backend ${s.backend} · ${s.platform}` +
+      (s.killswitch_stopped ? ` · STOPPED (${s.killswitch_reason || 'kill switch'})` : '') +
+      ` · monitor ${s.monitor_status} · pending ${s.pending_approvals}`;
+    document.getElementById('status-card').className = 'card' + (s.armed ? ' armed' : '');
+    document.getElementById('arm-note').textContent = s.armed
+      ? 'LIVE ARMED — commands inject real OS input (macOS). SafetyGate confirmations, double-Escape kill switch, and human-input takeover still apply.'
+      : (s.live_available ? 'Not armed. Dry-run records commands without injecting input.'
+                          : 'Live execution is macOS-only; this host can dry-run.');
+    const p = await api('/api/skydive/approvals');
+    const box = document.getElementById('pending');
+    if (!p.pending.length) { box.innerHTML = '<p class="muted">None.</p>'; return; }
+    box.innerHTML = '';
+    for (const item of p.pending) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const label = document.createElement('span');
+      label.textContent = `${item.summary} — ${item.verdict_reason} (expires ${item.expires_in_secs}s)`;
+      const ok = document.createElement('button');
+      ok.className = 'primary'; ok.textContent = 'Approve';
+      ok.onclick = async () => { show(await api(`/api/skydive/approvals/${item.approval_id}/approve`, { method: 'POST' })); refresh(); };
+      const no = document.createElement('button');
+      no.textContent = 'Deny';
+      no.onclick = async () => { show(await api(`/api/skydive/approvals/${item.approval_id}/deny`, { method: 'POST' })); refresh(); };
+      row.append(label, ok, no);
+      box.append(row);
+    }
+  } catch (e) {
+    document.getElementById('status').textContent = 'error: ' + e.message;
+  }
+}
+async function setMode(mode) {
+  show(await api('/api/skydive/mode', { method: 'POST', body: JSON.stringify({ mode }) }));
+  refresh();
+}
+document.getElementById('mode-dry').onclick = () => setMode('dry_run');
+document.getElementById('mode-live').onclick = () => setMode('live');
+document.getElementById('mode-off').onclick = () => setMode('off');
+document.getElementById('reset').onclick = async () => {
+  show(await api('/api/skydive/reset', { method: 'POST' })); refresh();
+};
+document.getElementById('send').onclick = async () => {
+  const text = document.getElementById('cmd').value.trim();
+  if (!text) return;
+  show(await api('/api/skydive/command', { method: 'POST', body: JSON.stringify({ text }) }));
+  refresh();
+};
+document.getElementById('cmd').addEventListener('keydown', e => {
+  if (e.key === 'Enter') document.getElementById('send').click();
+});
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>

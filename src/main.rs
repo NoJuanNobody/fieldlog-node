@@ -11,6 +11,7 @@ mod signal;
 mod skydive;
 mod social;
 mod store;
+mod telemetry;
 mod vad;
 mod voice;
 
@@ -23,7 +24,11 @@ use auth::AuthGate;
 use continuity::ContinuityStore;
 use axum::{
     body::{Body, Bytes},
-    extract::{DefaultBodyLimit, Path as AxumPath, Query, State},
+    extract::{
+        ws::{Message as AxumWsMsg, WebSocket, WebSocketUpgrade},
+        DefaultBodyLimit, MatchedPath, Path as AxumPath, Query, Request, State,
+    },
+    middleware::{self, Next},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{
         sse::{Event, KeepAlive, Sse},
@@ -32,7 +37,7 @@ use axum::{
     routing::{delete, get, patch, post},
     Json, Router,
 };
-use futures_util::{stream, StreamExt};
+use futures_util::{stream, SinkExt, StreamExt};
 use identity::NodeIdentity;
 use listening_context::{
     IngestResult, ListeningContext, ListeningIngestReq, ListeningSettingsPatch, ListeningSource,
@@ -66,6 +71,8 @@ const XTERM_FIT_JS: &str = include_str!("../web/vendor/addon-fit.min.js");
 const INVITE_HTML: &str = include_str!("../web/invite.html");
 const PAIR_HTML: &str = include_str!("../web/pair.html");
 const AUDIO_HTML: &str = include_str!("../web/audio.html");
+const TELEMETRY_HTML: &str = include_str!("../web/telemetry.html");
+const SKYDIVE_HTML: &str = include_str!("../web/skydive.html");
 
 struct AppState {
     store: Arc<CasStore>,
@@ -84,6 +91,8 @@ struct AppState {
     is_cloud_server: bool,
     audio_router: SharedAudioRouter,
     listening: Arc<ListeningContext>,
+    telemetry: Arc<telemetry::Telemetry>,
+    skydive: Arc<skydive::service::SkydiveService>,
 }
 
 impl AppState {
@@ -417,6 +426,25 @@ async fn main() -> anyhow::Result<()> {
 
     let _processes = proc_supervisor::ProcessSupervisor::init_global(&data_dir);
 
+    // Local-first telemetry: OFF unless opted in (dashboard toggle or
+    // FIELDLOG_TELEMETRY=local); FIELDLOG_TELEMETRY=off is a kill switch.
+    let telemetry = Arc::new(telemetry::Telemetry::open(&data_dir));
+    telemetry.record_app_start();
+
+    // Skydive control: dry-run by default; live stays armed across sessions
+    // once enabled (FIELDLOG_SKYDIVE=live or persisted dashboard setting).
+    // Never available on the cloud server.
+    let skydive = Arc::new(skydive::service::SkydiveService::open(
+        &data_dir,
+        !is_cloud_server,
+    ));
+    if skydive.mode() == skydive::service::SkydiveMode::Live {
+        tracing::warn!(
+            "skydive live execution is ARMED (persistent setting); SafetyGate \
+             confirmations, double-Escape kill switch, and human-input takeover apply"
+        );
+    }
+
     let state = Arc::new(AppState {
         store,
         voice,
@@ -434,6 +462,8 @@ async fn main() -> anyhow::Result<()> {
         is_cloud_server,
         audio_router: new_shared_audio_router(),
         listening,
+        telemetry,
+        skydive,
     });
 
     // Local Mac node: spawn single authoritative background signal poller (eliminates duplicate-pane mailbox stealing)
@@ -472,6 +502,19 @@ async fn main() -> anyhow::Result<()> {
         .route("/favicon.ico", get(serve_favicon))
         .route("/signal-bloom.png", get(serve_favicon))
         .route("/dashboard", get(serve_dashboard))
+        .route("/telemetry", get(serve_telemetry))
+        .route("/api/telemetry/summary", get(telemetry_summary))
+        .route("/api/telemetry/settings", post(telemetry_settings))
+        .route("/api/telemetry/export", get(telemetry_export))
+        .route("/api/telemetry/events", delete(telemetry_purge))
+        .route("/skydive", get(serve_skydive))
+        .route("/api/skydive/status", get(skydive_status))
+        .route("/api/skydive/command", post(skydive_command))
+        .route("/api/skydive/mode", post(skydive_mode))
+        .route("/api/skydive/approvals", get(skydive_approvals))
+        .route("/api/skydive/approvals/{id}/approve", post(skydive_approve))
+        .route("/api/skydive/approvals/{id}/deny", post(skydive_deny))
+        .route("/api/skydive/reset", post(skydive_reset))
         .route("/audio", get(serve_audio_studio))
         .route("/api/audio/state", get(audio_get_state))
         .route("/api/audio/presets/load", post(audio_load_preset))
@@ -546,6 +589,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/agent/memory", get(agent_memory_list).post(agent_memory_upsert))
         .route("/api/agent/memory/{key}", delete(agent_memory_delete))
         .route("/api/llm/config", get(get_llm_config).post(set_llm_config))
+        .route("/api/llm/models", get(get_llm_models))
         .route("/api/continuity/brief", get(continuity_brief))
         .route("/api/continuity/reviewed", post(continuity_reviewed))
         .route("/api/continuity/checkpoints", get(continuity_list_checkpoints).post(continuity_create_checkpoint))
@@ -573,9 +617,17 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/voice/turn/stream", post(voice_turn_stream))
         .route("/api/voice/transcribe-caller", post(voice_transcribe_caller))
         .route("/api/voice/realtime-session", post(voice_realtime_session))
+        .route("/api/voice/xai-ws", get(voice_xai_ws))
         .route("/api/voice/reset", post(voice_reset))
         .route("/api/voice/vad", post(voice_vad))
         .route("/api/voice/vad/reset", post(voice_vad_reset))
+        // Telemetry middleware (route_layer so MatchedPath is available):
+        // records route template + status + duration only, never query
+        // strings, bodies, headers, or arguments. No-op unless opted in.
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            telemetry_middleware,
+        ))
         // Allow up to 64 MiB per individual video chunk (long recordings split into many chunks)
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .layer(cors_layer)
@@ -601,6 +653,221 @@ async fn serve_favicon() -> Response {
 
 async fn serve_dashboard() -> Html<&'static str> {
     Html(DASHBOARD_HTML)
+}
+
+async fn serve_telemetry() -> Html<&'static str> {
+    Html(TELEMETRY_HTML)
+}
+
+async fn serve_skydive() -> Html<&'static str> {
+    Html(SKYDIVE_HTML)
+}
+
+/// Records allowlisted telemetry per request: method + matched route
+/// template, response status, duration. Query strings, bodies, headers,
+/// and arguments are never read here.
+async fn telemetry_middleware(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let method = req.method().as_str().to_string();
+    let route_template = req
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|m| m.as_str().to_string())
+        .unwrap_or_else(|| "unmatched".to_string());
+    let started = std::time::Instant::now();
+    let response = next.run(req).await;
+    let skip = route_template.starts_with("/api/telemetry")
+        || route_template == "/telemetry"
+        || route_template.starts_with("/vendor/")
+        || route_template == "/favicon.ico"
+        || route_template == "/signal-bloom.png";
+    if !skip {
+        state.telemetry.record_http(
+            &method,
+            &route_template,
+            response.status().as_u16(),
+            started.elapsed().as_millis() as u64,
+        );
+    }
+    response
+}
+
+async fn telemetry_summary(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<telemetry::Summary>, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    Ok(Json(state.telemetry.summary()))
+}
+
+#[derive(Deserialize)]
+struct TelemetrySettingsReq {
+    enabled: bool,
+}
+
+async fn telemetry_settings(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<TelemetrySettingsReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let effective = state
+        .telemetry
+        .set_enabled(req.enabled)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({
+        "enabled": effective,
+        "env_override": state.telemetry.env_override(),
+    })))
+}
+
+async fn telemetry_export(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Response, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/x-ndjson")
+        .header(
+            header::CONTENT_DISPOSITION,
+            "attachment; filename=\"fieldlog-telemetry.jsonl\"",
+        )
+        .body(Body::from(state.telemetry.export_jsonl()))
+        .unwrap())
+}
+
+/// Manual delete only. Telemetry retention is permanent — nothing in the
+/// node rotates or expires this data automatically.
+async fn telemetry_purge(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    state
+        .telemetry
+        .purge()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "purged": true })))
+}
+
+// --- Skydive control slice -------------------------------------------------
+// Command execution is sensitive: every API handler requires the local token
+// when one is configured. Responses and telemetry audits carry verb/outcome
+// only — never raw command text, arguments, or user content (PHI rule).
+
+fn skydive_audit(state: &AppState, outcome: &skydive::service::CommandOutcome, started: std::time::Instant) {
+    state.telemetry.record_audit_command(
+        &outcome.audit_command,
+        outcome.audit_success,
+        outcome.verified,
+        started.elapsed().as_millis() as u64,
+    );
+}
+
+async fn skydive_status(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<skydive::service::SkydiveStatus>, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    Ok(Json(state.skydive.status()))
+}
+
+async fn skydive_command(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<skydive::service::CommandRequest>,
+) -> Result<Json<skydive::service::CommandOutcome>, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let started = std::time::Instant::now();
+    let outcome = state.skydive.submit(&req);
+    skydive_audit(&state, &outcome, started);
+    Ok(Json(outcome))
+}
+
+#[derive(Deserialize)]
+struct SkydiveModeReq {
+    mode: String,
+}
+
+/// Persistently arm/disarm live execution. Once armed it stays armed across
+/// sessions until disarmed here or via FIELDLOG_SKYDIVE.
+async fn skydive_mode(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<SkydiveModeReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let mode = skydive::service::SkydiveMode::parse(&req.mode).ok_or((
+        StatusCode::BAD_REQUEST,
+        "mode must be live, dry_run, or off".to_string(),
+    ))?;
+    let effective = state
+        .skydive
+        .set_mode(mode)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    state.telemetry.record_audit_command(
+        &format!("skydive.mode.{}", effective.as_str()),
+        true,
+        true,
+        0,
+    );
+    Ok(Json(serde_json::json!({
+        "mode": effective.as_str(),
+        "armed": effective == skydive::service::SkydiveMode::Live,
+        "status": state.skydive.status(),
+    })))
+}
+
+async fn skydive_approvals(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    Ok(Json(serde_json::json!({ "pending": state.skydive.list_pending() })))
+}
+
+async fn skydive_approve(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<skydive::service::CommandOutcome>, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let started = std::time::Instant::now();
+    let outcome = state.skydive.approve(&id);
+    skydive_audit(&state, &outcome, started);
+    Ok(Json(outcome))
+}
+
+async fn skydive_deny(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<skydive::service::CommandOutcome>, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let started = std::time::Instant::now();
+    let outcome = state.skydive.deny(&id);
+    skydive_audit(&state, &outcome, started);
+    Ok(Json(outcome))
+}
+
+async fn skydive_reset(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let dropped = state.skydive.reset();
+    state
+        .telemetry
+        .record_audit_command("skydive.reset", true, true, 0);
+    Ok(Json(serde_json::json!({
+        "reset": true,
+        "dropped_approvals": dropped,
+        "status": state.skydive.status(),
+    })))
 }
 
 async fn serve_transcriptions() -> Html<&'static str> {
@@ -831,11 +1098,19 @@ struct LlmConfigUpdateReq {
     #[serde(default)]
     openrouter_model: Option<String>,
     #[serde(default)]
+    nanogpt_model: Option<String>,
+    #[serde(default)]
+    xai_model: Option<String>,
+    #[serde(default)]
     ollama_model: Option<String>,
     #[serde(default)]
     openai_api_key: Option<String>,
     #[serde(default)]
     openrouter_api_key: Option<String>,
+    #[serde(default)]
+    nanogpt_api_key: Option<String>,
+    #[serde(default)]
+    xai_api_key: Option<String>,
 }
 
 fn upsert_fieldlog_env_key(var_name: &str, value: &str) {
@@ -879,6 +1154,31 @@ async fn get_llm_config(
     Ok(Json(state.agent.llm_config_status()))
 }
 
+#[derive(Deserialize, Default)]
+struct LlmModelsQuery {
+    #[serde(default)]
+    provider: Option<String>,
+}
+
+async fn get_llm_models(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(q): Query<LlmModelsQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let provider = q.provider.unwrap_or_else(|| state.agent.llm_config_status().provider);
+    let models = state
+        .agent
+        .list_provider_models(&provider)
+        .await
+        .map_err(internal_err)?;
+    Ok(Json(serde_json::json!({
+        "provider": provider,
+        "count": models.len(),
+        "models": models
+    })))
+}
+
 async fn set_llm_config(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -895,6 +1195,16 @@ async fn set_llm_config(
             upsert_fieldlog_env_key("OPENROUTER_API_KEY", k);
         }
     }
+    if let Some(ref k) = req.nanogpt_api_key {
+        if !k.trim().is_empty() {
+            upsert_fieldlog_env_key("NANOGPT_API_KEY", k);
+        }
+    }
+    if let Some(ref k) = req.xai_api_key {
+        if !k.trim().is_empty() {
+            upsert_fieldlog_env_key("XAI_API_KEY", k);
+        }
+    }
     state.voice.update_llm_config(
         req.provider.clone(),
         req.openai_model.clone(),
@@ -909,9 +1219,13 @@ async fn set_llm_config(
             req.provider,
             req.openai_model,
             req.openrouter_model,
+            req.nanogpt_model,
+            req.xai_model,
             req.ollama_model,
             req.openai_api_key,
             req.openrouter_api_key,
+            req.nanogpt_api_key,
+            req.xai_api_key,
         )
         .map_err(internal_err)?;
     Ok(Json(status))
@@ -2454,6 +2768,7 @@ async fn voice_turn(
     if body.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "empty audio".to_string()));
     }
+    info!(bytes = body.len(), "voice turn received");
 
     // Route through the agentic coding harness when enabled; fall back to plain voice chat offline
     let wav = if state.agent.is_enabled() {
@@ -2545,6 +2860,7 @@ async fn voice_turn_stream(
     if body.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "empty audio".to_string()));
     }
+    info!(bytes = body.len(), voice = ?q.voice, "voice turn stream received");
 
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(32);
     let state_clone = Arc::clone(&state);
@@ -2650,6 +2966,121 @@ async fn voice_realtime_session(
         .await
         .map_err(internal_err)?;
     Ok(Json(session))
+}
+
+fn map_xai_voice(requested: Option<&str>) -> &'static str {
+    match requested.unwrap_or("Eve").trim().to_ascii_lowercase().as_str() {
+        "ara" | "coral" | "shimmer" | "nova" => "Ara",
+        "rex" | "onyx" | "echo" | "ash" => "Rex",
+        "sal" | "sage" | "alloy" => "Sal",
+        "leo" | "ballad" | "verse" | "fable" => "Leo",
+        _ => "Eve",
+    }
+}
+
+async fn voice_xai_ws(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(q): Query<VoiceQuery>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let api_key = state
+        .agent
+        .xai_api_key()
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "XAI_API_KEY not configured".to_string()))?;
+    let xai_voice = map_xai_voice(q.voice.as_deref());
+    let instructions = state.agent.system_prompt_with_context().await;
+    let tools = AgentHarness::realtime_tool_definitions();
+    Ok(ws.on_upgrade(move |socket| {
+        handle_xai_voice_bridge(socket, api_key, xai_voice, instructions, tools)
+    }))
+}
+
+async fn handle_xai_voice_bridge(
+    client_ws: WebSocket,
+    api_key: String,
+    xai_voice: &'static str,
+    instructions: String,
+    tools: serde_json::Value,
+) {
+    use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as TungMsg};
+
+    let mut req = match "wss://api.x.ai/v1/realtime".into_client_request() {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(error = %e, "xAI WS request build failed");
+            return;
+        }
+    };
+    if let Ok(val) = format!("Bearer {}", api_key).parse() {
+        req.headers_mut().insert("Authorization", val);
+    }
+
+    let (upstream, _) = match tokio_tungstenite::connect_async(req).await {
+        Ok(pair) => pair,
+        Err(e) => {
+            tracing::warn!(error = %e, "failed connecting to xAI Realtime WS");
+            let (mut c_tx, _) = client_ws.split();
+            let err_json = serde_json::json!({"type":"error","error":{"message":format!("xAI connect failed: {}", e)}}).to_string();
+            let _ = c_tx.send(AxumWsMsg::Text(err_json.into())).await;
+            return;
+        }
+    };
+
+    info!(voice = xai_voice, "connected to xAI Grok Voice Realtime WS");
+    let (mut u_tx, mut u_rx) = upstream.split();
+    let (mut c_tx, mut c_rx) = client_ws.split();
+
+    let session_update = serde_json::json!({
+        "type": "session.update",
+        "session": {
+            "voice": xai_voice,
+            "instructions": instructions,
+            "tools": tools,
+            "turn_detection": { "type": "server_vad" },
+            "audio": {
+                "input": { "format": { "type": "audio/pcm", "rate": 16000 } },
+                "output": { "format": { "type": "audio/pcm", "rate": 24000 } }
+            }
+        }
+    })
+    .to_string();
+    let _ = u_tx.send(TungMsg::Text(session_update.into())).await;
+
+    let c_to_u = async move {
+        while let Some(Ok(msg)) = c_rx.next().await {
+            match msg {
+                AxumWsMsg::Text(t) => {
+                    if u_tx.send(TungMsg::Text(t.to_string().into())).await.is_err() {
+                        break;
+                    }
+                }
+                AxumWsMsg::Close(_) => break,
+                _ => {}
+            }
+        }
+    };
+
+    let u_to_c = async move {
+        while let Some(Ok(msg)) = u_rx.next().await {
+            match msg {
+                TungMsg::Text(t) => {
+                    if c_tx.send(AxumWsMsg::Text(t.to_string().into())).await.is_err() {
+                        break;
+                    }
+                }
+                TungMsg::Close(_) => break,
+                _ => {}
+            }
+        }
+    };
+
+    tokio::select! {
+        _ = c_to_u => {}
+        _ = u_to_c => {}
+    }
+    info!("xAI Grok Voice Realtime WS closed");
 }
 
 #[derive(Deserialize)]
@@ -2887,15 +3318,58 @@ async fn voice_vad(
     State(state): State<Arc<AppState>>,
     body: Bytes,
 ) -> impl IntoResponse {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static VAD_CALLS: AtomicU64 = AtomicU64::new(0);
     let prob = state.vad.score_pcm_f32(&body).await;
+    let n = VAD_CALLS.fetch_add(1, Ordering::Relaxed);
+    if n % 20 == 0 || prob >= 0.45 {
+        let mut sum_sq = 0.0f64;
+        let mut peak = 0.0f32;
+        let mut count = 0usize;
+        for c in body.chunks_exact(4) {
+            let s = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+            let a = s.abs();
+            if a > peak { peak = a; }
+            sum_sq += (s as f64) * (s as f64);
+            count += 1;
+        }
+        let rms = if count > 0 { (sum_sq / count as f64).sqrt() as f32 } else { 0.0 };
+        if n % 20 == 0 {
+            info!(bytes = body.len(), rms, peak, prob, "voice vad sample");
+        }
+    }
     Json(serde_json::json!({
         "prob": prob,
-        "speech": prob >= 0.55,
+        "speech": prob >= 0.45,
         "duck": prob >= 0.62
     }))
 }
 
-async fn voice_vad_reset(State(state): State<Arc<AppState>>) -> StatusCode {
+#[derive(Deserialize, Default)]
+struct VadResetQuery {
+    #[serde(default)]
+    mic: Option<String>,
+    #[serde(default)]
+    sr: Option<u32>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    muted: Option<bool>,
+}
+
+async fn voice_vad_reset(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<VadResetQuery>,
+) -> StatusCode {
+    if q.mic.is_some() || q.sr.is_some() || q.state.is_some() {
+        info!(
+            mic = ?q.mic,
+            sample_rate = ?q.sr,
+            ctx_state = ?q.state,
+            muted = ?q.muted,
+            "voice vad reset"
+        );
+    }
     state.vad.reset().await;
     StatusCode::NO_CONTENT
 }

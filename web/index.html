@@ -1327,6 +1327,9 @@
     let chunkStartTime = 0;
 
     let voiceRecorder = null;
+    let voiceRecStream = null;
+    let voiceMicStream = null;
+    let voicePcmChunks = [];
     let voiceChunks = [];
     let voiceState = 'idle'; // idle | listening | thinking | speaking
     let voiceSessionActive = false;
@@ -1366,9 +1369,28 @@
 
     // Gentle non-verbal tactile chimes via Web Audio API
     let audioCtx = null;
+    async function ensureAudioCtx() {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!audioCtx || audioCtx.state === 'closed') {
+        audioCtx = new Ctx();
+      }
+      if (audioCtx.state !== 'running') {
+        try {
+          await audioCtx.resume();
+        } catch (_) {}
+      }
+      // WebKit/WKWebView can leave an AudioContext stuck in 'interrupted' after macOS sleep/wake or device switch
+      if (audioCtx.state !== 'running') {
+        try { await audioCtx.close(); } catch (_) {}
+        audioCtx = new Ctx();
+        try { await audioCtx.resume(); } catch (_) {}
+      }
+      return audioCtx;
+    }
     function chime(freq, dur = 0.09, gainVal = 0.06) {
       try {
-        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (!audioCtx || audioCtx.state === 'closed') audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state !== 'running') audioCtx.resume().catch(() => {});
         const osc = audioCtx.createOscillator();
         const g = audioCtx.createGain();
         osc.type = 'sine';
@@ -1508,10 +1530,17 @@
     if (btnVideoResume) btnVideoResume.addEventListener('click', () => { setVideoSignalEnabled(true); });
     updateVideoSignalUI();
 
+    let ensureCameraPromise = null;
     async function ensureCamera(forceReacquire = false) {
       const hasLiveVideo = mediaStream && mediaStream.getVideoTracks().some((t) => t.readyState === 'live');
       const hasLiveAudio = mediaStream && mediaStream.getAudioTracks().some((t) => t.readyState === 'live');
-      if (!forceReacquire && hasLiveAudio && (videoSignalOff || hasLiveVideo)) return mediaStream;
+      // Never kill a healthy live video feed just because a Continuity/Bluetooth audio track disconnected
+      if (!forceReacquire && !videoSignalOff && hasLiveVideo && (hasLiveAudio || hasNativeMicBridge())) {
+        return mediaStream;
+      }
+      if (!forceReacquire && videoSignalOff && hasLiveAudio) return mediaStream;
+      if (!forceReacquire && ensureCameraPromise) return ensureCameraPromise;
+      const run = (async () => {
       if (mediaStream) {
         try { mediaStream.getTracks().forEach((t) => t.stop()); } catch (_) {}
         mediaStream = null;
@@ -1521,10 +1550,13 @@
       try {
         const devices = await navigator.mediaDevices.enumerateDevices();
         const isBuiltIn = (d) => /macbook|built-in|facetime|internal/i.test(d.label || '');
+        const isContinuityOrVirtual = (d) => /iphone|ipad|blackhole|voicein|loopback|soundflower|virtual|zoomaudio|teams/i.test(d.label || '');
         if (!videoSignalOff) {
           const cams = devices.filter((d) => d.kind === 'videoinput' && d.deviceId);
           const savedCam = selectedVideoDeviceId && cams.find((d) => d.deviceId === selectedVideoDeviceId);
-          const preferredCam = savedCam || cams.find((d) => isBuiltIn(d)) || cams[0];
+          const preferredCam = (savedCam && !isContinuityOrVirtual(savedCam))
+            ? savedCam
+            : (cams.find((d) => isBuiltIn(d)) || cams.find((d) => !isContinuityOrVirtual(d)) || savedCam || cams[0]);
           if (preferredCam) {
             selectedVideoDeviceId = preferredCam.deviceId;
             videoConstraint = { deviceId: { ideal: preferredCam.deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } };
@@ -1532,8 +1564,11 @@
         }
         const mics = devices.filter((d) => d.kind === 'audioinput' && d.deviceId);
         const savedMic = selectedPrimaryMicId && mics.find((d) => d.deviceId === selectedPrimaryMicId);
-        if (savedMic) {
-          audioConstraint = { deviceId: { ideal: savedMic.deviceId }, echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+        const preferredMic = (savedMic && !isContinuityOrVirtual(savedMic))
+          ? savedMic
+          : (mics.find((d) => isBuiltIn(d)) || mics.find((d) => !isContinuityOrVirtual(d)) || savedMic);
+        if (preferredMic) {
+          audioConstraint = { deviceId: { ideal: preferredMic.deviceId }, echoCancellation: true, noiseSuppression: true, autoGainControl: true };
         }
       } catch (_) {}
       try {
@@ -1545,11 +1580,11 @@
         // Fallback to unconstrained default camera + mic (or audio-only when video signal is off)
         mediaStream = await navigator.mediaDevices.getUserMedia({ video: !videoSignalOff, audio: true });
       }
-      // Auto-recover if macOS sleep/wake or device unplug kills a track
-      for (const track of mediaStream.getTracks()) {
+      // Auto-recover only if the video track itself dies (ignore unrelated audio track disconnects)
+      for (const track of mediaStream.getVideoTracks()) {
         track.addEventListener('ended', () => {
-          if (track.kind === 'video' && videoSignalOff) return;
-          if (mediaStream && !videoSignalOff && !mediaStream.getVideoTracks().some((t) => t.readyState === 'live')) {
+          if (videoSignalOff) return;
+          if (mediaStream && !mediaStream.getVideoTracks().some((t) => t.readyState === 'live')) {
             setTimeout(() => ensureCamera(true).catch(() => {}), 800);
           }
         });
@@ -1558,13 +1593,22 @@
         preview.srcObject = null;
         preview.classList.remove('ready');
       } else {
-        preview.srcObject = mediaStream;
-        preview.play().catch(() => {});
+        if (preview.srcObject !== mediaStream) {
+          preview.srcObject = mediaStream;
+          preview.play().catch(() => {});
+        }
         preview.classList.add('ready');
       }
       updateVideoSignalUI();
       refreshAudioInputDevices().catch(() => {});
       return mediaStream;
+      })();
+      ensureCameraPromise = run;
+      try {
+        return await run;
+      } finally {
+        if (ensureCameraPromise === run) ensureCameraPromise = null;
+      }
     }
 
     document.addEventListener('visibilitychange', () => {
@@ -1677,7 +1721,7 @@
         'audio/webm',
         'audio/mp4'
       ];
-      return types.find((t) => MediaRecorder.isTypeSupported(t)) || 'audio/webm';
+      return types.find((t) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(t)) || '';
     }
 
     async function capturePosterBlob() {
@@ -1795,8 +1839,12 @@
       ollama_model: 'qwen2.5:3b',
       openai_model: 'gpt-4o-mini',
       openrouter_model: 'openai/gpt-4o-mini',
+      nanogpt_model: 'gpt-4o-mini',
+      xai_model: 'grok-voice-latest',
       openai_configured: false,
       openrouter_configured: false,
+      nanogpt_configured: false,
+      xai_configured: false,
     };
 
     const OPENAI_MODEL_OPTIONS = [
@@ -1807,12 +1855,47 @@
     ];
 
     const OPENROUTER_MODEL_OPTIONS = [
-      ['openai/gpt-4o-mini', 'GPT-4o Mini'],
-      ['anthropic/claude-3.5-sonnet', 'Claude 3.5 Sonnet'],
-      ['google/gemini-2.5-flash', 'Gemini 2.5 Flash'],
+      ['openai/gpt-4o-mini', 'GPT-4o Mini (fast + tools)'],
+      ['openai/gpt-4o', 'GPT-4o (smart + tools)'],
+      ['anthropic/claude-sonnet-4', 'Claude Sonnet 4'],
       ['deepseek/deepseek-chat-v3-0324', 'DeepSeek V3'],
       ['meta-llama/llama-3.3-70b-instruct:free', 'Llama 3.3 70B (Free)'],
     ];
+
+    const NANOGPT_MODEL_OPTIONS = [
+      ['gpt-4o-mini', 'GPT-4o Mini'],
+      ['chatgpt-4o-latest', 'ChatGPT-4o Latest'],
+      ['claude-sonnet-4-20250514', 'Claude Sonnet 4'],
+      ['deepseek-chat', 'DeepSeek Chat'],
+    ];
+
+    const XAI_MODEL_OPTIONS = [
+      ['grok-voice-latest', 'Grok Voice (Realtime Speech-to-Speech)'],
+      ['grok-4.20-0309-non-reasoning', 'Grok 4.20 Fast'],
+      ['grok-4.20-0309-reasoning', 'Grok 4.20 Reasoning'],
+    ];
+
+    const providerModelsCache = {};
+    async function fetchProviderModels(provider) {
+      if (providerModelsCache[provider] && providerModelsCache[provider].length > 0) {
+        return providerModelsCache[provider];
+      }
+      try {
+        const r = await fetch(`/api/llm/models?provider=${encodeURIComponent(provider)}`);
+        if (r.ok) {
+          const data = await r.json();
+          if (Array.isArray(data.models) && data.models.length > 0) {
+            providerModelsCache[provider] = data.models.map((m) => [m.id, m.name && m.name !== m.id ? `${m.id} — ${m.name}` : m.id]);
+            return providerModelsCache[provider];
+          }
+        }
+      } catch (_) {}
+      if (provider === 'openai') return OPENAI_MODEL_OPTIONS;
+      if (provider === 'openrouter') return OPENROUTER_MODEL_OPTIONS;
+      if (provider === 'nanogpt') return NANOGPT_MODEL_OPTIONS;
+      if (provider === 'xai') return XAI_MODEL_OPTIONS;
+      return [[llmConfigState.ollama_model || 'qwen2.5:3b', llmConfigState.ollama_model || 'qwen2.5:3b']];
+    }
 
     async function refreshLlmConfig() {
       try {
@@ -2051,25 +2134,44 @@
       knobEl.addEventListener('dblclick', () => setVoiceBoost(1.7));
       mixerList.appendChild(knobPanel);
 
-      // Cloud / Local AI Brain Picker (Ollama, OpenAI, OpenRouter)
+      // Cloud / Local AI Brain Picker (Ollama, OpenAI, OpenRouter, NanoGPT)
       const brainRow = document.createElement('div');
       brainRow.className = 'voice-select-row';
       const curProv = llmConfigState.provider || 'ollama';
-      brainRow.innerHTML = `<span>🧠 AI Brain</span><select class="voice-select">
-        <option value="ollama" ${curProv === 'ollama' ? 'selected' : ''}>Local · Ollama (${llmConfigState.ollama_model || 'qwen2.5:3b'})</option>
-        <option value="openai" ${curProv === 'openai' ? 'selected' : ''}>Cloud · OpenAI${llmConfigState.openai_configured ? ' ✓' : ' (key needed)'}</option>
-        <option value="openrouter" ${curProv === 'openrouter' ? 'selected' : ''}>Cloud · OpenRouter${llmConfigState.openrouter_configured ? ' ✓' : ' (key needed)'}</option>
-      </select>`;
+      const renderBrainOptions = () => {
+        const p = llmConfigState.provider || 'ollama';
+        return `
+          <option value="ollama" ${p === 'ollama' ? 'selected' : ''}>Local · Ollama (${llmConfigState.ollama_model || 'qwen2.5:3b'})</option>
+          <option value="xai" ${p === 'xai' ? 'selected' : ''}>Cloud · xAI Grok Voice${llmConfigState.xai_configured ? ' ✓' : ' (key needed)'}</option>
+          <option value="openai" ${p === 'openai' ? 'selected' : ''}>Cloud · OpenAI${llmConfigState.openai_configured ? ' ✓' : ' (key needed)'}</option>
+          <option value="openrouter" ${p === 'openrouter' ? 'selected' : ''}>Cloud · OpenRouter${llmConfigState.openrouter_configured ? ' ✓' : ' (key needed)'}</option>
+          <option value="nanogpt" ${p === 'nanogpt' ? 'selected' : ''}>Cloud · NanoGPT${llmConfigState.nanogpt_configured ? ' ✓' : ' (key needed)'}</option>
+        `;
+      };
+      brainRow.innerHTML = `<span>🧠 AI Brain</span><select class="voice-select">${renderBrainOptions()}</select>`;
       mixerList.appendChild(brainRow);
 
+      const cloudSearchRow = document.createElement('div');
+      cloudSearchRow.className = 'voice-select-row';
+      cloudSearchRow.style.gap = '6px';
       const cloudModelRow = document.createElement('div');
       cloudModelRow.className = 'voice-select-row';
       const cloudKeyRow = document.createElement('div');
       cloudKeyRow.className = 'voice-select-row';
       cloudKeyRow.style.gap = '6px';
 
+      const providerDisplayName = (prov) => prov === 'openai' ? 'OpenAI' : (prov === 'nanogpt' ? 'NanoGPT' : (prov === 'xai' ? 'xAI Grok' : 'OpenRouter'));
+      const modelFieldFor = (prov) => prov === 'openai' ? 'openai_model' : (prov === 'nanogpt' ? 'nanogpt_model' : (prov === 'xai' ? 'xai_model' : (prov === 'ollama' ? 'ollama_model' : 'openrouter_model')));
+      const currentModelFor = (prov) => {
+        if (prov === 'openai') return llmConfigState.openai_model || 'gpt-4o-mini';
+        if (prov === 'nanogpt') return llmConfigState.nanogpt_model || 'gpt-4o-mini';
+        if (prov === 'xai') return llmConfigState.xai_model || 'grok-voice-latest';
+        if (prov === 'ollama') return llmConfigState.ollama_model || 'qwen2.5:3b';
+        return llmConfigState.openrouter_model || 'openai/gpt-4o-mini';
+      };
+
       const showKeyInput = (prov) => {
-        const placeholder = prov === 'openai' ? 'sk-...' : 'sk-or-v1-...';
+        const placeholder = prov === 'openai' ? 'sk-...' : (prov === 'nanogpt' ? 'NanoGPT API key...' : (prov === 'xai' ? 'xai-...' : 'sk-or-v1-...'));
         cloudKeyRow.innerHTML = `<input type="password" class="voice-select" placeholder="${placeholder}" style="flex:1;min-width:0;" /><button type="button" class="voice-select" style="width:auto;padding:3px 10px;cursor:pointer;">Save</button>`;
         const inp = cloudKeyRow.querySelector('input');
         const btn = cloudKeyRow.querySelector('button');
@@ -2077,36 +2179,82 @@
           const val = (inp.value || '').trim();
           if (!val) return;
           btn.textContent = '…';
-          await saveLlmConfig(prov === 'openai'
-            ? { provider: 'openai', openai_api_key: val }
-            : { provider: 'openrouter', openrouter_api_key: val });
+          const payload = { provider: prov };
+          if (prov === 'openai') payload.openai_api_key = val;
+          else if (prov === 'nanogpt') payload.nanogpt_api_key = val;
+          else if (prov === 'xai') payload.xai_api_key = val;
+          else payload.openrouter_api_key = val;
+          await saveLlmConfig(payload);
           inp.value = '';
+          const bSel = brainRow.querySelector('select');
+          if (bSel) bSel.innerHTML = renderBrainOptions();
           syncCloudSubrows();
+        });
+      };
+
+      const escHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+      let modelFilterQuery = '';
+      const renderModelSelect = (prov, allModels) => {
+        const curModel = currentModelFor(prov);
+        const q = modelFilterQuery.trim().toLowerCase();
+        const filtered = q
+          ? allModels.filter(([id, lbl]) => id.toLowerCase().includes(q) || lbl.toLowerCase().includes(q))
+          : allModels;
+        const hasCur = filtered.some(([id]) => id === curModel);
+        const list = hasCur ? filtered : [[curModel, curModel], ...filtered];
+        const capped = list.slice(0, 250);
+        cloudModelRow.style.display = 'flex';
+        cloudModelRow.innerHTML = `<span>☁️ Model (${filtered.length})</span><select class="voice-select">${capped.map(([id, lbl]) =>
+          `<option value="${escHtml(id)}" ${curModel === id ? 'selected' : ''}>${escHtml(lbl)}</option>`
+        ).join('')}</select>`;
+        cloudModelRow.querySelector('select').addEventListener('change', async (ev) => {
+          const val = ev.target.value;
+          await saveLlmConfig({ [modelFieldFor(prov)]: val });
+          showAgentHud(`Brain → ${providerDisplayName(prov)} · ${val}`, false, 2200);
         });
       };
 
       const syncCloudSubrows = () => {
         const prov = llmConfigState.provider || 'ollama';
-        if (prov === 'openai' || prov === 'openrouter') {
-          const opts = prov === 'openai' ? OPENAI_MODEL_OPTIONS : OPENROUTER_MODEL_OPTIONS;
-          const curModel = prov === 'openai'
-            ? (llmConfigState.openai_model || 'gpt-4o-mini')
-            : (llmConfigState.openrouter_model || 'openai/gpt-4o-mini');
-          const hasCur = opts.some(([id]) => id === curModel);
-          const allOpts = hasCur ? opts : [[curModel, curModel], ...opts];
-          cloudModelRow.style.display = 'flex';
-          cloudModelRow.innerHTML = `<span>☁️ Model</span><select class="voice-select">${allOpts.map(([id, lbl]) =>
-            `<option value="${id}" ${curModel === id ? 'selected' : ''}>${lbl}</option>`
-          ).join('')}</select>`;
-          cloudModelRow.querySelector('select').addEventListener('change', async (ev) => {
-            const val = ev.target.value;
-            await saveLlmConfig(prov === 'openai' ? { openai_model: val } : { openrouter_model: val });
+        if (prov === 'openai' || prov === 'openrouter' || prov === 'nanogpt' || prov === 'xai') {
+          const fallbackOpts = prov === 'openai' ? OPENAI_MODEL_OPTIONS : (prov === 'nanogpt' ? NANOGPT_MODEL_OPTIONS : (prov === 'xai' ? XAI_MODEL_OPTIONS : OPENROUTER_MODEL_OPTIONS));
+          const initialModels = providerModelsCache[prov] || fallbackOpts;
+          modelFilterQuery = '';
+          cloudSearchRow.style.display = 'flex';
+          cloudSearchRow.innerHTML = `<span>🔎 Filter</span><input type="text" class="voice-select" placeholder="Search all ${providerDisplayName(prov)} models (Enter = custom ID)..." style="flex:1;min-width:0;" />`;
+          const searchInp = cloudSearchRow.querySelector('input');
+          searchInp.addEventListener('input', () => {
+            modelFilterQuery = searchInp.value || '';
+            renderModelSelect(prov, providerModelsCache[prov] || fallbackOpts);
+          });
+          searchInp.addEventListener('keydown', async (ev) => {
+            if (ev.key === 'Enter') {
+              const custom = (searchInp.value || '').trim();
+              if (!custom) return;
+              ev.preventDefault();
+              await saveLlmConfig({ [modelFieldFor(prov)]: custom });
+              modelFilterQuery = '';
+              searchInp.value = '';
+              renderModelSelect(prov, providerModelsCache[prov] || fallbackOpts);
+              showAgentHud(`Brain → ${providerDisplayName(prov)} · ${custom}`, false, 2400);
+            }
           });
 
-          const keyOk = prov === 'openai' ? llmConfigState.openai_configured : llmConfigState.openrouter_configured;
+          renderModelSelect(prov, initialModels);
+          // Fetch full live catalog from provider in background
+          fetchProviderModels(prov).then((full) => {
+            if ((llmConfigState.provider || 'ollama') === prov) {
+              renderModelSelect(prov, full);
+            }
+          });
+
+          const keyOk = prov === 'openai'
+            ? llmConfigState.openai_configured
+            : (prov === 'nanogpt' ? llmConfigState.nanogpt_configured : (prov === 'xai' ? llmConfigState.xai_configured : llmConfigState.openrouter_configured));
           cloudKeyRow.style.display = 'flex';
           if (keyOk) {
-            cloudKeyRow.innerHTML = `<span style="color:#4ade80;font-size:11px;">🔑 ${prov === 'openai' ? 'OpenAI' : 'OpenRouter'} key ready</span><button type="button" class="voice-select" style="width:auto;padding:3px 8px;cursor:pointer;">Update</button>`;
+            cloudKeyRow.innerHTML = `<span style="color:#4ade80;font-size:11px;">🔑 ${providerDisplayName(prov)} key ready</span><button type="button" class="voice-select" style="width:auto;padding:3px 8px;cursor:pointer;">Update</button>`;
             cloudKeyRow.querySelector('button').addEventListener('click', () => {
               showKeyInput(prov);
             });
@@ -2114,6 +2262,7 @@
             showKeyInput(prov);
           }
         } else {
+          cloudSearchRow.style.display = 'none';
           cloudModelRow.style.display = 'none';
           cloudKeyRow.style.display = 'none';
         }
@@ -2125,12 +2274,16 @@
         syncCloudSubrows();
       });
 
+      mixerList.appendChild(cloudSearchRow);
       mixerList.appendChild(cloudModelRow);
       mixerList.appendChild(cloudKeyRow);
       syncCloudSubrows();
       refreshLlmConfig().then(() => {
         const sel = brainRow.querySelector('select');
-        if (sel) sel.value = llmConfigState.provider || 'ollama';
+        if (sel) {
+          sel.innerHTML = renderBrainOptions();
+          sel.value = llmConfigState.provider || 'ollama';
+        }
         syncCloudSubrows();
       });
 
@@ -3189,7 +3342,7 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            mime_type: mimeType.split(';')[0],
+            mime_type: (mimeType || (hasVideoTrack ? 'video/webm' : 'audio/mp4')).split(';')[0],
             audio_mode: audioMode,
             audio_sources: audioSources || []
           })
@@ -3211,8 +3364,10 @@
         chunkStartTime = Date.now();
         const recorderOpts = hasVideoTrack
           ? { mimeType, videoBitsPerSecond: videoBitrate || 1800000 }
-          : { mimeType };
-        videoRecorder = new MediaRecorder(stream, recorderOpts);
+          : (mimeType ? { mimeType } : undefined);
+        videoRecorder = recorderOpts
+          ? new MediaRecorder(stream, recorderOpts)
+          : new MediaRecorder(stream);
 
         videoRecorder.ondataavailable = (ev) => {
           if (!ev.data || ev.data.size === 0 || !activeEntryId) return;
@@ -3292,8 +3447,12 @@
         cancelAnimationFrame(vadRaf);
         vadRaf = null;
       }
+      try { if (vadWorkletNode) { vadWorkletNode.port.onmessage = null; vadWorkletNode.disconnect(); } } catch (_) {}
       try { if (vadScriptNode) vadScriptNode.disconnect(); } catch (_) {}
       try { if (vadSource) vadSource.disconnect(); } catch (_) {}
+      window.__fieldlogPushNativeMic = null;
+      try { window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nativeMicToggle && window.webkit.messageHandlers.nativeMicToggle.postMessage(false); } catch (_) {}
+      vadWorkletNode = null;
       vadScriptNode = null;
       vadSource = null;
       vadAnalyser = null;
@@ -3330,32 +3489,194 @@
       return lastVadProb;
     }
 
-    function attachNeuralMicTap(audioOnlyStream, onVadFrame) {
+    function encodePcm16kWav(chunks) {
+      let totalSamples = 0;
+      for (const c of chunks) totalSamples += c.length;
+      const buf = new ArrayBuffer(44 + totalSamples * 2);
+      const view = new DataView(buf);
+      const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+      writeStr(0, 'RIFF');
+      view.setUint32(4, 36 + totalSamples * 2, true);
+      writeStr(8, 'WAVE');
+      writeStr(12, 'fmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, 16000, true);
+      view.setUint32(28, 32000, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, 'data');
+      view.setUint32(40, totalSamples * 2, true);
+      let off = 44;
+      for (const c of chunks) {
+        for (let i = 0; i < c.length; i++) {
+          const s = Math.max(-1, Math.min(1, c[i]));
+          view.setInt16(off, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+          off += 2;
+        }
+      }
+      return new Blob([buf], { type: 'audio/wav' });
+    }
+
+    let vadWorkletLoadedCtx = null;
+    let vadWorkletNode = null;
+    let lastNativeMicRms = 0;
+
+    function hasNativeMicBridge() {
+      return Boolean(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nativeMicToggle);
+    }
+
+    async function attachNeuralMicTap(audioOnlyStream, onVadFrame, capturePcm = false) {
       vadPcmBuffer = [];
+      lastNativeMicRms = 0;
+
+      // Native macOS FieldLog.app path: AVAudioEngine 16kHz Float32 bridge (immune to WebKit GPU VPIO zero-buffer bug)
+      if (hasNativeMicBridge()) {
+        window.__fieldlogPushNativeMic = (b64) => {
+          if (!voiceSessionActive) return;
+          try {
+            const bin = atob(b64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            const raw = new Float32Array(bytes.buffer);
+            const vadGain = Math.min(2.5, Math.max(1.0, Number(mixerCfg.micGain) || 1.0));
+            const scaled = new Float32Array(raw.length);
+            let sumSq = 0;
+            for (let i = 0; i < raw.length; i++) {
+              const v = raw[i] * vadGain;
+              const clamped = v > 1 ? 1 : (v < -1 ? -1 : v);
+              scaled[i] = clamped;
+              sumSq += clamped * clamped;
+            }
+            lastNativeMicRms = Math.sqrt(sumSq / (scaled.length || 1));
+            if (capturePcm && voiceState === 'listening') {
+              voicePcmChunks.push(scaled);
+              if (voicePcmChunks.length > 320) voicePcmChunks.shift();
+            }
+            scoreNeuralVad(scaled).then((prob) => onVadFrame(prob));
+          } catch (_) {}
+        };
+        try { window.webkit.messageHandlers.nativeMicToggle.postMessage(true); } catch (_) {}
+        return;
+      }
+
       vadSource = audioCtx.createMediaStreamSource(audioOnlyStream);
       vadAnalyser = audioCtx.createAnalyser();
       vadAnalyser.fftSize = 1024;
       vadSource.connect(vadAnalyser);
 
-      // Lightweight ScriptProcessor captures mono PCM -> 16kHz 160ms chunks (2560 samples) for Silero VAD v5
-      vadScriptNode = audioCtx.createScriptProcessor(2048, 1, 1);
-      vadSource.connect(vadScriptNode);
-      vadScriptNode.connect(audioCtx.destination);
-      vadScriptNode.onaudioprocess = (ev) => {
+      const handleInputChunk = (input) => {
         if (!voiceSessionActive) return;
-        const input = ev.inputBuffer.getChannelData(0);
-        const out = ev.outputBuffer.getChannelData(0);
-        out.fill(0); // keep silent so mic never feeds back to speakers
-
         const ds = downsampleTo16k(input, audioCtx.sampleRate);
-        for (let i = 0; i < ds.length; i++) vadPcmBuffer.push(ds[i]);
-
-        // Every ~96ms (1536 samples @ 16kHz = 3 Silero 512-sample frames) for snappy end-of-speech detection
+        const vadGain = Math.min(2.5, Math.max(1.0, Number(mixerCfg.micGain) || 1.0));
+        const scaled = new Float32Array(ds.length);
+        for (let i = 0; i < ds.length; i++) {
+          const v = ds[i] * vadGain;
+          const clamped = v > 1 ? 1 : (v < -1 ? -1 : v);
+          scaled[i] = clamped;
+          vadPcmBuffer.push(clamped);
+        }
+        if (capturePcm && voiceState === 'listening') {
+          voicePcmChunks.push(scaled);
+          if (voicePcmChunks.length > 750) voicePcmChunks.shift();
+        }
         if (vadPcmBuffer.length >= 1536) {
           const frame = new Float32Array(vadPcmBuffer.splice(0, 1536));
           scoreNeuralVad(frame).then((prob) => onVadFrame(prob));
         }
       };
+
+      // Primary: AudioWorkletNode (avoids WebKit ScriptProcessorNode zero-buffer bug on macOS)
+      if (audioCtx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+        try {
+          if (vadWorkletLoadedCtx !== audioCtx) {
+            const workletSrc = `
+              class FieldLogVadTap extends AudioWorkletProcessor {
+                constructor() {
+                  super();
+                  this._buf = new Float32Array(2048);
+                  this._off = 0;
+                }
+                process(inputs) {
+                  const ch = inputs[0] && inputs[0][0];
+                  if (ch) {
+                    let i = 0;
+                    while (i < ch.length) {
+                      const take = Math.min(ch.length - i, this._buf.length - this._off);
+                      this._buf.set(ch.subarray(i, i + take), this._off);
+                      this._off += take;
+                      i += take;
+                      if (this._off >= this._buf.length) {
+                        const copy = new Float32Array(this._buf);
+                        this.port.postMessage(copy, [copy.buffer]);
+                        this._off = 0;
+                      }
+                    }
+                  }
+                  return true;
+                }
+              }
+              registerProcessor('fieldlog-vad-tap', FieldLogVadTap);
+            `;
+            const blobUrl = URL.createObjectURL(new Blob([workletSrc], { type: 'application/javascript' }));
+            await audioCtx.audioWorklet.addModule(blobUrl);
+            URL.revokeObjectURL(blobUrl);
+            vadWorkletLoadedCtx = audioCtx;
+          }
+          vadWorkletNode = new AudioWorkletNode(audioCtx, 'fieldlog-vad-tap', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+          vadWorkletNode.port.onmessage = (ev) => {
+            if (ev.data) handleInputChunk(ev.data);
+          };
+          const silentGain = audioCtx.createGain();
+          silentGain.gain.value = 0;
+          vadSource.connect(vadWorkletNode);
+          vadWorkletNode.connect(silentGain);
+          silentGain.connect(audioCtx.destination);
+          return;
+        } catch (_) {
+          vadWorkletNode = null;
+        }
+      }
+
+      // Fallback: ScriptProcessorNode
+      vadScriptNode = audioCtx.createScriptProcessor(2048, 1, 1);
+      vadSource.connect(vadScriptNode);
+      vadScriptNode.connect(audioCtx.destination);
+      vadScriptNode.onaudioprocess = (ev) => {
+        const out = ev.outputBuffer.getChannelData(0);
+        out.fill(0);
+        handleInputChunk(ev.inputBuffer.getChannelData(0));
+      };
+    }
+
+    async function ensureVoiceMicStream(forceFresh = false) {
+      const hasLive = voiceMicStream && voiceMicStream.getAudioTracks().some((t) => t.readyState === 'live' && !t.muted);
+      if (!forceFresh && hasLive) return voiceMicStream;
+      if (voiceMicStream) {
+        try { voiceMicStream.getTracks().forEach((t) => t.stop()); } catch (_) {}
+        voiceMicStream = null;
+      }
+      let audioConstraint = { echoCancellation: false, noiseSuppression: true, autoGainControl: true };
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const isBuiltIn = (d) => /macbook|built-in|internal/i.test(d.label || '');
+        const isVirtualMic = (d) => /blackhole|voicein|loopback|soundflower|virtual|zoomaudio|teams|iphone/i.test(d.label || '');
+        const mics = devices.filter((d) => d.kind === 'audioinput' && d.deviceId);
+        const savedMic = selectedPrimaryMicId && mics.find((d) => d.deviceId === selectedPrimaryMicId);
+        const preferredMic = (savedMic && !isVirtualMic(savedMic))
+          ? savedMic
+          : (mics.find((d) => isBuiltIn(d)) || mics.find((d) => !isVirtualMic(d)) || savedMic);
+        if (preferredMic) {
+          audioConstraint = { deviceId: { ideal: preferredMic.deviceId }, echoCancellation: false, noiseSuppression: true, autoGainControl: true };
+        }
+      } catch (_) {}
+      try {
+        voiceMicStream = await navigator.mediaDevices.getUserMedia({ video: false, audio: audioConstraint });
+      } catch (_) {
+        voiceMicStream = await navigator.mediaDevices.getUserMedia({ video: false, audio: true });
+      }
+      return voiceMicStream;
     }
 
     async function startVoiceListenTurn() {
@@ -3365,40 +3686,50 @@
         cancelActiveVoicePlayback();
         fetch('/api/voice/vad/reset', { method: 'POST' }).catch(() => {});
 
-        const stream = await ensureCamera();
-        const audioOnly = new MediaStream(stream.getAudioTracks());
-        const mime = pickAudioMime();
+        let stream = null;
+        let activeMicLabel = 'Native CoreAudio Mic';
+        let activeMicMuted = false;
+        if (!hasNativeMicBridge()) {
+          stream = await ensureVoiceMicStream();
+          const liveAudioTracks = stream.getAudioTracks().filter((t) => t.readyState === 'live');
+          if (liveAudioTracks.length === 0) {
+            throw new Error('No live microphone track available');
+          }
+          const activeMicTrack = liveAudioTracks[0];
+          activeMicLabel = (activeMicTrack && activeMicTrack.label) || 'Default Mic';
+          activeMicMuted = activeMicTrack ? !!activeMicTrack.muted : true;
+        }
+        voicePcmChunks = [];
         voiceChunks = [];
-        voiceRecorder = mime
-          ? new MediaRecorder(audioOnly, { mimeType: mime })
-          : new MediaRecorder(audioOnly);
-
-        voiceRecorder.ondataavailable = (e) => {
-          if (e.data && e.data.size > 0) voiceChunks.push(e.data);
-        };
-
-        voiceRecorder.start(100);
         setVoiceUI('listening');
+        showAgentHud(`Listening · ${activeMicLabel}`, false, 2200);
 
-        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-        if (audioCtx.state === 'suspended') await audioCtx.resume();
+        await ensureAudioCtx();
+        fetch(`/api/voice/vad/reset?mic=${encodeURIComponent(activeMicLabel)}&sr=${hasNativeMicBridge() ? 16000 : audioCtx.sampleRate}&state=${encodeURIComponent(audioCtx.state)}&muted=${activeMicMuted}`, { method: 'POST' }).catch(() => {});
 
         let heardSpeech = false;
         let speechStartedAt = 0;
         let lastSpeechAt = performance.now();
         let consecutiveListenFrames = 0;
+        let zeroRmsSince = performance.now();
+        let attemptedMicRecovery = false;
         const SILENCE_MS = 700;
         const MAX_TURN_MS = 25000;
-        const MIN_CONSECUTIVE_SPEECH_FRAMES = 3;
+        const MIN_CONSECUTIVE_SPEECH_FRAMES = 2;
 
-        attachNeuralMicTap(audioOnly, (prob) => {
+        // Dedicated audio-only stream -> AudioContext (no concurrent MediaRecorder contention in WebKit)
+        await attachNeuralMicTap(stream, (prob) => {
           if (!voiceSessionActive || voiceState !== 'listening') return;
           const now = performance.now();
-          if (prob >= 0.58) {
+          if (prob >= 0.45) {
             consecutiveListenFrames += 1;
             if (!heardSpeech && consecutiveListenFrames >= MIN_CONSECUTIVE_SPEECH_FRAMES) {
               heardSpeech = true;
               speechStartedAt = now;
+              // Keep ~0.6s pre-roll before speech onset so the first syllable is never clipped
+              if (voicePcmChunks.length > 20) {
+                voicePcmChunks = voicePcmChunks.slice(-20);
+              }
             }
             if (heardSpeech) {
               lastSpeechAt = now;
@@ -3411,41 +3742,62 @@
           if (silentLongEnough || hitMaxTurn) {
             finishVoiceTurnAndReply();
           }
-        });
+        }, true);
 
-        const buf = new Float32Array(vadAnalyser.fftSize);
+        const buf = vadAnalyser ? new Float32Array(vadAnalyser.fftSize) : null;
         const tick = () => {
-          if (!voiceSessionActive || voiceState !== 'listening' || !vadAnalyser) return;
-          vadAnalyser.getFloatTimeDomainData(buf);
-          let sum = 0;
-          for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
-          const rms = Math.sqrt(sum / buf.length);
+          if (!voiceSessionActive || voiceState !== 'listening') return;
+          let rms = lastNativeMicRms;
+          if (vadAnalyser && buf) {
+            vadAnalyser.getFloatTimeDomainData(buf);
+            let sum = 0;
+            for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+            rms = Math.sqrt(sum / buf.length);
+          }
+          if (rms > 0.0002) {
+            zeroRmsSince = performance.now();
+          } else if (!attemptedMicRecovery && !hasNativeMicBridge() && performance.now() - zeroRmsSince > 2200) {
+            attemptedMicRecovery = true;
+            // Pure digital silence detected: try switching to built-in mic automatically
+            (async () => {
+              try {
+                const devs = await navigator.mediaDevices.enumerateDevices();
+                const builtIn = devs.find((d) => d.kind === 'audioinput' && /macbook|built-in|internal/i.test(d.label || ''));
+                if (builtIn && builtIn.deviceId && builtIn.label !== activeMicLabel) {
+                  selectedPrimaryMicId = builtIn.deviceId;
+                  try { localStorage.setItem('fieldlog_primary_mic', selectedPrimaryMicId); } catch (_) {}
+                  await ensureVoiceMicStream(true);
+                  showAgentHud(`Switched silent mic → ${builtIn.label}`, false, 2800);
+                  if (voiceSessionActive && voiceState === 'listening') startVoiceListenTurn();
+                  return;
+                }
+              } catch (_) {}
+              showAgentHud(`Mic silent (${activeMicLabel}) — check macOS Mic permission / 🎧 input`, true, 4500);
+            })();
+          }
           const scale = 0.88 + Math.min(0.65, Math.max(rms * 5.0, lastVadProb * 0.45));
           voiceHalo.style.transform = `scale(${scale.toFixed(3)})`;
           vadRaf = requestAnimationFrame(tick);
         };
         vadRaf = requestAnimationFrame(tick);
-      } catch (_) {
+      } catch (err) {
         voiceSessionActive = false;
         stopVad();
         setVoiceUI('idle');
         setStatus('error');
+        showAgentHud(`Voice failed: ${(err && err.message) || err || 'mic unavailable'}`, true, 3200);
       }
     }
 
     async function finishVoiceTurnAndReply() {
       stopVad();
-      if (!voiceRecorder || voiceRecorder.state === 'inactive') return;
+      if (voiceState !== 'listening') return;
+      const capturedChunks = voicePcmChunks.slice();
+      voicePcmChunks = [];
       cancelActiveVoicePlayback();
       const myEpoch = voiceTurnEpoch;
       setVoiceUI('thinking');
       chime(440, 0.06, 0.04);
-
-      const rec = voiceRecorder;
-      await new Promise((resolve) => {
-        rec.onstop = resolve;
-        rec.stop();
-      });
 
       if (!voiceSessionActive || myEpoch !== voiceTurnEpoch) {
         if (!voiceSessionActive) setVoiceUI('idle');
@@ -3456,7 +3808,17 @@
       activeVoiceStreamAbort = activeStreamAbort;
 
       try {
-        const blob = new Blob(voiceChunks, { type: rec.mimeType || 'audio/webm' });
+        const blob = encodePcm16kWav(capturedChunks);
+        if (blob.size < 6400) {
+          if (voiceSessionActive && myEpoch === voiceTurnEpoch) {
+            setTimeout(() => {
+              if (voiceSessionActive && myEpoch === voiceTurnEpoch) startVoiceListenTurn();
+            }, 180);
+          } else {
+            setVoiceUI('idle');
+          }
+          return;
+        }
         const vParam = encodeURIComponent(getSelectedVoice());
         const res = await fetch(`/api/voice/turn/stream?voice=${vParam}`, {
           method: 'POST',
@@ -3464,10 +3826,9 @@
           signal: activeStreamAbort.signal
         });
         if (myEpoch !== voiceTurnEpoch || !voiceSessionActive) return;
-        if (!res.ok || !res.body) throw new Error('stream voice turn failed');
+        if (!res.ok || !res.body) throw new Error(`Voice turn HTTP ${res.status}`);
 
-        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-        if (audioCtx.state === 'suspended') await audioCtx.resume();
+        await ensureAudioCtx();
         if (myEpoch !== voiceTurnEpoch || !voiceSessionActive) return;
 
         aiGainNode = audioCtx.createGain();
@@ -3525,10 +3886,9 @@
           startedSpeaking = true;
           setVoiceUI('speaking');
           fetch('/api/voice/vad/reset', { method: 'POST' }).catch(() => {});
-          const stream = await ensureCamera();
+          const stream = hasNativeMicBridge() ? null : await ensureVoiceMicStream();
           if (myEpoch !== voiceTurnEpoch || !voiceSessionActive) return;
-          const audioOnly = new MediaStream(stream.getAudioTracks());
-          attachNeuralMicTap(audioOnly, (prob) => {
+          await attachNeuralMicTap(stream, (prob) => {
             if (myEpoch !== voiceTurnEpoch || !voiceSessionActive || voiceState !== 'speaking' || !aiGainNode) return;
             const t = audioCtx.currentTime;
             if (prob >= duckCfg.thresh) {
@@ -3641,6 +4001,7 @@
         if (myEpoch !== voiceTurnEpoch) return;
         stopVad();
         setStatus('error');
+        showAgentHud(`Voice error: ${(err && err.message) || err}`, true, 3000);
         if (voiceSessionActive) {
           setTimeout(() => {
             if (voiceSessionActive && myEpoch === voiceTurnEpoch) startVoiceListenTurn();
@@ -4222,12 +4583,237 @@
       if (voiceRecorder && voiceRecorder.state !== 'inactive') {
         try { voiceRecorder.stop(); } catch (_) {}
       }
+      if (voiceRecStream) {
+        try { voiceRecStream.getTracks().forEach((t) => t.stop()); } catch (_) {}
+        voiceRecStream = null;
+      }
+      if (voiceMicStream) {
+        try { voiceMicStream.getTracks().forEach((t) => t.stop()); } catch (_) {}
+        voiceMicStream = null;
+      }
+      voicePcmChunks = [];
       setVoiceUI('idle');
       chime(340, 0.09, 0.05);
     }
 
+    let xaiWs = null;
+    let xaiScheduledSources = [];
+    let xaiNextPlayTime = 0;
+
+    function clearXaiPlayback() {
+      for (const s of xaiScheduledSources) {
+        try { s.stop(); } catch (_) {}
+      }
+      xaiScheduledSources = [];
+      xaiNextPlayTime = 0;
+    }
+
+    window.fieldlogStopXaiRealtime = function() {
+      clearXaiPlayback();
+      stopVad();
+      if (xaiWs) {
+        try { xaiWs.close(); } catch (_) {}
+        xaiWs = null;
+      }
+      if (aiGainNode) {
+        try { aiGainNode.disconnect(); } catch (_) {}
+        aiGainNode = null;
+      }
+      voiceSessionActive = false;
+      if (agentHud) agentHud.classList.remove('visible');
+      setVoiceUI('idle');
+    };
+
+    window.fieldlogStartXaiRealtime = async function() {
+      window.fieldlogStopXaiRealtime();
+      await ensureAudioCtx();
+      voiceSessionActive = true;
+      setVoiceUI('thinking');
+      showAgentHud('Connecting xAI Grok Voice…', false, 2000);
+
+      const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const vParam = encodeURIComponent(getSelectedVoice());
+      const ws = new WebSocket(`${wsProto}//${location.host}/api/voice/xai-ws?voice=${vParam}`);
+      xaiWs = ws;
+
+      aiGainNode = audioCtx.createGain();
+      aiGainNode.gain.setValueAtTime(getVoiceBoostGain(), audioCtx.currentTime);
+      const aiLimiter = audioCtx.createDynamicsCompressor();
+      aiLimiter.threshold.setValueAtTime(-3, audioCtx.currentTime);
+      aiLimiter.knee.setValueAtTime(6, audioCtx.currentTime);
+      aiLimiter.ratio.setValueAtTime(12, audioCtx.currentTime);
+      aiLimiter.attack.setValueAtTime(0.003, audioCtx.currentTime);
+      aiLimiter.release.setValueAtTime(0.12, audioCtx.currentTime);
+      aiGainNode.connect(aiLimiter);
+      aiLimiter.connect(audioCtx.destination);
+      if (typeof callAudioDest !== 'undefined' && callAudioDest) {
+        try { aiLimiter.connect(callAudioDest); } catch (_) {}
+      }
+
+      let xaiUserTranscript = '';
+      let xaiAssistantTranscript = '';
+      let xaiTurnTools = [];
+      let xaiPendingCalls = 0;
+
+      const sendPcm16ToXai = (float16k) => {
+        if (!xaiWs || xaiWs !== ws || ws.readyState !== WebSocket.OPEN) return;
+        const i16 = new Int16Array(float16k.length);
+        for (let i = 0; i < float16k.length; i++) {
+          const s = Math.max(-1, Math.min(1, float16k[i]));
+          i16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+        }
+        const bytes = new Uint8Array(i16.buffer);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        ws.send(JSON.stringify({ type: 'input_audio_buffer.append', audio: btoa(bin) }));
+      };
+
+      const scheduleXaiPcm = (b64) => {
+        if (!aiGainNode || xaiWs !== ws) return;
+        const bin = atob(b64);
+        const u8 = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+        const samples = Math.floor(u8.byteLength / 2);
+        if (samples < 1) return;
+        const buf = audioCtx.createBuffer(1, samples, 24000);
+        const ch = buf.getChannelData(0);
+        const view = new DataView(u8.buffer);
+        for (let i = 0; i < samples; i++) ch[i] = view.getInt16(i * 2, true) / 32768.0;
+        const src = audioCtx.createBufferSource();
+        src.buffer = buf;
+        src.connect(aiGainNode);
+        const startAt = Math.max(audioCtx.currentTime + 0.015, xaiNextPlayTime);
+        src.start(startAt);
+        xaiNextPlayTime = startAt + buf.duration;
+        xaiScheduledSources.push(src);
+        src.onended = () => {
+          xaiScheduledSources = xaiScheduledSources.filter((x) => x !== src);
+          if (xaiWs === ws && xaiScheduledSources.length === 0 && xaiPendingCalls === 0 && voiceState === 'speaking') {
+            setVoiceUI('listening');
+          }
+        };
+      };
+
+      ws.onopen = async () => {
+        if (xaiWs !== ws) return;
+        setVoiceUI('listening');
+        showAgentHud('Grok Voice live (speech-to-speech)', false, 2400);
+        if (hasNativeMicBridge()) {
+          window.__fieldlogPushNativeMic = (b64) => {
+            if (xaiWs !== ws || !voiceSessionActive) return;
+            try {
+              const bin = atob(b64);
+              const bytes = new Uint8Array(bin.length);
+              for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+              const raw = new Float32Array(bytes.buffer);
+              let sumSq = 0;
+              for (let i = 0; i < raw.length; i++) sumSq += raw[i] * raw[i];
+              lastNativeMicRms = Math.sqrt(sumSq / (raw.length || 1));
+              const scale = 0.88 + Math.min(0.65, lastNativeMicRms * 5.0);
+              voiceHalo.style.transform = `scale(${scale.toFixed(3)})`;
+              sendPcm16ToXai(raw);
+            } catch (_) {}
+          };
+          try { window.webkit.messageHandlers.nativeMicToggle.postMessage(true); } catch (_) {}
+        } else {
+          const stream = await ensureVoiceMicStream();
+          vadSource = audioCtx.createMediaStreamSource(stream);
+          vadScriptNode = audioCtx.createScriptProcessor(2048, 1, 1);
+          vadSource.connect(vadScriptNode);
+          vadScriptNode.connect(audioCtx.destination);
+          vadScriptNode.onaudioprocess = (ev) => {
+            ev.outputBuffer.getChannelData(0).fill(0);
+            if (xaiWs !== ws || !voiceSessionActive) return;
+            sendPcm16ToXai(downsampleTo16k(ev.inputBuffer.getChannelData(0), audioCtx.sampleRate));
+          };
+        }
+      };
+
+      ws.onmessage = async (ev) => {
+        if (xaiWs !== ws) return;
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch (_) { return; }
+        const t = msg.type || '';
+        if (t === 'input_audio_buffer.speech_started') {
+          clearXaiPlayback();
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'response.cancel' }));
+          }
+          setVoiceUI('listening');
+        } else if (t === 'conversation.item.input_audio_transcription.completed') {
+          if (msg.transcript && msg.transcript.trim()) {
+            xaiUserTranscript = msg.transcript.trim();
+            showLiveCaption('you', xaiUserTranscript, '', false);
+          }
+        } else if (t === 'response.output_audio.delta' || t === 'response.audio.delta') {
+          if (msg.delta) {
+            if (voiceState !== 'speaking') setVoiceUI('speaking');
+            scheduleXaiPcm(msg.delta);
+          }
+        } else if (t === 'response.output_audio_transcript.delta' || t === 'response.audio_transcript.delta') {
+          if (msg.delta) {
+            xaiAssistantTranscript += msg.delta;
+            showLiveCaption('ai', xaiAssistantTranscript, '', false);
+          }
+        } else if (t === 'response.function_call_arguments.done') {
+          const toolName = msg.name || '';
+          const callId = msg.call_id || '';
+          let args = {};
+          try { args = JSON.parse(msg.arguments || '{}'); } catch (_) {}
+          xaiPendingCalls += 1;
+          setVoiceUI('thinking');
+          showAgentHud(`Running ${toolName}…`, false, 0);
+          const result = await invokeAgentTool(toolName, args);
+          if (xaiWs !== ws) return;
+          xaiTurnTools.push({ tool: toolName, args, ok: Boolean(result.ok), output_preview: result.output_preview || '' });
+          showAgentHud(result.ok ? `${toolName} done` : `${toolName} failed`, !result.ok, 2400);
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({
+              type: 'conversation.item.create',
+              item: { type: 'function_call_output', call_id: callId, output: String(result.output || '') }
+            }));
+            xaiPendingCalls = Math.max(0, xaiPendingCalls - 1);
+            if (xaiPendingCalls === 0) ws.send(JSON.stringify({ type: 'response.create' }));
+          } else {
+            xaiPendingCalls = Math.max(0, xaiPendingCalls - 1);
+          }
+        } else if (t === 'response.done') {
+          if (xaiPendingCalls === 0 && (xaiUserTranscript || xaiAssistantTranscript || xaiTurnTools.length)) {
+            fetch('/api/agent/realtime-log', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                prompt: xaiUserTranscript || '(voice)',
+                reply: xaiAssistantTranscript || '',
+                tools_used: xaiTurnTools,
+                model: 'grok-voice-latest'
+              })
+            }).catch(() => {});
+            xaiUserTranscript = '';
+            xaiAssistantTranscript = '';
+            xaiTurnTools = [];
+          }
+        } else if (t === 'error') {
+          const errMsg = (msg.error && msg.error.message) || 'Grok Voice error';
+          showAgentHud(errMsg, true, 3500);
+        }
+      };
+
+      ws.onerror = () => {
+        if (xaiWs === ws) showAgentHud('Grok Voice connection error', true, 3000);
+      };
+      ws.onclose = () => {
+        if (xaiWs === ws) window.fieldlogStopXaiRealtime();
+      };
+    };
+
     async function toggleVoice() {
       if (startingFresh) return;
+      if (xaiWs) {
+        window.fieldlogStopXaiRealtime();
+        chime(340, 0.09, 0.05);
+        return;
+      }
       if (realtimePc) {
         window.fieldlogStopRealtime();
         chime(340, 0.09, 0.05);
@@ -4237,8 +4823,16 @@
         stopVoiceSession();
       } else {
         chime(600, 0.08, 0.05);
-        // Ultra-fast path: use OpenAI Realtime WebRTC (~350ms latency) when OpenAI cloud provider is selected
         await refreshLlmConfig();
+        if (llmConfigState.active_provider === 'xai') {
+          try {
+            await window.fieldlogStartXaiRealtime();
+            return;
+          } catch (err) {
+            showAgentHud(`Grok Voice failed: ${(err && err.message) || err}`, true, 3000);
+          }
+        }
+        // Ultra-fast path: use OpenAI Realtime WebRTC (~350ms latency) when OpenAI cloud provider is selected
         if (llmConfigState.active_provider === 'openai' && mixerCfg.fastRealtime !== false) {
           try {
             setVoiceUI('thinking');
@@ -4456,8 +5050,7 @@
 
     async function buildCallOutgoingStream(camStream) {
       try {
-        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-        if (audioCtx.state === 'suspended') await audioCtx.resume();
+        await ensureAudioCtx();
         if (callMicSource) { try { callMicSource.disconnect(); } catch (_) {} callMicSource = null; }
         if (callRealtimeSource) { try { callRealtimeSource.disconnect(); } catch (_) {} callRealtimeSource = null; }
         callAudioDest = audioCtx.createMediaStreamDestination();

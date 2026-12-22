@@ -3,22 +3,29 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FieldLog · Agentic Coding Harness Shell</title>
+  <title>FieldLog · Agentic Coding Harness</title>
   <link rel="icon" type="image/png" href="/favicon.ico" />
   <link rel="stylesheet" href="/vendor/xterm.min.css" />
   <style>
     :root {
-      --bg: #070a09;
-      --surface: #0d1311;
-      --surface-2: #121b18;
-      --surface-3: #17231f;
-      --border: rgba(255, 255, 255, 0.08);
-      --border-strong: rgba(16, 185, 129, 0.35);
-      --text: #e6f2ec;
-      --muted: #8aa396;
-      --emerald: #10b981;
-      --emerald-bright: #34d399;
-      --red: #ef4444;
+      --bg: #080809;
+      --surface: #101012;
+      --surface-2: #17171a;
+      --surface-3: #1f1f23;
+      --surface-4: #27272c;
+      --border: rgba(255, 255, 255, 0.09);
+      --border-soft: rgba(255, 255, 255, 0.055);
+      --border-strong: rgba(255, 255, 255, 0.32);
+      --text: #f4f4f5;
+      --text-soft: #d4d4d8;
+      --muted: #8e8e93;
+      --emerald: #d4d4d8;
+      --emerald-bright: #ffffff;
+      --cyan: #e4e4e7;
+      --blue: #d4d4d8;
+      --amber: #e4e4e7;
+      --purple: #d4d4d8;
+      --red: #a1a1aa;
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
       --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
     }
@@ -29,12 +36,15 @@
       color: var(--text);
       font-family: var(--sans);
       overflow: hidden;
+      -webkit-font-smoothing: antialiased;
     }
     .app {
       display: flex;
       flex-direction: column;
       height: 100vh;
     }
+
+    /* ── Topbar ── */
     .topbar {
       display: flex;
       align-items: center;
@@ -51,13 +61,14 @@
       gap: 8px;
       font-weight: 650;
       font-size: 13px;
+      letter-spacing: -0.01em;
     }
     .dot {
       width: 8px;
       height: 8px;
       border-radius: 50%;
-      background: var(--emerald);
-      box-shadow: 0 0 8px var(--emerald);
+      background: #e4e4e7;
+      box-shadow: 0 0 8px rgba(255, 255, 255, 0.45);
     }
     .nav-links { display: flex; align-items: center; gap: 6px; }
     .nav-link {
@@ -68,62 +79,172 @@
       padding: 4px 10px;
       border-radius: 7px;
       border: 1px solid transparent;
+      transition: all 0.14s ease;
     }
     .nav-link:hover { color: var(--text); background: var(--surface-2); }
     .nav-link.active {
-      color: var(--emerald-bright);
-      background: rgba(16, 185, 129, 0.12);
+      color: #ffffff;
+      background: rgba(255, 255, 255, 0.1);
       border-color: var(--border-strong);
     }
     .status-group { display: flex; align-items: center; gap: 8px; }
     .pill {
       font-size: 11px;
-      font-family: var(--mono);
-      padding: 3px 8px;
+      font-family: var(--sans);
+      font-weight: 500;
+      padding: 3px 9px;
       border-radius: 999px;
       border: 1px solid var(--border);
       background: var(--surface-2);
       color: var(--muted);
     }
     .pill.live {
-      color: var(--emerald-bright);
+      color: #f4f4f5;
       border-color: var(--border-strong);
-      background: rgba(16, 185, 129, 0.12);
+      background: rgba(255, 255, 255, 0.08);
     }
+
+    /* ── Main Tab Bar (Shells + CoT as Main Tabs + Tiling Controls) ── */
     .tabbar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
+      gap: 10px;
       padding: 6px 12px;
-      background: #0a0f0d;
+      background: #0c0c0e;
       border-bottom: 1px solid var(--border);
       flex-shrink: 0;
       overflow-x: auto;
     }
-    .tabs { display: flex; align-items: center; gap: 6px; min-width: 0; }
-    .shell-tab {
+    .tabs {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex: 1;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .tabs::-webkit-scrollbar { display: none; }
+    .main-tab {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      padding: 4px 10px;
-      border-radius: 7px;
+      padding: 5px 10px;
+      border-radius: 8px;
       border: 1px solid var(--border);
       background: var(--surface);
       color: var(--muted);
       font-size: 11.5px;
-      font-family: var(--mono);
+      font-weight: 550;
       cursor: pointer;
       white-space: nowrap;
+      transition: all 0.14s ease;
+      user-select: none;
     }
-    .shell-tab:hover { color: var(--text); border-color: rgba(255,255,255,0.18); }
-    .shell-tab.active {
+    .main-tab:hover {
       color: var(--text);
+      border-color: rgba(255, 255, 255, 0.22);
+      background: var(--surface-2);
+    }
+    .main-tab.active {
+      color: #ffffff;
       background: var(--surface-3);
       border-color: var(--border-strong);
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14) inset;
     }
-    .shell-tab .close-x { opacity: 0.55; font-size: 12px; line-height: 1; padding: 0 2px; }
-    .shell-tab .close-x:hover { opacity: 1; color: var(--red); }
+    .main-tab.cot-tab {
+      background: rgba(255, 255, 255, 0.04);
+      border-color: rgba(255, 255, 255, 0.16);
+      color: #d4d4d8;
+    }
+    .main-tab.cot-tab.active {
+      background: rgba(255, 255, 255, 0.13);
+      border-color: rgba(255, 255, 255, 0.45);
+      color: #ffffff;
+    }
+    .main-tab.tiled {
+      border-color: rgba(255, 255, 255, 0.28);
+    }
+    .tab-dot {
+      font-size: 10px;
+      line-height: 1;
+    }
+    .tab-dot.alive { color: #f4f4f5; }
+    .tab-dot.dead { color: #52525b; }
+    .tab-unread {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 999px;
+      background: #f4f4f5;
+      color: #09090b;
+      line-height: 1.2;
+    }
+    .tab-action {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      border-radius: 5px;
+      font-size: 11px;
+      line-height: 1;
+      color: var(--muted);
+      opacity: 0.65;
+      transition: all 0.12s ease;
+    }
+    .tab-action:hover {
+      opacity: 1;
+      background: rgba(255, 255, 255, 0.12);
+      color: #ffffff;
+    }
+    .tab-action.tile-btn.on {
+      opacity: 1;
+      color: #ffffff;
+      background: rgba(255, 255, 255, 0.16);
+    }
+    .tab-action.close-x:hover {
+      color: #ffffff;
+      background: rgba(255, 255, 255, 0.16);
+    }
+
+    .toolbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .layout-group {
+      display: inline-flex;
+      align-items: center;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .layout-btn {
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      font-family: var(--sans);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.12s ease;
+    }
+    .layout-btn:hover { color: var(--text); background: var(--surface-2); }
+    .layout-btn.active {
+      color: #ffffff;
+      background: rgba(255, 255, 255, 0.14);
+      border-color: var(--border-strong);
+    }
+
     .presets { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
     .btn {
       appearance: none;
@@ -132,51 +253,210 @@
       color: var(--text);
       font-family: var(--sans);
       font-size: 11px;
-      font-weight: 500;
+      font-weight: 550;
       padding: 4px 9px;
       border-radius: 7px;
       cursor: pointer;
       white-space: nowrap;
+      transition: all 0.14s ease;
+      filter: grayscale(1);
     }
-    .btn:hover { background: var(--surface-3); border-color: rgba(255,255,255,0.2); }
+    .btn:hover { background: var(--surface-3); border-color: rgba(255, 255, 255, 0.24); }
     .btn.primary {
-      background: rgba(16, 185, 129, 0.16);
+      background: rgba(255, 255, 255, 0.13);
       border-color: var(--border-strong);
-      color: var(--emerald-bright);
+      color: #ffffff;
     }
-    .btn.primary:hover { background: rgba(16, 185, 129, 0.26); }
-    .btn.danger { color: #fca5a5; border-color: rgba(239, 68, 68, 0.3); }
-    .btn.danger:hover { background: rgba(239, 68, 68, 0.16); }
+    .btn.primary:hover { background: rgba(255, 255, 255, 0.22); }
+    .btn.danger { color: #d4d4d8; border-color: rgba(255, 255, 255, 0.22); }
+    .btn.danger:hover { background: rgba(255, 255, 255, 0.14); color: #ffffff; }
+
+    /* ── Multi-Pane Tiling Workspace ── */
     .workspace {
-      display: flex;
-      flex: 1;
-      min-height: 0;
-      overflow: hidden;
-    }
-    .term-col {
       display: flex;
       flex-direction: column;
       flex: 1;
-      min-width: 0;
       min-height: 0;
+      overflow: hidden;
+      background: #060607;
     }
-    .terminal-wrap {
+    .pane-stage {
       flex: 1;
       min-height: 0;
-      background: #050807;
-      padding: 8px 10px;
+      display: grid;
+      gap: 6px;
+      padding: 6px;
+      overflow: hidden;
+      position: relative;
+    }
+    .pane-stage.mode-single {
+      grid-template-columns: 1fr;
+      grid-template-rows: 1fr;
+      padding: 0;
+      gap: 0;
+    }
+    .pane-stage.mode-split {
+      display: flex;
+      flex-direction: row;
+      gap: 0;
+      padding: 6px;
+    }
+    .pane-stage.mode-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+      padding: 6px;
+    }
+    .pane-stage.mode-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-auto-rows: minmax(0, 1fr);
+    }
+
+    .pane {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .pane-stage.mode-single .pane {
+      border: none;
+      border-radius: 0;
+    }
+    .pane.focused {
+      border-color: var(--border-strong);
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14);
+    }
+    .pane-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      background: #131316;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .pane-stage.mode-single .pane-header {
+      display: none;
+    }
+    .pane-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+    .pane-badge {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 5px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .pane-badge.cot {
+      background: rgba(255, 255, 255, 0.14);
+      color: #ffffff;
+    }
+    .pane-badge.shell {
+      background: rgba(255, 255, 255, 0.07);
+      color: #d4d4d8;
+    }
+    .pane-select {
+      appearance: none;
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 3px 8px;
+      font-size: 11.5px;
+      font-weight: 600;
+      font-family: var(--sans);
+      cursor: pointer;
+      outline: none;
+    }
+    .pane-select:hover { border-color: rgba(255, 255, 255, 0.2); }
+    .pane-actions { display: flex; align-items: center; gap: 4px; }
+    .pane-icon-btn {
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      font-size: 12px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .pane-icon-btn:hover {
+      background: var(--surface-2);
+      color: var(--text);
+      border-color: var(--border);
+    }
+    .pane-body {
+      flex: 1;
+      min-height: 0;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      position: relative;
       overflow: hidden;
     }
-    #terminal {
+
+    /* Split resize gutter */
+    .split-gutter {
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 5;
+    }
+    .pane-stage.mode-split .split-gutter {
+      width: 10px;
+      cursor: col-resize;
+    }
+    .pane-stage.mode-stack .split-gutter {
+      height: 10px;
+      cursor: row-resize;
+    }
+    .split-gutter::after {
+      content: '';
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.12);
+      transition: background 0.15s ease;
+    }
+    .pane-stage.mode-split .split-gutter::after { width: 3px; height: 36px; }
+    .pane-stage.mode-stack .split-gutter::after { height: 3px; width: 36px; }
+    .split-gutter:hover::after,
+    .split-gutter.dragging::after { background: var(--emerald-bright); }
+
+    /* Terminal Host */
+    .term-host {
+      flex: 1;
+      min-height: 0;
       width: 100%;
       height: 100%;
+      background: #080809;
+      padding: 8px 10px;
+      overflow: hidden;
+      position: relative;
+      cursor: text;
     }
-    .xterm { height: 100%; }
+    .term-host .xterm { height: 100%; }
     .xterm-viewport::-webkit-scrollbar { width: 8px; }
     .xterm-viewport::-webkit-scrollbar-thumb {
-      background: rgba(16, 185, 129, 0.25);
+      background: rgba(255, 255, 255, 0.18);
       border-radius: 4px;
     }
+
+    /* ── Bottom Input Bar ── */
     .inputbar {
       display: flex;
       align-items: center;
@@ -198,146 +478,717 @@
       background: var(--surface-2);
       color: var(--muted);
       font-size: 11px;
-      font-family: var(--mono);
       font-weight: 600;
-      padding: 6px 10px;
+      padding: 6px 11px;
       cursor: pointer;
     }
     .mode-btn.active {
-      background: rgba(16, 185, 129, 0.2);
-      color: var(--emerald-bright);
+      background: rgba(255, 255, 255, 0.15);
+      color: #ffffff;
     }
     .cmd-input {
       flex: 1;
-      background: #060a08;
+      background: #09090b;
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 7px;
-      padding: 7px 11px;
-      font-family: var(--mono);
+      padding: 7px 12px;
+      font-family: var(--sans);
       font-size: 12.5px;
       outline: none;
     }
     .cmd-input:focus { border-color: var(--border-strong); }
-    .drawer {
-      width: 340px;
-      background: var(--surface);
-      border-left: 1px solid var(--border);
+
+    /* ═══════════════════════════════════════════════════════════════════════
+       ZERO-RAW-CODE CoT & AGENT ACTIONS WIDGET STUDIO (MONOCHROME GRAYSCALE)
+       ═══════════════════════════════════════════════════════════════════════ */
+    .cot-view {
       display: flex;
       flex-direction: column;
+      flex: 1;
       min-height: 0;
-      flex-shrink: 0;
+      background: radial-gradient(circle at top right, rgba(255, 255, 255, 0.035), transparent 45%), #09090b;
     }
-    .drawer.hidden { display: none; }
-    .drawer-head {
+    .cot-toolbar {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 6px;
-      padding: 7px 10px;
+      gap: 10px;
+      padding: 10px 14px;
+      background: rgba(16, 16, 18, 0.94);
       border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .cot-toolbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .cot-live-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 4px 10px;
+      border-radius: 999px;
       font-size: 11.5px;
       font-weight: 600;
-      color: var(--muted);
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      color: #f4f4f5;
     }
-    .drawer-tabs { display: flex; gap: 4px; }
-    .dtab {
-      border: 1px solid transparent;
+    .cot-live-status.busy {
+      background: rgba(255, 255, 255, 0.15);
+      border-color: rgba(255, 255, 255, 0.36);
+      color: #ffffff;
+    }
+    .pulse-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+      box-shadow: 0 0 8px currentColor;
+      animation: pulseGlow 1.8s ease-in-out infinite;
+    }
+    @keyframes pulseGlow {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.82); }
+    }
+
+    .cot-subtabs {
+      display: inline-flex;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .cot-subtab {
+      border: none;
       background: transparent;
       color: var(--muted);
-      font-size: 11px;
+      font-size: 11.5px;
       font-weight: 600;
-      padding: 3px 8px;
+      padding: 4px 10px;
       border-radius: 6px;
       cursor: pointer;
     }
-    .dtab.active {
-      color: var(--emerald-bright);
-      background: rgba(16, 185, 129, 0.14);
-      border-color: var(--border-strong);
+    .cot-subtab.active {
+      background: rgba(255, 255, 255, 0.14);
+      color: #ffffff;
     }
-    .cot-card {
-      padding: 8px 10px;
-      border-radius: 8px;
+
+    .cot-kpis {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .kpi-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 7px;
       background: var(--surface-2);
       border: 1px solid var(--border);
-      border-left: 3px solid var(--muted);
-      font-size: 11.5px;
-      line-height: 1.42;
+      font-size: 11px;
+      color: var(--muted);
     }
-    .cot-card.thought {
-      border-left-color: #34d399;
-      background: rgba(16, 185, 129, 0.08);
+    .kpi-chip strong {
+      color: var(--text);
+      font-weight: 700;
     }
-    .cot-card.tool_start { border-left-color: #60a5fa; }
-    .cot-card.tool_result { border-left-color: #10b981; }
-    .cot-card.tool_result.fail { border-left-color: #ef4444; }
-    .cot-card.shell_exec {
-      border-left-color: #fbbf24;
-      background: rgba(251, 191, 36, 0.06);
-    }
-    .cot-card.reply {
-      border-left-color: #22d3ee;
-      background: rgba(34, 211, 238, 0.07);
-    }
-    .cot-head {
+
+    .cot-filters {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 6px;
-      margin-bottom: 3px;
+      gap: 8px;
+      padding: 7px 14px;
+      background: rgba(12, 12, 14, 0.9);
+      border-bottom: 1px solid var(--border-soft);
+      flex-shrink: 0;
+      flex-wrap: wrap;
     }
-    .cot-title { font-weight: 650; color: var(--text); font-size: 11.5px; }
-    .cot-badge {
-      font-family: var(--mono);
-      font-size: 9.5px;
-      padding: 1px 5px;
-      border-radius: 4px;
-      background: rgba(255,255,255,0.07);
+    .filter-pills { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+    .filter-pill {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface);
       color: var(--muted);
-    }
-    .cot-detail {
-      color: #c8ded3;
-      white-space: pre-wrap;
-      word-break: break-word;
-      font-family: var(--mono);
       font-size: 11px;
+      font-weight: 600;
+      padding: 3px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 0.12s ease;
+      filter: grayscale(1);
     }
-    .cot-card.thought .cot-detail { font-family: var(--sans); font-size: 11.5px; color: #e2f5ec; }
-    .cot-empty {
-      color: var(--muted);
+    .filter-pill:hover { color: var(--text); border-color: rgba(255, 255, 255, 0.22); }
+    .filter-pill.active {
+      color: #09090b;
+      background: #f4f4f5;
+      border-color: #ffffff;
+    }
+    .cot-search-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .cot-search {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 4px 10px;
       font-size: 11.5px;
-      padding: 14px 10px;
-      text-align: center;
-      line-height: 1.5;
+      width: 190px;
+      outline: none;
     }
-    .runs-list {
+    .cot-search:focus { border-color: var(--border-strong); }
+
+    .cot-stream {
       flex: 1;
       overflow-y: auto;
-      padding: 8px;
+      padding: 14px 16px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      max-width: 1120px;
+      width: 100%;
+      margin: 0 auto;
+    }
+    .cot-stream::-webkit-scrollbar { width: 8px; }
+    .cot-stream::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.16);
+      border-radius: 4px;
+    }
+
+    /* Empty State */
+    .cot-empty-hero {
+      margin: auto;
+      max-width: 480px;
+      text-align: center;
+      padding: 28px 24px;
+      border-radius: 16px;
+      background: linear-gradient(160deg, rgba(255, 255, 255, 0.05), rgba(20, 20, 23, 0.85));
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+    .cot-empty-icon {
+      width: 44px;
+      height: 44px;
+      margin: 0 auto 12px;
+      border-radius: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 20px;
+      background: rgba(255, 255, 255, 0.09);
+      color: #ffffff;
+      border: 1px solid var(--border-strong);
+    }
+    .cot-empty-hero h3 {
+      font-size: 15px;
+      font-weight: 650;
+      margin-bottom: 6px;
+      color: var(--text);
+    }
+    .cot-empty-hero p {
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: var(--muted);
+      margin-bottom: 14px;
+    }
+    .cot-empty-actions {
+      display: flex;
+      justify-content: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    /* ── Widget Card Base ── */
+    .w-card {
+      flex-shrink: 0;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      overflow: hidden;
+      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.34);
+      animation: cardSlideIn 0.18s ease-out;
+    }
+    @keyframes cardSlideIn {
+      from { opacity: 0; transform: translateY(5px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .w-card.kind-turn_start {
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.07), rgba(16, 16, 18, 0.98));
+      border-color: rgba(255, 255, 255, 0.22);
+    }
+    .w-card.kind-thought {
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.045), rgba(16, 16, 18, 0.98));
+      border-color: rgba(255, 255, 255, 0.16);
+    }
+    .w-card.kind-action {
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.03), rgba(16, 16, 18, 0.98));
+      border-color: rgba(255, 255, 255, 0.14);
+    }
+    .w-card.kind-action.state-ok {
+      border-color: rgba(255, 255, 255, 0.2);
+    }
+    .w-card.kind-action.state-fail {
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.02), rgba(14, 14, 16, 0.98));
+      border-color: rgba(255, 255, 255, 0.32);
+      border-style: dashed;
+    }
+    .w-card.kind-shell_exec {
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.055), rgba(16, 16, 18, 0.98));
+      border-color: rgba(255, 255, 255, 0.2);
+    }
+    .w-card.kind-reply {
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.09), rgba(18, 18, 21, 0.98));
+      border-color: rgba(255, 255, 255, 0.32);
+    }
+
+    .w-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 13px;
+      border-bottom: 1px solid var(--border-soft);
+    }
+    .w-head-left {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+    .w-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      flex-shrink: 0;
+      background: rgba(255, 255, 255, 0.07);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      color: #f4f4f5;
+      filter: grayscale(1);
+    }
+    .w-icon.emerald, .w-icon.blue, .w-icon.amber, .w-icon.cyan, .w-icon.purple {
+      background: rgba(255, 255, 255, 0.08);
+      color: #f4f4f5;
+      border-color: rgba(255, 255, 255, 0.16);
+    }
+    .w-icon.red {
+      background: rgba(255, 255, 255, 0.14);
+      color: #ffffff;
+      border-color: rgba(255, 255, 255, 0.32);
+    }
+
+    .w-title-block { min-width: 0; }
+    .w-title {
+      font-size: 13px;
+      font-weight: 650;
+      color: var(--text);
+      line-height: 1.25;
+      letter-spacing: -0.01em;
+    }
+    .w-subtitle {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .w-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .w-status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 10.5px;
+      font-weight: 650;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      color: #e4e4e7;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+    }
+    .w-status-pill.running {
+      background: rgba(255, 255, 255, 0.14);
+      color: #ffffff;
+    }
+    .w-status-pill.ok {
+      background: #f4f4f5;
+      color: #09090b;
+      border-color: #ffffff;
+    }
+    .w-status-pill.fail {
+      background: transparent;
+      color: #d4d4d8;
+      border: 1px dashed rgba(255, 255, 255, 0.4);
+    }
+    .w-status-pill.thought {
+      background: rgba(255, 255, 255, 0.1);
+      color: #e4e4e7;
+    }
+    .w-status-pill.shell {
+      background: rgba(255, 255, 255, 0.12);
+      color: #f4f4f5;
+    }
+    .w-status-pill.reply {
+      background: rgba(255, 255, 255, 0.16);
+      color: #ffffff;
+    }
+    .w-time {
+      font-size: 10.5px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .w-body {
+      padding: 11px 13px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    /* ── Rich Visual Widget Primitives (Zero Raw Code!) ── */
+    .w-prose {
+      font-size: 12.8px;
+      line-height: 1.56;
+      color: var(--text);
+    }
+    .w-prose p + p { margin-top: 7px; }
+
+    /* Reasoning Steps & Plan Roadmap */
+    .w-steps {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .w-step-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border-soft);
+      font-size: 12.3px;
+      line-height: 1.48;
+      color: var(--text-soft);
+    }
+    .w-step-num {
+      width: 20px;
+      height: 20px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.14);
+      color: #ffffff;
+      font-size: 10.5px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+
+    .w-plan-box {
+      padding: 9px 11px;
+      border-radius: 9px;
+      background: rgba(255, 255, 255, 0.035);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+    }
+    .w-section-label {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: var(--muted);
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* Metric Tiles (parsed from JSON numbers/booleans/short fields) */
+    .w-metric-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(135px, 1fr));
+      gap: 7px;
+    }
+    .w-metric-tile {
+      padding: 8px 10px;
+      border-radius: 9px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+    }
+    .w-metric-label {
+      font-size: 10px;
+      font-weight: 650;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .w-metric-value {
+      font-size: 13px;
+      font-weight: 650;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      filter: grayscale(1);
+    }
+    .w-metric-value.bool-true { color: #ffffff; }
+    .w-metric-value.bool-false { color: #a1a1aa; }
+    .w-metric-value.num { color: #f4f4f5; font-variant-numeric: tabular-nums; }
+
+    /* Key-Value Property Cards */
+    .w-kv-list {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .w-kv-item {
+      padding: 8px 10px;
+      border-radius: 9px;
+      background: rgba(255, 255, 255, 0.025);
+      border: 1px solid var(--border-soft);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .w-kv-key {
+      font-size: 10.5px;
+      font-weight: 650;
+      color: #a1a1aa;
+      letter-spacing: 0.02em;
+    }
+    .w-kv-val {
+      font-size: 12.2px;
+      line-height: 1.48;
+      color: var(--text-soft);
+      word-break: break-word;
+    }
+
+    /* Tag Cloud / Pill List */
+    .w-pill-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    .w-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--surface-3);
+      border: 1px solid var(--border);
+      font-size: 11.2px;
+      color: var(--text-soft);
+      max-width: 100%;
+      filter: grayscale(1);
+    }
+    .w-pill.file {
+      background: rgba(255, 255, 255, 0.08);
+      border-color: rgba(255, 255, 255, 0.18);
+      color: #e4e4e7;
+    }
+    .w-pill.cmd {
+      background: rgba(255, 255, 255, 0.1);
+      border-color: rgba(255, 255, 255, 0.22);
+      color: #f4f4f5;
+    }
+    .w-pill.link {
+      background: rgba(255, 255, 255, 0.08);
+      border-color: rgba(255, 255, 255, 0.22);
+      color: #f4f4f5;
+      text-decoration: none;
+    }
+    .w-pill.link:hover { background: rgba(255, 255, 255, 0.16); }
+
+    /* Mini Data Table (for JSON arrays of objects) */
+    .w-table-wrap {
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      overflow-x: auto;
+      background: var(--surface-2);
+    }
+    .w-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11.5px;
+    }
+    .w-table th {
+      text-align: left;
+      padding: 7px 10px;
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      background: rgba(255, 255, 255, 0.03);
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    .w-table td {
+      padding: 7px 10px;
+      color: var(--text-soft);
+      border-bottom: 1px solid var(--border-soft);
+      vertical-align: top;
+      max-width: 280px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .w-table tr:last-child td { border-bottom: none; }
+    .w-table tr:hover td { background: rgba(255, 255, 255, 0.04); }
+
+    /* Structured Object Card Grid (for rich array items) */
+    .w-obj-cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 8px;
+    }
+    .w-obj-card {
+      padding: 9px 11px;
+      border-radius: 9px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    /* Visual Code Summary Widget (replaces any raw code block!) */
+    .w-code-summary {
+      padding: 10px 12px;
+      border-radius: 9px;
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.06), rgba(20, 20, 23, 0.92));
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .w-code-summary-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .w-code-lang {
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.14);
+      color: #f4f4f5;
+      text-transform: uppercase;
+    }
+
+    /* Nested Accordion for deep structured data */
+    .w-details {
+      border-radius: 8px;
+      border: 1px solid var(--border-soft);
+      background: rgba(255, 255, 255, 0.02);
+      overflow: hidden;
+    }
+    .w-details > summary {
+      padding: 7px 10px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #f4f4f5;
+      cursor: pointer;
+      user-select: none;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .w-details > summary::-webkit-details-marker { display: none; }
+    .w-details > summary::after {
+      content: '▾';
+      font-size: 11px;
+      color: var(--muted);
+      transition: transform 0.15s ease;
+    }
+    .w-details[open] > summary::after { transform: rotate(180deg); }
+    .w-details-inner {
+      padding: 0 10px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    /* Action Input/Output Split inside paired Agent Action Card */
+    .w-io-section {
       display: flex;
       flex-direction: column;
       gap: 8px;
     }
-    .run-item {
-      padding: 8px 10px;
+    .w-io-block {
+      padding: 9px 11px;
+      border-radius: 9px;
+      background: rgba(255, 255, 255, 0.025);
+      border: 1px solid var(--border-soft);
+    }
+    .w-io-block.result-ok {
+      background: rgba(255, 255, 255, 0.045);
+      border-color: rgba(255, 255, 255, 0.15);
+    }
+    .w-io-block.result-fail {
+      background: rgba(255, 255, 255, 0.02);
+      border: 1px dashed rgba(255, 255, 255, 0.28);
+    }
+
+    /* Action Spinner */
+    .spinner {
+      width: 11px;
+      height: 11px;
+      border: 2px solid rgba(255, 255, 255, 0.25);
+      border-top-color: #ffffff;
+      border-radius: 50%;
+      animation: spin 0.75s linear infinite;
+      display: inline-block;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* Run History Widget */
+    .run-tool-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .run-tool-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 9px;
       border-radius: 8px;
       background: var(--surface-2);
       border: 1px solid var(--border);
-      font-size: 11.5px;
-    }
-    .run-prompt { color: var(--text); font-weight: 600; margin-bottom: 4px; }
-    .run-reply { color: var(--muted); line-height: 1.38; margin-top: 4px; }
-    .run-time { font-family: var(--mono); font-size: 10px; color: #647d70; margin-top: 4px; }
-    .tool-chip {
-      display: inline-block;
-      font-size: 10.5px;
-      padding: 1px 6px;
-      margin: 2px 4px 2px 0;
-      border-radius: 4px;
-      background: rgba(255,255,255,0.07);
-      color: #a7f3d0;
-      font-family: var(--mono);
+      font-size: 11.2px;
+      font-weight: 550;
+      color: var(--text-soft);
+      filter: grayscale(1);
     }
 
     /* Live Activity Pill & Processes Audit Drawer */
@@ -550,6 +1401,8 @@
       text-align: center;
       line-height: 1.5;
     }
+    .run-tool-pill.ok { border-color: rgba(255, 255, 255, 0.22); color: #f4f4f5; }
+    .run-tool-pill.fail { border-color: rgba(255, 255, 255, 0.3); border-style: dashed; color: #a1a1aa; }
   </style>
 </head>
 <body>
@@ -571,58 +1424,46 @@
         </button>
         <button id="btn-stop-all-procs" class="btn danger" style="display:none;" title="Kill all running subprocesses">Stop All</button>
         <span id="cwd-pill" class="pill">~/dev</span>
-        <span id="status-pill" class="pill live">xterm PTY</span>
-        <button id="btn-toggle-drawer" class="btn primary">✦ Live CoT</button>
+        <span id="status-pill" class="pill live">Ready</span>
       </div>
     </header>
 
     <div class="tabbar">
-      <div class="tabs" id="shell-tabs"></div>
-      <div class="presets">
-        <button id="btn-new-shell" class="btn primary">+ Shell</button>
-        <button id="btn-checkpoint" class="btn" title="Save an Interruption Checkpoint of this thread">📌 Checkpoint</button>
-        <button class="btn" data-launch="agy" title="Launch AGY CLI">AGY</button>
-        <button class="btn" data-launch="claude" title="Launch Claude Code">Claude</button>
-        <button class="btn" data-launch="codex" title="Launch Codex CLI">Codex</button>
-        <button class="btn" data-launch="context-palace tui" title="Open Context Palace TUI">Palace</button>
-        <button id="btn-ctrl-c" class="btn danger" title="Send Ctrl+C">Ctrl+C</button>
-        <button id="btn-clear" class="btn" title="Clear terminal">Clear</button>
+      <div class="tabs" id="main-tabs"></div>
+
+      <div class="toolbar-right">
+        <div class="layout-group" title="Tile terminal sessions and CoT tabs">
+          <button class="layout-btn" data-layout="single" title="Single focused tab">▢ Single</button>
+          <button class="layout-btn" data-layout="split" title="Side-by-side split (2 panes)">◫ Split</button>
+          <button class="layout-btn" data-layout="stack" title="Top &amp; bottom stack (2 panes)">⊟ Stack</button>
+          <button class="layout-btn" data-layout="grid" title="Multi-pane tiling grid">⊞ Grid</button>
+        </div>
+
+        <div class="presets">
+          <button id="btn-new-shell" class="btn primary">+ Shell</button>
+          <button id="btn-checkpoint" class="btn" title="Save an Interruption Checkpoint">📌 Checkpoint</button>
+          <button class="btn" data-launch="agy" title="Launch AGY CLI in active shell">AGY</button>
+          <button class="btn" data-launch="claude" title="Launch Claude Code in active shell">Claude</button>
+          <button class="btn" data-launch="codex" title="Launch Codex CLI in active shell">Codex</button>
+          <button class="btn" data-launch="context-palace tui" title="Open Context Palace TUI">Palace</button>
+          <button id="btn-ctrl-c" class="btn danger" title="Send Ctrl+C to active shell">Ctrl+C</button>
+          <button id="btn-clear" class="btn" title="Clear active terminal">Clear</button>
+        </div>
       </div>
     </div>
 
     <div class="workspace">
-      <div class="term-col">
-        <div class="terminal-wrap">
-          <div id="terminal"></div>
-        </div>
-        <form id="cmd-form" class="inputbar">
-          <div class="mode-toggle">
-            <button type="button" class="mode-btn active" id="mode-shell">$ Shell</button>
-            <button type="button" class="mode-btn" id="mode-agent">✦ Agent</button>
-          </div>
-          <input id="cmd-input" class="cmd-input" type="text" autocomplete="off" spellcheck="false"
-                 placeholder="Type directly in the terminal above, or run a command / ✦ Agent prompt here..." />
-          <button id="btn-run" type="submit" class="btn primary">Run</button>
-        </form>
-      </div>
+      <div id="pane-stage" class="pane-stage mode-split"></div>
 
-      <aside id="runs-drawer" class="drawer">
-        <div class="drawer-head">
-          <div class="drawer-tabs">
-            <button id="dtab-cot" class="dtab active">✦ Live CoT</button>
-            <button id="dtab-runs" class="dtab">History</button>
-          </div>
-          <div style="display:flex;gap:4px;">
-            <button id="btn-clear-cot" class="btn" title="Clear live CoT">Clear</button>
-            <button id="btn-refresh-runs" class="btn" title="Refresh history">↻</button>
-            <button id="btn-collapse-cot" class="btn" title="Collapse CoT panel">⇥</button>
-          </div>
+      <form id="cmd-form" class="inputbar">
+        <div class="mode-toggle">
+          <button type="button" class="mode-btn active" id="mode-shell">$ Shell</button>
+          <button type="button" class="mode-btn" id="mode-agent">✦ Agent</button>
         </div>
-        <div id="cot-list" class="runs-list">
-          <div class="cot-empty">Watching live Chain-of-Thought &amp; tool work…<br/>Speak to FieldLog or run a ✦ Agent prompt to watch it think and work here.</div>
-        </div>
-        <div id="runs-list" class="runs-list" style="display:none;"></div>
-      </aside>
+        <input id="cmd-input" class="cmd-input" type="text" autocomplete="off" spellcheck="false"
+               placeholder="Type directly in any terminal pane, or run a command / ✦ Agent prompt here..." />
+        <button id="btn-run" type="submit" class="btn primary">Run</button>
+      </form>
     </div>
   </div>
 
@@ -653,150 +1494,1726 @@
   <script src="/vendor/xterm.min.js"></script>
   <script src="/vendor/addon-fit.min.js"></script>
   <script>
-    const termContainer = document.getElementById('terminal');
-    const tabsEl = document.getElementById('shell-tabs');
+    /* ═══════════════════════════════════════════════════════════════════════
+       1. DOM REFS & GLOBAL STATE
+       ═══════════════════════════════════════════════════════════════════════ */
+    const tabsEl = document.getElementById('main-tabs');
+    const paneStage = document.getElementById('pane-stage');
     const cwdPill = document.getElementById('cwd-pill');
     const statusPill = document.getElementById('status-pill');
     const cmdInput = document.getElementById('cmd-input');
     const cmdForm = document.getElementById('cmd-form');
     const modeShellBtn = document.getElementById('mode-shell');
     const modeAgentBtn = document.getElementById('mode-agent');
-    const runsDrawer = document.getElementById('runs-drawer');
-    const runsList = document.getElementById('runs-list');
-    const cotList = document.getElementById('cot-list');
-    const dtabCot = document.getElementById('dtab-cot');
-    const dtabRuns = document.getElementById('dtab-runs');
-    const btnToggleDrawer = document.getElementById('btn-toggle-drawer');
 
-    // Real VT100/xterm-256color/truecolor terminal emulator
-    const term = new Terminal({
-      cursorBlink: true,
-      cursorStyle: 'block',
-      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-      fontSize: 12.5,
-      lineHeight: 1.28,
-      scrollback: 5000,
-      convertEol: false,
-      allowProposedApi: true,
-      theme: {
-        background: '#050807',
-        foreground: '#d8ece2',
-        cursor: '#10b981',
-        cursorAccent: '#050807',
-        selectionBackground: 'rgba(16, 185, 129, 0.28)',
-        black: '#1f2937',
-        red: '#f87171',
-        green: '#34d399',
-        yellow: '#fbbf24',
-        blue: '#60a5fa',
-        magenta: '#c084fc',
-        cyan: '#22d3ee',
-        white: '#e5e7eb',
-        brightBlack: '#6b7280',
-        brightRed: '#fca5a5',
-        brightGreen: '#6ee7b7',
-        brightYellow: '#fde68a',
-        brightBlue: '#93c5fd',
-        brightMagenta: '#d8b4fe',
-        brightCyan: '#67e8f9',
-        brightWhite: '#ffffff',
-      },
-    });
-    const fitAddon = new FitAddon.FitAddon();
-    term.loadAddon(fitAddon);
-    term.open(termContainer);
+    const COT_TAB_ID = '__cot__';
 
-    let sessions = [];
-    let activeId = null;
-    let eventSource = null;
+    let sessions = []; // [{ id, title, cwd, pid, alive }]
+    const termInstances = new Map(); // sessionId -> { hostEl, term, fitAddon, es, ro, queue, flushing, resizeTimer }
+
+    let layoutMode = loadPref('fieldlog_harness_layout', 'split'); // 'single' | 'split' | 'stack' | 'grid'
+    let splitRatio = parseFloat(loadPref('fieldlog_harness_split_ratio', '0.52')) || 0.52;
+    let activeTabId = loadPref('fieldlog_harness_active_tab', COT_TAB_ID);
+    let focusedPaneTabId = activeTabId;
+    let focusedShellId = null;
+    let tiledTabIds = loadJsonPref('fieldlog_harness_tiled_ids', [COT_TAB_ID]);
+
     let mode = 'shell';
     let cmdHistory = [];
     let historyIdx = -1;
 
-    // Strictly ordered FIFO input queue so rapid keystrokes never race or reorder
-    let inputQueue = '';
-    let flushing = false;
-    function enqueueInput(data) {
-      if (!data) return;
-      inputQueue += data;
-      if (!flushing) flushInput();
+    // CoT Widget Stream State
+    let workSource = null;
+    let cotSubView = 'live'; // 'live' | 'history'
+    let cotFilter = 'all';   // 'all' | 'thought' | 'action' | 'shell' | 'reply'
+    let cotSearch = '';
+    let cotAutoScroll = true;
+    let unreadCot = 0;
+    let cotEvents = []; // normalized event/widget records
+    let activeActionNodes = new Map(); // toolName -> latest pending record for live pairing
+    let cachedRuns = [];
+
+    function loadPref(k, fallback) {
+      try { const v = localStorage.getItem(k); return v !== null ? v : fallback; } catch (_) { return fallback; }
     }
-    async function flushInput() {
-      if (flushing) return;
-      flushing = true;
-      try {
-        while (inputQueue.length > 0) {
-          if (!activeId) await createSession('Shell 1');
-          if (!activeId) break;
-          const chunk = inputQueue;
-          inputQueue = '';
-          await fetch(`/api/shell/sessions/${encodeURIComponent(activeId)}/input`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ data: chunk }),
-          });
+    function savePref(k, v) {
+      try { localStorage.setItem(k, String(v)); } catch (_) {}
+    }
+    function loadJsonPref(k, fallback) {
+      try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : fallback; } catch (_) { return fallback; }
+    }
+    function saveJsonPref(k, v) {
+      try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) {}
+    }
+
+    function escHtml(s) {
+      return String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    /* ═══════════════════════════════════════════════════════════════════════
+       2. ZERO-RAW-CODE UNIVERSAL JSON & STRUCTURED PAYLOAD PARSER
+       ═══════════════════════════════════════════════════════════════════════ */
+    const TOOL_META = {
+      list_dir:              { label: 'Explore Directory',     icon: '📂', color: 'blue',    category: 'action' },
+      read_file:             { label: 'Read File',             icon: '📄', color: 'blue',    category: 'action' },
+      write_file:            { label: 'Write File',            icon: '✍️', color: 'emerald', category: 'action' },
+      edit_file:             { label: 'Edit File',             icon: '🧩', color: 'emerald', category: 'action' },
+      multi_edit_file:       { label: 'Multi-Edit File',       icon: '🧩', color: 'emerald', category: 'action' },
+      find_files:            { label: 'Find Files',            icon: '🗂️', color: 'blue',    category: 'action' },
+      search_code:           { label: 'Search Codebase',       icon: '🔎', color: 'cyan',    category: 'action' },
+      git_status_diff:       { label: 'Inspect Git Changes',   icon: '⎇',  color: 'purple',  category: 'action' },
+      github_tool:           { label: 'GitHub Action',         icon: '🐙', color: 'purple',  category: 'action' },
+      run_command:           { label: 'Run Shell Command',     icon: '⚡', color: 'amber',   category: 'shell'  },
+      harness_shell_run:     { label: 'Live Harness Command',  icon: '⚡', color: 'amber',   category: 'shell'  },
+      background_task:       { label: 'Background Task',       icon: '🚀', color: 'amber',   category: 'shell'  },
+      list_field_logs:       { label: 'List Field Logs',       icon: '🗂️', color: 'cyan',    category: 'action' },
+      search_field_logs:     { label: 'Search Field Logs',     icon: '🔎', color: 'cyan',    category: 'action' },
+      get_field_log:         { label: 'Open Field Log',        icon: '📝', color: 'cyan',    category: 'action' },
+      save_note:             { label: 'Save Note',             icon: '📝', color: 'emerald', category: 'action' },
+      memory_remember:       { label: 'Store Memory',          icon: '🧠', color: 'purple',  category: 'action' },
+      memory_recall:         { label: 'Recall Memory',         icon: '🧠', color: 'purple',  category: 'action' },
+      context_palace_query:  { label: 'Query Context Palace',  icon: '🏛️', color: 'purple',  category: 'action' },
+      context_palace_upsert: { label: 'Update Context Palace', icon: '🏛️', color: 'purple',  category: 'action' },
+      web_search:            { label: 'Web Search',            icon: '🌐', color: 'cyan',    category: 'action' },
+      deep_web_research:     { label: 'Deep Web Research',     icon: '🔭', color: 'cyan',    category: 'action' },
+      fetch_url:             { label: 'Fetch Web Page',        icon: '🔗', color: 'cyan',    category: 'action' },
+      deepseek_reason:       { label: 'DeepSeek Reasoning',    icon: '✦',  color: 'emerald', category: 'thought'},
+      delegate_to_agy:       { label: 'Delegate to AGY',       icon: '🤖', color: 'purple',  category: 'action' },
+      delegate_coding_task:  { label: 'Delegate Coding Task',  icon: '🤖', color: 'purple',  category: 'action' },
+      list_agy_skills:       { label: 'List Agent Skills',     icon: '🧰', color: 'blue',    category: 'action' },
+      list_mcp_servers:      { label: 'List MCP Servers',      icon: '🔌', color: 'blue',    category: 'action' },
+      control_fieldlog:      { label: 'Control FieldLog',      icon: '🎛️', color: 'emerald', category: 'action' },
+      save_checkpoint:       { label: 'Save Checkpoint',       icon: '📌', color: 'emerald', category: 'thought'},
+      resume_checkpoint:     { label: 'Resume Checkpoint',     icon: '📌', color: 'emerald', category: 'thought'},
+      get_return_brief:      { label: 'Return Brief',          icon: '📋', color: 'cyan',    category: 'action' },
+      harness_think:         { label: 'Chain of Thought',      icon: '✦',  color: 'emerald', category: 'thought'},
+    };
+
+    function humanizeKey(key) {
+      const overrides = {
+        cwd: 'Working Directory',
+        working_dir: 'Working Directory',
+        path: 'File Path',
+        file_path: 'File Path',
+        start_line: 'Start Line',
+        end_line: 'End Line',
+        duration_ms: 'Duration',
+        ok: 'Status',
+        tools_used: 'Tools Used',
+        output_preview: 'Summary',
+        last_prompt: 'Last Prompt',
+        run_id: 'Run ID',
+        task_id: 'Task ID',
+        pid: 'Process ID',
+        url: 'Link',
+        query: 'Search Query',
+        cmd: 'Command',
+        command: 'Command',
+        args: 'Parameters',
+        ts: 'Time',
+        timestamp: 'Time',
+        updated_at: 'Updated',
+        created_at: 'Created',
+        tags: 'Tags',
+        count: 'Count',
+        total: 'Total',
+      };
+      if (overrides[key]) return overrides[key];
+      return String(key)
+        .replace(/[_-]+/g, ' ')
+        .replace(/([a-z])([A-Z])/g, '$1 $2')
+        .replace(/\b\w/g, (c) => c.toUpperCase());
+    }
+
+    function tryRepairTruncatedJson(str) {
+      let s = str.trim();
+      if (!s || (s[0] !== '{' && s[0] !== '[')) return null;
+      // Fast path
+      try { return JSON.parse(s); } catch (_) {}
+      // Repair truncated JSON: close open string, strip trailing comma/colon/key, close open braces/brackets
+      let inStr = false;
+      let escaped = false;
+      const stack = [];
+      for (let i = 0; i < s.length; i++) {
+        const ch = s[i];
+        if (inStr) {
+          if (escaped) { escaped = false; }
+          else if (ch === '\\') { escaped = true; }
+          else if (ch === '"') { inStr = false; }
+        } else {
+          if (ch === '"') inStr = true;
+          else if (ch === '{') stack.push('}');
+          else if (ch === '[') stack.push(']');
+          else if ((ch === '}' || ch === ']') && stack.length) stack.pop();
         }
-      } catch (_) {
-      } finally {
-        flushing = false;
-        if (inputQueue.length > 0) flushInput();
+      }
+      if (inStr) s += '"';
+      s = s.replace(/,\s*$/, '');
+      s = s.replace(/:\s*$/, ': null');
+      s = s.replace(/,\s*"[^"]*"\s*$/, '');
+      while (stack.length) s += stack.pop();
+      try { return JSON.parse(s); } catch (_) { return null; }
+    }
+
+    function isFilePath(str) {
+      if (typeof str !== 'string' || str.length > 260 || str.includes('\n')) return false;
+      return /^(~\/|\/|\.\/|\.\.\/|[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_./-]+\.[a-zA-Z0-9]{1,8}(:\d+(-\d+)?)?$)/.test(str.trim());
+    }
+
+    function isUrl(str) {
+      return typeof str === 'string' && /^https?:\/\/\S+$/i.test(str.trim());
+    }
+
+    function isIsoDate(str) {
+      return typeof str === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(str.trim());
+    }
+
+    function formatShortTime(ts) {
+      if (!ts) return '';
+      try {
+        const d = new Date(ts);
+        if (!isNaN(d.getTime())) {
+          return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        }
+      } catch (_) {}
+      return String(ts).slice(11, 19);
+    }
+
+    function formatNumberForKey(key, num) {
+      const k = String(key || '').toLowerCase();
+      if (k.endsWith('_ms') || k === 'duration_ms') {
+        return num >= 1000 ? `${(num / 1000).toFixed(2)}s` : `${num}ms`;
+      }
+      if (k.includes('byte') || k === 'size') {
+        if (num >= 1048576) return `${(num / 1048576).toFixed(1)} MB`;
+        if (num >= 1024) return `${(num / 1024).toFixed(1)} KB`;
+        return `${num} B`;
+      }
+      return num.toLocaleString();
+    }
+
+    function humanizeCommand(cmd) {
+      const c = String(cmd || '').trim();
+      if (/^git\s+status/i.test(c)) return 'Checking Git working tree status';
+      if (/^git\s+diff/i.test(c)) return 'Inspecting Git code differences';
+      if (/^git\s+log/i.test(c)) return 'Reviewing recent Git commit history';
+      if (/^cargo\s+build/i.test(c)) return 'Compiling Rust project';
+      if (/^cargo\s+test/i.test(c)) return 'Running Rust test suite';
+      if (/^npm\s+run|^pnpm\s+|^yarn\s+/i.test(c)) return 'Running Node project script';
+      if (/^pytest|^python/i.test(c)) return 'Running Python execution';
+      if (/^ls\b|^find\b/i.test(c)) return 'Listing workspace files';
+      if (/^rg\b|^grep\b/i.test(c)) return 'Searching files for pattern';
+      if (/^curl\b/i.test(c)) return 'Making HTTP request';
+      return 'Executing terminal command';
+    }
+
+    function fileIconForPath(p) {
+      const s = String(p || '').toLowerCase();
+      if (s.endsWith('.rs')) return '🦀';
+      if (s.endsWith('.ts') || s.endsWith('.tsx') || s.endsWith('.js') || s.endsWith('.jsx')) return '🟨';
+      if (s.endsWith('.html') || s.endsWith('.css')) return '🎨';
+      if (s.endsWith('.json') || s.endsWith('.toml') || s.endsWith('.yaml') || s.endsWith('.yml')) return '⚙️';
+      if (s.endsWith('.md') || s.endsWith('.txt')) return '📝';
+      if (s.endsWith('.py')) return '🐍';
+      if (s.endsWith('.swift')) return '🍎';
+      if (s.endsWith('/')) return '📂';
+      return '📄';
+    }
+
+    /* ── Render any primitive as a visual badge/chip/prose ── */
+    function renderValueInline(val, key = '') {
+      if (val === null || val === undefined || val === '') {
+        return `<span class="w-pill" style="opacity:0.65;">None</span>`;
+      }
+      if (typeof val === 'boolean') {
+        return `<span class="w-status-pill ${val ? 'ok' : 'fail'}">${val ? '✓ Yes' : '✗ No'}</span>`;
+      }
+      if (typeof val === 'number') {
+        return `<span class="w-metric-value num">${escHtml(formatNumberForKey(key, val))}</span>`;
+      }
+      if (typeof val === 'string') {
+        const s = val.trim();
+        if (isUrl(s)) {
+          let host = s;
+          try { host = new URL(s).hostname.replace(/^www\./, ''); } catch (_) {}
+          return `<a class="w-pill link" href="${escHtml(s)}" target="_blank" rel="noopener">🔗 ${escHtml(host)}</a>`;
+        }
+        if (isIsoDate(s)) {
+          return `<span class="w-pill">🕒 ${escHtml(formatShortTime(s))}</span>`;
+        }
+        if (isFilePath(s)) {
+          const base = s.split('/').filter(Boolean).pop() || s;
+          return `<span class="w-pill file" title="${escHtml(s)}">${fileIconForPath(s)} ${escHtml(base)}</span>`;
+        }
+        if (/^(ok|success|succeeded|completed|active|live|resumed|done)$/i.test(s)) {
+          return `<span class="w-status-pill ok">✓ ${escHtml(s)}</span>`;
+        }
+        if (/^(error|fail|failed|denied|timeout)$/i.test(s)) {
+          return `<span class="w-status-pill fail">✗ ${escHtml(s)}</span>`;
+        }
+        if (/^(running|pending|in_progress|working|queued)$/i.test(s)) {
+          return `<span class="w-status-pill running">● ${escHtml(s)}</span>`;
+        }
+        if (key === 'command' || key === 'cmd') {
+          return `<span class="w-pill cmd">⚡ ${escHtml(s.length > 90 ? s.slice(0, 87) + '…' : s)}</span>`;
+        }
+        return escHtml(s);
+      }
+      return escHtml(String(val));
+    }
+
+    /* ── Visual JSON Widget Renderer (ZERO raw braces/brackets!) ── */
+    function renderJsonWidget(data, depth = 0) {
+      if (data === null || data === undefined) {
+        return `<span class="w-pill" style="opacity:0.65;">Empty</span>`;
+      }
+      if (typeof data !== 'object') {
+        return `<div class="w-prose">${renderValueInline(data)}</div>`;
+      }
+
+      // Arrays
+      if (Array.isArray(data)) {
+        if (data.length === 0) {
+          return `<span class="w-pill" style="opacity:0.65;">No items</span>`;
+        }
+        // Array of primitives -> Tag Cloud / Pill List
+        if (data.every((item) => item === null || typeof item !== 'object')) {
+          const shown = data.slice(0, 24);
+          const extra = data.length - shown.length;
+          return `
+            <div class="w-pill-list">
+              ${shown.map((item) => {
+                if (typeof item === 'string' && isFilePath(item)) {
+                  const base = item.split('/').filter(Boolean).pop() || item;
+                  return `<span class="w-pill file" title="${escHtml(item)}">${fileIconForPath(item)} ${escHtml(base)}</span>`;
+                }
+                if (typeof item === 'string' && isUrl(item)) {
+                  return renderValueInline(item);
+                }
+                return `<span class="w-pill">${escHtml(String(item))}</span>`;
+              }).join('')}
+              ${extra > 0 ? `<span class="w-pill">+${extra} more</span>` : ''}
+            </div>
+          `;
+        }
+
+        // Array of objects -> Clean Mini Data Table (if uniform & compact) OR Structured Object Cards
+        const objItems = data.filter((x) => x && typeof x === 'object' && !Array.isArray(x));
+        const keySet = new Set();
+        objItems.slice(0, 12).forEach((o) => Object.keys(o).forEach((k) => keySet.add(k)));
+        const cols = Array.from(keySet).slice(0, 5);
+        const allCellsSimple = objItems.slice(0, 12).every((o) =>
+          cols.every((c) => o[c] === undefined || o[c] === null || typeof o[c] !== 'object')
+        );
+
+        if (allCellsSimple && cols.length >= 2 && cols.length <= 5 && objItems.length >= 2) {
+          const rows = objItems.slice(0, 14);
+          const extra = objItems.length - rows.length;
+          return `
+            <div class="w-table-wrap">
+              <table class="w-table">
+                <thead>
+                  <tr>${cols.map((c) => `<th>${escHtml(humanizeKey(c))}</th>`).join('')}</tr>
+                </thead>
+                <tbody>
+                  ${rows.map((row) => `
+                    <tr>${cols.map((c) => `<td>${renderValueInline(row[c], c)}</td>`).join('')}</tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+            ${extra > 0 ? `<div class="w-subtitle" style="margin-top:4px;">Showing ${rows.length} of ${objItems.length} items</div>` : ''}
+          `;
+        }
+
+        // Rich Object Cards
+        const shown = objItems.slice(0, 8);
+        const extra = objItems.length - shown.length;
+        return `
+          <div class="w-obj-cards">
+            ${shown.map((obj) => `<div class="w-obj-card">${renderJsonWidget(obj, depth + 1)}</div>`).join('')}
+          </div>
+          ${extra > 0 ? `<div class="w-subtitle" style="margin-top:4px;">+${extra} additional entries</div>` : ''}
+        `;
+      }
+
+      // Plain Objects: split compact scalar metrics vs rich fields
+      const entries = Object.entries(data).filter(([, v]) => v !== undefined && v !== null && v !== '');
+      if (entries.length === 0) {
+        return `<span class="w-pill" style="opacity:0.65;">No parameters</span>`;
+      }
+
+      const metrics = [];
+      const rich = [];
+
+      for (const [k, v] of entries) {
+        const isShortScalar =
+          typeof v === 'boolean' ||
+          typeof v === 'number' ||
+          (typeof v === 'string' && v.length <= 44 && !v.includes('\n') && !isUrl(v));
+        if (isShortScalar) {
+          metrics.push([k, v]);
+        } else {
+          rich.push([k, v]);
+        }
+      }
+
+      let html = '';
+
+      if (metrics.length > 0) {
+        html += `
+          <div class="w-metric-grid">
+            ${metrics.map(([k, v]) => {
+              let valHtml = '';
+              if (typeof v === 'boolean') {
+                valHtml = `<span class="w-metric-value ${v ? 'bool-true' : 'bool-false'}">${v ? '✓ Yes' : '✗ No'}</span>`;
+              } else if (typeof v === 'number') {
+                valHtml = `<span class="w-metric-value num">${escHtml(formatNumberForKey(k, v))}</span>`;
+              } else if (isIsoDate(v)) {
+                valHtml = `<span class="w-metric-value">${escHtml(formatShortTime(v))}</span>`;
+              } else if (isFilePath(v)) {
+                const base = v.split('/').filter(Boolean).pop() || v;
+                valHtml = `<span class="w-metric-value" title="${escHtml(v)}">${fileIconForPath(v)} ${escHtml(base)}</span>`;
+              } else {
+                valHtml = `<span class="w-metric-value" title="${escHtml(v)}">${escHtml(v)}</span>`;
+              }
+              return `
+                <div class="w-metric-tile">
+                  <div class="w-metric-label">${escHtml(humanizeKey(k))}</div>
+                  ${valHtml}
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `;
+      }
+
+      if (rich.length > 0) {
+        html += `<div class="w-kv-list">`;
+        for (const [k, v] of rich) {
+          if (typeof v === 'object') {
+            if (depth >= 1) {
+              const summaryCount = Array.isArray(v) ? `${v.length} items` : `${Object.keys(v).length} fields`;
+              html += `
+                <details class="w-details">
+                  <summary>${escHtml(humanizeKey(k))} <span class="w-pill" style="margin-left:6px;">${escHtml(summaryCount)}</span></summary>
+                  <div class="w-details-inner">${renderJsonWidget(v, depth + 1)}</div>
+                </details>
+              `;
+            } else {
+              html += `
+                <div class="w-kv-item">
+                  <div class="w-kv-key">${escHtml(humanizeKey(k))}</div>
+                  <div>${renderJsonWidget(v, depth + 1)}</div>
+                </div>
+              `;
+            }
+          } else {
+            // Check if string itself contains JSON!
+            const nestedJson = tryRepairTruncatedJson(String(v));
+            if (nestedJson && typeof nestedJson === 'object') {
+              html += `
+                <div class="w-kv-item">
+                  <div class="w-kv-key">${escHtml(humanizeKey(k))}</div>
+                  <div>${renderJsonWidget(nestedJson, depth + 1)}</div>
+                </div>
+              `;
+            } else {
+              html += `
+                <div class="w-kv-item">
+                  <div class="w-kv-key">${escHtml(humanizeKey(k))}</div>
+                  <div class="w-kv-val">${renderSmartTextWidget(String(v), k)}</div>
+                </div>
+              `;
+            }
+          }
+        }
+        html += `</div>`;
+      }
+
+      return html;
+    }
+
+    /* ── Summarize any code block into a visual non-raw-code card ── */
+    function renderCodeBlockSummaryWidget(lang, codeText) {
+      const lines = codeText.trim().split('\n').filter((l) => l.trim().length > 0);
+      // Extract function/class/struct/route symbols for human readability
+      const symbols = [];
+      for (const line of lines) {
+        const m = line.match(/(?:fn|function|class|struct|interface|def|const|async fn|pub fn)\s+([A-Za-z_][A-Za-z0-9_]*)/);
+        if (m && !symbols.includes(m[1])) symbols.push(m[1]);
+        if (symbols.length >= 6) break;
+      }
+      // If it's JSON inside a fenced block, render it as a full JSON widget!
+      if (/^json$/i.test(lang || '') || /^[\[{]/.test(codeText.trim())) {
+        const parsed = tryRepairTruncatedJson(codeText.trim());
+        if (parsed && typeof parsed === 'object') {
+          return renderJsonWidget(parsed);
+        }
+      }
+      return `
+        <div class="w-code-summary">
+          <div class="w-code-summary-head">
+            <span class="w-code-lang">${escHtml(lang || 'Structured Snippet')}</span>
+            <span class="w-pill">${lines.length} ${lines.length === 1 ? 'line' : 'lines'}</span>
+          </div>
+          ${symbols.length ? `
+            <div class="w-pill-list">
+              ${symbols.map((sym) => `<span class="w-pill">◆ ${escHtml(sym)}</span>`).join('')}
+            </div>
+          ` : `<div class="w-subtitle">Structured content processed by agent</div>`}
+        </div>
+      `;
+    }
+
+    /* ── Universal Text / Markdown / Embedded JSON / Key-Value / List Widgetizer ── */
+    function renderSmartTextWidget(rawText, fieldHint = '') {
+      const text = String(rawText || '').trim();
+      if (!text) return '';
+
+      // 1. Pure JSON or truncated JSON? -> Full Visual JSON Widget!
+      if (text[0] === '{' || text[0] === '[') {
+        const parsed = tryRepairTruncatedJson(text);
+        if (parsed !== null && typeof parsed === 'object') {
+          return renderJsonWidget(parsed);
+        }
+      }
+
+      // 2. Contains fenced blocks (```json or ```lang)? Split & convert EVERY block to widgets!
+      if (text.includes('```')) {
+        const parts = text.split(/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g);
+        let out = '';
+        for (let i = 0; i < parts.length; i += 3) {
+          const prose = (parts[i] || '').trim();
+          if (prose) out += renderSmartTextWidget(prose, fieldHint);
+          if (i + 2 < parts.length) {
+            out += renderCodeBlockSummaryWidget(parts[i + 1], parts[i + 2]);
+          }
+        }
+        return out;
+      }
+
+      // 3. Command hint -> Humanized command pill + intent
+      if (fieldHint === 'command' || fieldHint === 'cmd') {
+        return `
+          <div style="display:flex;flex-direction:column;gap:5px;">
+            <div class="w-prose" style="font-weight:550;">${escHtml(humanizeCommand(text))}</div>
+            <div class="w-pill-list"><span class="w-pill cmd">⚡ ${escHtml(text)}</span></div>
+          </div>
+        `;
+      }
+
+      // 4. Multi-line structured Key: Value text (e.g. checkpoint resume, git info, metadata)
+      const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+      if (lines.length >= 2) {
+        const kvLines = lines.filter((l) => /^[A-Za-z][A-Za-z0-9 _-]{1,28}:\s+.+/.test(l));
+        if (kvLines.length >= 2 && kvLines.length >= lines.length * 0.6) {
+          const obj = {};
+          const notes = [];
+          for (const l of lines) {
+            const m = l.match(/^([A-Za-z][A-Za-z0-9 _-]{1,28}):\s+(.+)$/);
+            if (m) obj[m[1].trim()] = m[2].trim();
+            else notes.push(l);
+          }
+          let out = '';
+          if (notes.length) out += `<div class="w-prose">${notes.map((n) => `<p>${escHtml(n)}</p>`).join('')}</div>`;
+          out += renderJsonWidget(obj);
+          return out;
+        }
+
+        // File list output (e.g. from list_dir / find_files / git status)
+        const fileLikeCount = lines.filter((l) => isFilePath(l) || /^[MAD?\s]{1,3}\s+\S+\.\w+/.test(l)).length;
+        if (fileLikeCount >= 2 && fileLikeCount >= lines.length * 0.65) {
+          const shown = lines.slice(0, 20);
+          const extra = lines.length - shown.length;
+          return `
+            <div class="w-pill-list">
+              ${shown.map((l) => {
+                const clean = l.replace(/^[MAD?RCU!]{1,2}\s+/, '');
+                const base = clean.split('/').filter(Boolean).pop() || clean;
+                return `<span class="w-pill file" title="${escHtml(clean)}">${fileIconForPath(clean)} ${escHtml(base)}</span>`;
+              }).join('')}
+              ${extra > 0 ? `<span class="w-pill">+${extra} more files</span>` : ''}
+            </div>
+          `;
+        }
+
+        // Numbered or bulleted steps
+        const listLines = lines.filter((l) => /^([-*•]|\d+[.)])\s+/.test(l));
+        if (listLines.length >= 2) {
+          return `
+            <div class="w-steps">
+              ${lines.map((l, idx) => `
+                <div class="w-step-row">
+                  <span class="w-step-num">${idx + 1}</span>
+                  <span>${escHtml(l.replace(/^([-*•]|\d+[.)])\s+/, ''))}</span>
+                </div>
+              `).join('')}
+            </div>
+          `;
+        }
+      }
+
+      // 5. Single URL or file path
+      if (isUrl(text) || isFilePath(text)) {
+        return `<div class="w-pill-list">${renderValueInline(text)}</div>`;
+      }
+
+      // 6. Clean editorial prose (strip inline markdown backticks so nothing looks like raw code)
+      const cleaned = text.replace(/`([^`]+)`/g, '$1');
+      const paras = cleaned.split(/\n{2,}/).filter(Boolean);
+      return `<div class="w-prose">${paras.map((p) => `<p>${escHtml(p)}</p>`).join('')}</div>`;
+    }
+
+    /* ── Thought Widget Renderer (splits Plan: section into visual roadmap) ── */
+    function renderThoughtBody(detail) {
+      const text = String(detail || '').trim();
+      if (!text) return `<div class="w-subtitle">Reasoning step recorded.</div>`;
+
+      // Detect "Plan:" split from harness_think
+      const planIdx = text.search(/\nPlan:\s*/i);
+      if (planIdx !== -1) {
+        const thoughtPart = text.slice(0, planIdx).trim();
+        const planPart = text.slice(planIdx).replace(/^\nPlan:\s*/i, '').trim();
+        const planSteps = planPart
+          .split(/(?:\n|;\s*|\d+\.\s+)/)
+          .map((s) => s.trim())
+          .filter((s) => s.length > 2);
+        return `
+          ${thoughtPart ? renderSmartTextWidget(thoughtPart) : ''}
+          <div class="w-plan-box">
+            <div class="w-section-label">✦ Execution Plan</div>
+            ${planSteps.length > 1 ? `
+              <div class="w-steps">
+                ${planSteps.map((s, i) => `
+                  <div class="w-step-row">
+                    <span class="w-step-num">${i + 1}</span>
+                    <span>${escHtml(s)}</span>
+                  </div>
+                `).join('')}
+              </div>
+            ` : `<div class="w-prose">${escHtml(planPart)}</div>`}
+          </div>
+        `;
+      }
+
+      return renderSmartTextWidget(text);
+    }
+
+    /* ═══════════════════════════════════════════════════════════════════════
+       3. CoT TAB DOM & LIVE EVENT STREAM RENDERING
+       ═══════════════════════════════════════════════════════════════════════ */
+    const cotViewEl = document.createElement('div');
+    cotViewEl.className = 'cot-view';
+    cotViewEl.innerHTML = `
+      <div class="cot-toolbar">
+        <div class="cot-toolbar-left">
+          <div id="cot-live-status" class="cot-live-status">
+            <span class="pulse-dot"></span>
+            <span>Watching Live Stream</span>
+          </div>
+          <div class="cot-subtabs">
+            <button type="button" class="cot-subtab active" data-subview="live">✦ Live Feed</button>
+            <button type="button" class="cot-subtab" data-subview="history">Run History</button>
+          </div>
+        </div>
+        <div class="cot-kpis">
+          <span class="kpi-chip">Thoughts <strong id="kpi-thoughts">0</strong></span>
+          <span class="kpi-chip">Actions <strong id="kpi-actions">0</strong></span>
+          <span class="kpi-chip">Shell <strong id="kpi-shell">0</strong></span>
+          <span class="kpi-chip">Replies <strong id="kpi-replies">0</strong></span>
+        </div>
+      </div>
+
+      <div class="cot-filters" id="cot-filters-bar">
+        <div class="filter-pills">
+          <button type="button" class="filter-pill active" data-filter="all">All</button>
+          <button type="button" class="filter-pill" data-filter="thought">✦ Thoughts</button>
+          <button type="button" class="filter-pill" data-filter="action">⚡ Agent Actions</button>
+          <button type="button" class="filter-pill" data-filter="shell">⌘ Shell</button>
+          <button type="button" class="filter-pill" data-filter="reply">💬 Replies</button>
+        </div>
+        <div class="cot-search-wrap">
+          <input id="cot-search-input" class="cot-search" type="search" placeholder="Filter widgets…" />
+          <button type="button" id="btn-cot-refresh" class="btn" title="Refresh history">↻</button>
+          <button type="button" id="btn-cot-clear" class="btn" title="Clear feed">Clear</button>
+        </div>
+      </div>
+
+      <div id="cot-stream" class="cot-stream"></div>
+    `;
+
+    const cotLiveStatusEl = cotViewEl.querySelector('#cot-live-status');
+    const cotStreamEl = cotViewEl.querySelector('#cot-stream');
+    const cotFiltersBar = cotViewEl.querySelector('#cot-filters-bar');
+    const cotSearchInput = cotViewEl.querySelector('#cot-search-input');
+    const kpiThoughts = cotViewEl.querySelector('#kpi-thoughts');
+    const kpiActions = cotViewEl.querySelector('#kpi-actions');
+    const kpiShell = cotViewEl.querySelector('#kpi-shell');
+    const kpiReplies = cotViewEl.querySelector('#kpi-replies');
+
+    cotViewEl.querySelectorAll('.cot-subtab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        cotSubView = btn.getAttribute('data-subview');
+        cotViewEl.querySelectorAll('.cot-subtab').forEach((b) => b.classList.toggle('active', b === btn));
+        cotFiltersBar.style.display = cotSubView === 'live' ? 'flex' : 'none';
+        if (cotSubView === 'history') {
+          loadRuns();
+        } else {
+          renderCotFeed();
+        }
+      });
+    });
+
+    cotViewEl.querySelectorAll('.filter-pill').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        cotFilter = btn.getAttribute('data-filter');
+        cotViewEl.querySelectorAll('.filter-pill').forEach((b) => b.classList.toggle('active', b === btn));
+        renderCotFeed();
+      });
+    });
+
+    cotSearchInput.addEventListener('input', () => {
+      cotSearch = cotSearchInput.value.trim().toLowerCase();
+      renderCotFeed();
+    });
+
+    cotViewEl.querySelector('#btn-cot-clear').addEventListener('click', () => {
+      cotEvents = [];
+      activeActionNodes.clear();
+      updateCotKpis();
+      renderCotFeed();
+    });
+
+    cotViewEl.querySelector('#btn-cot-refresh').addEventListener('click', () => {
+      if (cotSubView === 'history') loadRuns();
+      else renderCotFeed();
+    });
+
+    function isCotVisible() {
+      return getVisibleTabIds().includes(COT_TAB_ID);
+    }
+
+    function updateCotKpis() {
+      let thoughts = 0, actions = 0, shell = 0, replies = 0;
+      let runningCount = 0;
+      for (const rec of cotEvents) {
+        if (rec.category === 'thought') thoughts++;
+        else if (rec.category === 'action') actions++;
+        else if (rec.category === 'shell') shell++;
+        else if (rec.category === 'reply') replies++;
+        if (rec.status === 'running') runningCount++;
+      }
+      kpiThoughts.textContent = thoughts;
+      kpiActions.textContent = actions;
+      kpiShell.textContent = shell;
+      kpiReplies.textContent = replies;
+
+      if (runningCount > 0) {
+        cotLiveStatusEl.classList.add('busy');
+        cotLiveStatusEl.innerHTML = `<span class="spinner"></span><span>Executing ${runningCount} Action${runningCount > 1 ? 's' : ''}…</span>`;
+      } else {
+        cotLiveStatusEl.classList.remove('busy');
+        cotLiveStatusEl.innerHTML = `<span class="pulse-dot"></span><span>Watching Live Stream</span>`;
       }
     }
 
-    term.onData((data) => enqueueInput(data));
+    function ingestWorkEvent(ev) {
+      const kind = ev.kind || 'thought';
+      const toolName = ev.tool || '';
+      const meta = TOOL_META[toolName] || null;
+      const ts = ev.timestamp || new Date().toISOString();
 
-    let resizeTimer = null;
-    function syncResize() {
-      try { fitAddon.fit(); } catch (_) {}
-      if (!activeId || !term.cols || !term.rows) return;
-      clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(() => {
-        fetch(`/api/shell/sessions/${encodeURIComponent(activeId)}/resize`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ cols: term.cols, rows: term.rows }),
-        }).catch(() => {});
-      }, 60);
+      if (!isCotVisible()) {
+        unreadCot += 1;
+        renderMainTabs();
+      }
+
+      // Live-pair tool_result onto its matching running tool_start card!
+      if (kind === 'tool_result' && toolName && activeActionNodes.has(toolName)) {
+        const existing = activeActionNodes.get(toolName);
+        existing.status = ev.ok === false ? 'fail' : 'ok';
+        existing.ok = ev.ok !== false;
+        existing.duration_ms = ev.duration_ms;
+        existing.resultDetail = ev.detail || '';
+        existing.completedAt = ts;
+        activeActionNodes.delete(toolName);
+        updateCotKpis();
+        if (cotSubView === 'live') renderCotFeed();
+        return;
+      }
+
+      if (kind === 'tool_start') {
+        const rec = {
+          id: ev.id || `act_${Date.now()}_${Math.random()}`,
+          kind: 'action',
+          category: meta ? meta.category : 'action',
+          tool: toolName,
+          title: meta ? meta.label : humanizeKey(toolName || ev.title || 'Agent Action'),
+          subtitle: toolName ? `Action · ${humanizeKey(toolName)}` : 'Agent Action',
+          icon: meta ? meta.icon : '⚡',
+          color: meta ? meta.color : 'blue',
+          status: 'running',
+          ok: null,
+          argsDetail: ev.detail || '',
+          resultDetail: '',
+          duration_ms: null,
+          timestamp: ts,
+          searchText: `${toolName} ${ev.title || ''} ${ev.detail || ''}`.toLowerCase(),
+        };
+        cotEvents.push(rec);
+        if (toolName) activeActionNodes.set(toolName, rec);
+      } else if (kind === 'tool_result') {
+        const rec = {
+          id: ev.id || `res_${Date.now()}_${Math.random()}`,
+          kind: 'action',
+          category: meta ? meta.category : 'action',
+          tool: toolName,
+          title: meta ? meta.label : humanizeKey(toolName || ev.title || 'Agent Action'),
+          subtitle: toolName ? `Action · ${humanizeKey(toolName)}` : 'Agent Action',
+          icon: meta ? meta.icon : '⚡',
+          color: ev.ok === false ? 'red' : (meta ? meta.color : 'emerald'),
+          status: ev.ok === false ? 'fail' : 'ok',
+          ok: ev.ok !== false,
+          argsDetail: '',
+          resultDetail: ev.detail || '',
+          duration_ms: ev.duration_ms,
+          timestamp: ts,
+          searchText: `${toolName} ${ev.title || ''} ${ev.detail || ''}`.toLowerCase(),
+        };
+        cotEvents.push(rec);
+      } else if (kind === 'shell_exec') {
+        const cmdClean = (ev.title || '').replace(/^\$\s*/, '');
+        cotEvents.push({
+          id: ev.id || `sh_${Date.now()}_${Math.random()}`,
+          kind: 'shell_exec',
+          category: 'shell',
+          tool: toolName || 'harness_shell_run',
+          title: humanizeCommand(cmdClean),
+          subtitle: 'Dispatched to live Harness Shell',
+          command: cmdClean,
+          detail: ev.detail || '',
+          icon: '⌘',
+          color: 'amber',
+          status: ev.ok === false ? 'fail' : 'ok',
+          duration_ms: ev.duration_ms,
+          timestamp: ts,
+          searchText: `shell ${cmdClean} ${ev.detail || ''}`.toLowerCase(),
+        });
+      } else if (kind === 'turn_start') {
+        cotEvents.push({
+          id: ev.id || `turn_${Date.now()}_${Math.random()}`,
+          kind: 'turn_start',
+          category: 'thought',
+          title: 'New Agent Request',
+          subtitle: ev.title || 'User Prompt',
+          detail: ev.detail || '',
+          icon: '🎯',
+          color: 'cyan',
+          status: 'ok',
+          timestamp: ts,
+          searchText: `prompt ${ev.title || ''} ${ev.detail || ''}`.toLowerCase(),
+        });
+      } else if (kind === 'reply') {
+        cotEvents.push({
+          id: ev.id || `rep_${Date.now()}_${Math.random()}`,
+          kind: 'reply',
+          category: 'reply',
+          title: ev.title || 'Agent Reply',
+          subtitle: 'Final Response',
+          detail: ev.detail || '',
+          icon: '💬',
+          color: 'emerald',
+          status: 'ok',
+          timestamp: ts,
+          searchText: `reply ${ev.title || ''} ${ev.detail || ''}`.toLowerCase(),
+        });
+      } else {
+        // thought / checkpoint / custom
+        const isCheckpoint = toolName === 'save_checkpoint' || toolName === 'resume_checkpoint' || /checkpoint/i.test(ev.title || '');
+        cotEvents.push({
+          id: ev.id || `th_${Date.now()}_${Math.random()}`,
+          kind: 'thought',
+          category: 'thought',
+          tool: toolName,
+          title: ev.title || 'Chain of Thought',
+          subtitle: isCheckpoint ? 'Continuity Checkpoint' : 'Reasoning Step',
+          detail: ev.detail || '',
+          icon: isCheckpoint ? '📌' : '✦',
+          color: 'emerald',
+          status: 'ok',
+          timestamp: ts,
+          searchText: `thought ${ev.title || ''} ${ev.detail || ''}`.toLowerCase(),
+        });
+      }
+
+      if (cotEvents.length > 150) cotEvents.shift();
+      updateCotKpis();
+      if (cotSubView === 'live') renderCotFeed();
     }
 
-    const ro = new ResizeObserver(() => syncResize());
-    ro.observe(termContainer);
-    window.addEventListener('resize', syncResize);
+    function renderEventCardHtml(rec) {
+      const timeStr = formatShortTime(rec.timestamp);
 
-    function escHtml(s) {
-      return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      if (rec.kind === 'action') {
+        const stateCls = rec.status === 'fail' ? 'state-fail' : (rec.status === 'ok' ? 'state-ok' : '');
+        const badgeHtml = rec.status === 'running'
+          ? `<span class="w-status-pill running"><span class="spinner"></span> Running</span>`
+          : (rec.status === 'fail'
+              ? `<span class="w-status-pill fail">✗ Failed</span>`
+              : `<span class="w-status-pill ok">✓ Done${typeof rec.duration_ms === 'number' ? ` · ${rec.duration_ms}ms` : ''}</span>`);
+
+        const argsHtml = rec.argsDetail ? renderSmartTextWidget(rec.argsDetail) : '';
+        const resHtml = rec.resultDetail ? renderSmartTextWidget(rec.resultDetail) : '';
+
+        return `
+          <article class="w-card kind-action ${stateCls}">
+            <div class="w-head">
+              <div class="w-head-left">
+                <span class="w-icon ${rec.status === 'fail' ? 'red' : rec.color}">${rec.icon}</span>
+                <div class="w-title-block">
+                  <div class="w-title">${escHtml(rec.title)}</div>
+                  <div class="w-subtitle">${escHtml(rec.subtitle)}</div>
+                </div>
+              </div>
+              <div class="w-meta">
+                ${badgeHtml}
+                <span class="w-time">${escHtml(timeStr)}</span>
+              </div>
+            </div>
+            ${(argsHtml || resHtml) ? `
+              <div class="w-body">
+                <div class="w-io-section">
+                  ${argsHtml ? `
+                    <div class="w-io-block">
+                      <div class="w-section-label">Parameters</div>
+                      ${argsHtml}
+                    </div>
+                  ` : ''}
+                  ${resHtml ? `
+                    <div class="w-io-block ${rec.status === 'fail' ? 'result-fail' : 'result-ok'}">
+                      <div class="w-section-label">${rec.status === 'fail' ? 'Error Details' : 'Result'}</div>
+                      ${resHtml}
+                    </div>
+                  ` : ''}
+                </div>
+              </div>
+            ` : ''}
+          </article>
+        `;
+      }
+
+      if (rec.kind === 'shell_exec') {
+        return `
+          <article class="w-card kind-shell_exec">
+            <div class="w-head">
+              <div class="w-head-left">
+                <span class="w-icon amber">⌘</span>
+                <div class="w-title-block">
+                  <div class="w-title">${escHtml(rec.title)}</div>
+                  <div class="w-subtitle">${escHtml(rec.subtitle)}</div>
+                </div>
+              </div>
+              <div class="w-meta">
+                <span class="w-status-pill shell">Shell Action</span>
+                <span class="w-time">${escHtml(timeStr)}</span>
+              </div>
+            </div>
+            <div class="w-body">
+              ${rec.command ? `<div class="w-pill-list"><span class="w-pill cmd">⚡ ${escHtml(rec.command)}</span></div>` : ''}
+              ${rec.detail ? renderSmartTextWidget(rec.detail) : ''}
+            </div>
+          </article>
+        `;
+      }
+
+      if (rec.kind === 'turn_start') {
+        return `
+          <article class="w-card kind-turn_start">
+            <div class="w-head">
+              <div class="w-head-left">
+                <span class="w-icon cyan">🎯</span>
+                <div class="w-title-block">
+                  <div class="w-title">${escHtml(rec.title)}</div>
+                  <div class="w-subtitle">${escHtml(rec.subtitle)}</div>
+                </div>
+              </div>
+              <div class="w-meta">
+                <span class="w-status-pill reply">Prompt</span>
+                <span class="w-time">${escHtml(timeStr)}</span>
+              </div>
+            </div>
+            <div class="w-body">${renderSmartTextWidget(rec.detail)}</div>
+          </article>
+        `;
+      }
+
+      if (rec.kind === 'reply') {
+        return `
+          <article class="w-card kind-reply">
+            <div class="w-head">
+              <div class="w-head-left">
+                <span class="w-icon emerald">💬</span>
+                <div class="w-title-block">
+                  <div class="w-title">${escHtml(rec.title)}</div>
+                  <div class="w-subtitle">${escHtml(rec.subtitle)}</div>
+                </div>
+              </div>
+              <div class="w-meta">
+                <span class="w-status-pill ok">✓ Reply</span>
+                <span class="w-time">${escHtml(timeStr)}</span>
+              </div>
+            </div>
+            <div class="w-body">${renderSmartTextWidget(rec.detail)}</div>
+          </article>
+        `;
+      }
+
+      // Default: Thought / Reasoning / Checkpoint
+      return `
+        <article class="w-card kind-thought">
+          <div class="w-head">
+            <div class="w-head-left">
+              <span class="w-icon emerald">${rec.icon || '✦'}</span>
+              <div class="w-title-block">
+                <div class="w-title">${escHtml(rec.title)}</div>
+                <div class="w-subtitle">${escHtml(rec.subtitle || 'Chain of Thought')}</div>
+              </div>
+            </div>
+            <div class="w-meta">
+              <span class="w-status-pill thought">Thinking</span>
+              <span class="w-time">${escHtml(timeStr)}</span>
+            </div>
+          </div>
+          <div class="w-body">${renderThoughtBody(rec.detail)}</div>
+        </article>
+      `;
     }
 
-    function renderTabs() {
-      tabsEl.innerHTML = '';
+    function renderCotFeed() {
+      if (cotSubView !== 'live') return;
+      const filtered = cotEvents.filter((rec) => {
+        if (cotFilter !== 'all' && rec.category !== cotFilter) return false;
+        if (cotSearch && !rec.searchText.includes(cotSearch)) return false;
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        cotStreamEl.innerHTML = `
+          <div class="cot-empty-hero">
+            <div class="cot-empty-icon">✦</div>
+            <h3>${cotEvents.length ? 'No Matching Widgets' : 'Live Chain-of-Thought & Agent Actions'}</h3>
+            <p>${cotEvents.length
+              ? 'Try clearing your filter or search query to view all captured reasoning and action widgets.'
+              : 'Every reasoning step, JSON payload, file edit, search result, and shell action streams here as a rich visual widget — never raw code.'}</p>
+            <div class="cot-empty-actions">
+              <button type="button" class="btn primary" id="btn-empty-agent">Switch to ✦ Agent Prompt</button>
+              <button type="button" class="btn" id="btn-empty-tile">◫ Tile with Shell</button>
+            </div>
+          </div>
+        `;
+        const b1 = cotStreamEl.querySelector('#btn-empty-agent');
+        if (b1) b1.addEventListener('click', () => setMode('agent'));
+        const b2 = cotStreamEl.querySelector('#btn-empty-tile');
+        if (b2) b2.addEventListener('click', () => setLayoutMode('split'));
+        return;
+      }
+
+      cotStreamEl.innerHTML = filtered.map(renderEventCardHtml).join('');
+      if (cotAutoScroll) {
+        cotStreamEl.scrollTop = cotStreamEl.scrollHeight;
+      }
+    }
+
+    async function loadRuns() {
+      try {
+        const r = await fetch('/api/agent/runs');
+        if (!r.ok) return;
+        cachedRuns = await r.json();
+        if (cotSubView === 'history') renderRunHistory();
+      } catch (_) {}
+    }
+
+    function renderRunHistory() {
+      const list = (cachedRuns || []).slice(-30).reverse();
+      if (list.length === 0) {
+        cotStreamEl.innerHTML = `
+          <div class="cot-empty-hero">
+            <div class="cot-empty-icon">📋</div>
+            <h3>No Completed Agent Runs Yet</h3>
+            <p>Run a ✦ Agent prompt below or speak to FieldLog to build a visual history of reasoning and actions.</p>
+          </div>
+        `;
+        return;
+      }
+
+      cotStreamEl.innerHTML = list.map((run) => {
+        const tools = run.tools_used || [];
+        const timeStr = formatShortTime(run.timestamp);
+        return `
+          <article class="w-card kind-reply">
+            <div class="w-head">
+              <div class="w-head-left">
+                <span class="w-icon cyan">📋</span>
+                <div class="w-title-block">
+                  <div class="w-title">${escHtml((run.prompt || 'Agent Turn').slice(0, 120))}</div>
+                  <div class="w-subtitle">Model: ${escHtml(run.model || 'Default')} · ${tools.length} action${tools.length === 1 ? '' : 's'}</div>
+                </div>
+              </div>
+              <div class="w-meta">
+                <span class="w-status-pill ok">✓ Completed</span>
+                <span class="w-time">${escHtml(timeStr)}</span>
+              </div>
+            </div>
+            <div class="w-body">
+              ${tools.length ? `
+                <div>
+                  <div class="w-section-label">Agent Actions Executed</div>
+                  <div class="run-tool-list">
+                    ${tools.map((t) => {
+                      const m = TOOL_META[t.tool] || { label: humanizeKey(t.tool), icon: '⚡' };
+                      return `<span class="run-tool-pill ${t.ok ? 'ok' : 'fail'}">${m.icon} ${escHtml(m.label)} ${t.ok ? '✓' : '✗'}</span>`;
+                    }).join('')}
+                  </div>
+                </div>
+                <details class="w-details">
+                  <summary>Inspect ${tools.length} Action Widget${tools.length === 1 ? '' : 's'}</summary>
+                  <div class="w-details-inner">
+                    ${tools.map((t) => {
+                      const m = TOOL_META[t.tool] || { label: humanizeKey(t.tool), icon: '⚡' };
+                      return `
+                        <div class="w-obj-card">
+                          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                            <strong style="font-size:12px;">${m.icon} ${escHtml(m.label)}</strong>
+                            <span class="w-status-pill ${t.ok ? 'ok' : 'fail'}">${t.ok ? '✓ OK' : '✗ Failed'}</span>
+                          </div>
+                          ${t.args && Object.keys(t.args).length ? renderJsonWidget(t.args) : ''}
+                          ${t.output_preview ? renderSmartTextWidget(t.output_preview) : ''}
+                        </div>
+                      `;
+                    }).join('')}
+                  </div>
+                </details>
+              ` : ''}
+              ${run.reply ? `
+                <div class="w-io-block result-ok">
+                  <div class="w-section-label">Final Response</div>
+                  ${renderSmartTextWidget(run.reply)}
+                </div>
+              ` : ''}
+            </div>
+          </article>
+        `;
+      }).join('');
+    }
+
+    function connectWorkStream() {
+      if (workSource) workSource.close();
+      workSource = new EventSource('/api/agent/stream');
+      workSource.onmessage = (e) => {
+        try {
+          const ev = JSON.parse(e.data);
+          ingestWorkEvent(ev);
+          if (ev.kind === 'shell_exec') {
+            loadSessions(false);
+          }
+        } catch (_) {}
+      };
+    }
+
+    /* ═══════════════════════════════════════════════════════════════════════
+       4. MULTI-INSTANCE LIVE TERMINAL MANAGER (EACH TILED SHELL HAS ITS OWN PTY)
+       ═══════════════════════════════════════════════════════════════════════ */
+    function getOrCreateTermInstance(sessionId) {
+      if (termInstances.has(sessionId)) return termInstances.get(sessionId);
+
+      const hostEl = document.createElement('div');
+      hostEl.className = 'term-host';
+
+      const term = new Terminal({
+        cursorBlink: true,
+        cursorStyle: 'block',
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+        fontSize: 12.5,
+        lineHeight: 1.28,
+        scrollback: 5000,
+        convertEol: false,
+        allowProposedApi: true,
+        theme: {
+          background: '#080809',
+          foreground: '#e4e4e7',
+          cursor: '#ffffff',
+          cursorAccent: '#080809',
+          selectionBackground: 'rgba(255, 255, 255, 0.22)',
+          black: '#18181b',
+          red: '#a1a1aa',
+          green: '#d4d4d8',
+          yellow: '#e4e4e7',
+          blue: '#d4d4d8',
+          magenta: '#c4c4cc',
+          cyan: '#e4e4e7',
+          white: '#f4f4f5',
+          brightBlack: '#71717a',
+          brightRed: '#d4d4d8',
+          brightGreen: '#f4f4f5',
+          brightYellow: '#ffffff',
+          brightBlue: '#e4e4e7',
+          brightMagenta: '#e4e4e7',
+          brightCyan: '#f4f4f5',
+          brightWhite: '#ffffff',
+        },
+      });
+      const fitAddon = new FitAddon.FitAddon();
+      term.loadAddon(fitAddon);
+
+      const inst = {
+        id: sessionId,
+        hostEl,
+        term,
+        fitAddon,
+        opened: false,
+        es: null,
+        ro: null,
+        queue: '',
+        flushing: false,
+        resizeTimer: null,
+      };
+
+      inst.enqueueInput = (data) => {
+        if (!data) return;
+        inst.queue += data;
+        if (!inst.flushing) inst.flushInput();
+      };
+      inst.flushInput = async () => {
+        if (inst.flushing) return;
+        inst.flushing = true;
+        try {
+          while (inst.queue.length > 0) {
+            const chunk = inst.queue;
+            inst.queue = '';
+            const r = await fetch(`/api/shell/sessions/${encodeURIComponent(sessionId)}/input`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ data: chunk }),
+            });
+            if (!r.ok) {
+              statusPill.textContent = `Input Error (${r.status})`;
+            }
+          }
+        } catch (_) {
+          statusPill.textContent = 'Input Offline';
+        } finally {
+          inst.flushing = false;
+          if (inst.queue.length > 0) inst.flushInput();
+        }
+      };
+
+      inst.syncResize = () => {
+        if (!inst.opened || !hostEl.isConnected) return;
+        if (hostEl.clientWidth < 20 || hostEl.clientHeight < 20) return;
+        try { fitAddon.fit(); } catch (_) {}
+        if (!term.cols || !term.rows) return;
+        clearTimeout(inst.resizeTimer);
+        inst.resizeTimer = setTimeout(() => {
+          fetch(`/api/shell/sessions/${encodeURIComponent(sessionId)}/resize`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ cols: term.cols, rows: term.rows }),
+          }).catch(() => {});
+        }, 60);
+      };
+
+      term.onData((data) => {
+        focusedShellId = sessionId;
+        inst.enqueueInput(data);
+      });
+
+      // Connect SSE output stream
+      const es = new EventSource(`/api/shell/sessions/${encodeURIComponent(sessionId)}/stream`);
+      es.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.data) term.write(msg.data);
+          if (msg.eof) {
+            const s = sessions.find((x) => x.id === sessionId);
+            if (s) s.alive = false;
+            renderMainTabs();
+            updateTopStatus();
+          }
+        } catch (_) {}
+      };
+      inst.es = es;
+
+      const ro = new ResizeObserver(() => inst.syncResize());
+      ro.observe(hostEl);
+      inst.ro = ro;
+
+      termInstances.set(sessionId, inst);
+      return inst;
+    }
+
+    function destroyTermInstance(sessionId) {
+      const inst = termInstances.get(sessionId);
+      if (!inst) return;
+      try { if (inst.es) inst.es.close(); } catch (_) {}
+      try { if (inst.ro) inst.ro.disconnect(); } catch (_) {}
+      try { inst.term.dispose(); } catch (_) {}
+      if (inst.hostEl.parentNode) inst.hostEl.parentNode.removeChild(inst.hostEl);
+      termInstances.delete(sessionId);
+    }
+
+    function fitAllVisibleTerminals() {
+      for (const inst of termInstances.values()) {
+        if (inst.hostEl.isConnected) inst.syncResize();
+      }
+    }
+    window.addEventListener('resize', fitAllVisibleTerminals);
+
+    /* ═══════════════════════════════════════════════════════════════════════
+       5. MAIN TAB BAR & MULTI-PANE TILING ENGINE
+       ═══════════════════════════════════════════════════════════════════════ */
+    function getAllTabDescriptors() {
+      const list = [{ id: COT_TAB_ID, type: 'cot', title: 'Live CoT', alive: true }];
       for (const s of sessions) {
+        list.push({ id: s.id, type: 'shell', title: s.title, alive: s.alive, cwd: s.cwd, pid: s.pid });
+      }
+      return list;
+    }
+
+    function sanitizeTiledIds() {
+      const valid = new Set(getAllTabDescriptors().map((t) => t.id));
+      tiledTabIds = tiledTabIds.filter((id, idx, arr) => valid.has(id) && arr.indexOf(id) === idx);
+      if (!valid.has(activeTabId)) {
+        activeTabId = sessions.length ? sessions[0].id : COT_TAB_ID;
+      }
+      if (!valid.has(focusedPaneTabId)) focusedPaneTabId = activeTabId;
+      if (focusedShellId && !sessions.some((s) => s.id === focusedShellId)) {
+        focusedShellId = sessions.length ? sessions[0].id : null;
+      }
+      if (!focusedShellId && sessions.length) focusedShellId = sessions[0].id;
+    }
+
+    function getVisibleTabIds() {
+      sanitizeTiledIds();
+      if (layoutMode === 'single') {
+        return [activeTabId];
+      }
+      if (layoutMode === 'split' || layoutMode === 'stack') {
+        const pair = [...tiledTabIds];
+        if (pair.length < 2) {
+          // Auto-pair active shell + CoT (or two shells) so Split/Stack is immediately useful!
+          const first = pair[0] || (sessions[0] ? sessions[0].id : COT_TAB_ID);
+          if (!pair.includes(first)) pair.push(first);
+          const second = first === COT_TAB_ID
+            ? (sessions[0] ? sessions[0].id : null)
+            : COT_TAB_ID;
+          if (second && !pair.includes(second)) pair.push(second);
+        }
+        return pair.slice(0, 2);
+      }
+      // Grid mode: show all tiled tabs (up to 6); if fewer than 2, auto-include CoT + shells
+      const grid = [...tiledTabIds];
+      if (grid.length < 2) {
+        for (const t of getAllTabDescriptors()) {
+          if (!grid.includes(t.id)) grid.push(t.id);
+          if (grid.length >= Math.min(4, getAllTabDescriptors().length)) break;
+        }
+      }
+      return grid.slice(0, 6);
+    }
+
+    function setLayoutMode(nextMode) {
+      layoutMode = nextMode;
+      savePref('fieldlog_harness_layout', layoutMode);
+      if (layoutMode === 'grid') {
+        const allIds = getAllTabDescriptors().map((t) => t.id).slice(0, 6);
+        tiledTabIds = [...allIds];
+        saveJsonPref('fieldlog_harness_tiled_ids', tiledTabIds);
+      } else if (layoutMode !== 'single') {
+        const visible = getVisibleTabIds();
+        tiledTabIds = [...visible];
+        saveJsonPref('fieldlog_harness_tiled_ids', tiledTabIds);
+      }
+      renderWorkspace();
+    }
+
+    function toggleTileTab(tabId) {
+      sanitizeTiledIds();
+      if (layoutMode === 'single') {
+        // Switching from Single -> Split with current activeTabId + clicked tabId
+        const other = activeTabId !== tabId ? activeTabId : (tabId === COT_TAB_ID ? (sessions[0]?.id || COT_TAB_ID) : COT_TAB_ID);
+        tiledTabIds = other === tabId ? [tabId] : [other, tabId];
+        layoutMode = tiledTabIds.length >= 2 ? 'split' : 'single';
+      } else {
+        const idx = tiledTabIds.indexOf(tabId);
+        if (idx !== -1) {
+          tiledTabIds.splice(idx, 1);
+          if (tiledTabIds.length <= 1) {
+            activeTabId = tiledTabIds[0] || activeTabId;
+            layoutMode = 'single';
+          }
+        } else {
+          tiledTabIds.push(tabId);
+          if (tiledTabIds.length > 2 && (layoutMode === 'split' || layoutMode === 'stack')) {
+            layoutMode = 'grid';
+          }
+        }
+      }
+      savePref('fieldlog_harness_layout', layoutMode);
+      saveJsonPref('fieldlog_harness_tiled_ids', tiledTabIds);
+      renderWorkspace();
+    }
+
+    function focusTab(tabId) {
+      activeTabId = tabId;
+      focusedPaneTabId = tabId;
+      savePref('fieldlog_harness_active_tab', activeTabId);
+      if (tabId === COT_TAB_ID) {
+        unreadCot = 0;
+      } else {
+        focusedShellId = tabId;
+      }
+
+      if (layoutMode !== 'single') {
+        const visible = getVisibleTabIds();
+        if (!visible.includes(tabId)) {
+          // Swap into the last pane (or focused pane) so clicking any tab brings it into view
+          const replaceIdx = Math.max(0, tiledTabIds.length - 1);
+          tiledTabIds[replaceIdx] = tabId;
+          saveJsonPref('fieldlog_harness_tiled_ids', tiledTabIds);
+        }
+      }
+      renderWorkspace();
+      if (tabId !== COT_TAB_ID) {
+        const inst = termInstances.get(tabId);
+        if (inst) setTimeout(() => inst.term.focus(), 40);
+      }
+    }
+
+    function updateTopStatus() {
+      const targetShell = sessions.find((s) => s.id === focusedShellId) || sessions[0];
+      if (targetShell) {
+        cwdPill.textContent = (targetShell.cwd || '~/dev').replace(/^\/Users\/[^/]+/, '~');
+        statusPill.textContent = targetShell.alive ? `PTY pid:${targetShell.pid}` : 'Shell Exited';
+      } else {
+        cwdPill.textContent = '~/dev';
+        statusPill.textContent = 'Live CoT';
+      }
+    }
+
+    function renderMainTabs() {
+      const visibleSet = new Set(getVisibleTabIds());
+      const descriptors = getAllTabDescriptors();
+      tabsEl.innerHTML = '';
+
+      for (const tab of descriptors) {
+        const isCot = tab.type === 'cot';
+        const isFocused = tab.id === focusedPaneTabId;
+        const isTiled = layoutMode !== 'single' && visibleSet.has(tab.id);
+
         const el = document.createElement('div');
-        el.className = 'shell-tab' + (s.id === activeId ? ' active' : '');
-        el.innerHTML = `<span>${s.alive ? '●' : '○'} ${escHtml(s.title)}</span><span class="close-x" title="Close shell">×</span>`;
+        el.className = `main-tab${isCot ? ' cot-tab' : ''}${isFocused ? ' active' : ''}${isTiled ? ' tiled' : ''}`;
+        el.title = isCot
+          ? 'Live Chain-of-Thought & Agent Actions (click ⊞ to tile)'
+          : `${tab.title} (click ⊞ to tile)`;
+
+        const unreadBadge = isCot && unreadCot > 0 && !visibleSet.has(COT_TAB_ID)
+          ? `<span class="tab-unread">${unreadCot}</span>`
+          : '';
+
+        el.innerHTML = `
+          <span class="tab-dot ${tab.alive ? 'alive' : 'dead'}">${isCot ? '✦' : (tab.alive ? '●' : '○')}</span>
+          <span>${escHtml(tab.title)}</span>
+          ${unreadBadge}
+          <span class="tab-action tile-btn ${isTiled ? 'on' : ''}" title="${isTiled ? 'Remove from tiled grid' : 'Tile alongside active view'}">⊞</span>
+          ${!isCot ? `<span class="tab-action close-x" title="Close shell">×</span>` : ''}
+        `;
+
         el.addEventListener('click', (e) => {
           if (e.target.classList.contains('close-x')) {
             e.stopPropagation();
-            killSession(s.id);
+            killSession(tab.id);
+          } else if (e.target.classList.contains('tile-btn') || e.shiftKey) {
+            e.stopPropagation();
+            toggleTileTab(tab.id);
           } else {
-            selectSession(s.id);
+            focusTab(tab.id);
           }
         });
         tabsEl.appendChild(el);
       }
+
+      document.querySelectorAll('.layout-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.getAttribute('data-layout') === layoutMode);
+      });
     }
 
-    async function loadSessions(autoCreate = true) {
-      const r = await fetch('/api/shell/sessions');
-      if (!r.ok) return;
-      sessions = await r.json();
-      if (sessions.length === 0 && autoCreate) {
-        await createSession('Shell 1');
+    function createPaneElement(tabId, paneIndex, visibleIds) {
+      const allTabs = getAllTabDescriptors();
+      const tab = allTabs.find((t) => t.id === tabId) || allTabs[0];
+      const isCot = tab.type === 'cot';
+
+      const pane = document.createElement('section');
+      pane.className = `pane${tabId === focusedPaneTabId ? ' focused' : ''}`;
+      pane.dataset.tabId = tabId;
+
+      const header = document.createElement('div');
+      header.className = 'pane-header';
+
+      const optionsHtml = allTabs
+        .map((t) => `<option value="${escHtml(t.id)}" ${t.id === tabId ? 'selected' : ''}>${t.type === 'cot' ? '✦ ' : '● '}${escHtml(t.title)}</option>`)
+        .join('');
+
+      header.innerHTML = `
+        <div class="pane-title-wrap">
+          <span class="pane-badge ${isCot ? 'cot' : 'shell'}">${isCot ? 'CoT Widgets' : 'Terminal'}</span>
+          <select class="pane-select" title="Switch tab in this pane">${optionsHtml}</select>
+        </div>
+        <div class="pane-actions">
+          <button type="button" class="pane-icon-btn btn-max" title="Maximize pane">⤢</button>
+          ${visibleIds.length > 1 ? `<button type="button" class="pane-icon-btn btn-untile" title="Un-tile pane">×</button>` : ''}
+        </div>
+      `;
+
+      const selectEl = header.querySelector('.pane-select');
+      selectEl.addEventListener('change', () => {
+        const nextId = selectEl.value;
+        tiledTabIds = [...visibleIds];
+        tiledTabIds[paneIndex] = nextId;
+        // Deduplicate if user picked an already-tiled tab by swapping
+        const dupIdx = tiledTabIds.findIndex((id, i) => i !== paneIndex && id === nextId);
+        if (dupIdx !== -1) tiledTabIds[dupIdx] = tabId;
+        focusedPaneTabId = nextId;
+        if (nextId !== COT_TAB_ID) focusedShellId = nextId;
+        saveJsonPref('fieldlog_harness_tiled_ids', tiledTabIds);
+        renderWorkspace();
+      });
+
+      header.querySelector('.btn-max').addEventListener('click', (e) => {
+        e.stopPropagation();
+        activeTabId = tabId;
+        focusedPaneTabId = tabId;
+        layoutMode = 'single';
+        savePref('fieldlog_harness_layout', layoutMode);
+        savePref('fieldlog_harness_active_tab', activeTabId);
+        renderWorkspace();
+      });
+
+      const untileBtn = header.querySelector('.btn-untile');
+      if (untileBtn) {
+        untileBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          toggleTileTab(tabId);
+        });
+      }
+
+      const body = document.createElement('div');
+      body.className = 'pane-body';
+
+      const focusNativeWebView = () => {
+        try {
+          window.webkit?.messageHandlers?.focusWebView?.postMessage(true);
+        } catch (_) {}
+      };
+
+      const focusTermSafe = (inst) => {
+        if (!inst) return;
+        focusNativeWebView();
+        const doFocus = () => {
+          try { inst.term.focus(); } catch (_) {}
+          try {
+            const ta = inst.hostEl.querySelector('.xterm-helper-textarea');
+            if (ta && document.activeElement !== ta) ta.focus({ preventScroll: true });
+          } catch (_) {}
+        };
+        doFocus();
+        requestAnimationFrame(doFocus);
+      };
+
+      let termInst = null;
+      if (isCot) {
+        body.appendChild(cotViewEl);
+      } else {
+        termInst = getOrCreateTermInstance(tab.id);
+        body.appendChild(termInst.hostEl);
+      }
+
+      pane.addEventListener('mousedown', (e) => {
+        const isInteractiveHeader = e.target && e.target.closest('select, button, input, textarea, a');
+        if (focusedPaneTabId !== tabId) {
+          focusedPaneTabId = tabId;
+          if (!isCot) focusedShellId = tabId;
+          if (isCot) unreadCot = 0;
+          document.querySelectorAll('.pane').forEach((p) => p.classList.toggle('focused', p === pane));
+          renderMainTabs();
+          updateTopStatus();
+        }
+        if (!isCot && termInst && !isInteractiveHeader) {
+          focusTermSafe(termInst);
+        }
+      });
+
+      if (!isCot && termInst) {
+        body.addEventListener('click', () => {
+          focusedPaneTabId = tabId;
+          focusedShellId = tabId;
+          focusTermSafe(termInst);
+        });
+      }
+
+      pane.appendChild(header);
+      pane.appendChild(body);
+      return pane;
+    }
+
+    function attachSplitDragGutter(gutter, paneA, paneB, isRow) {
+      gutter.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        gutter.classList.add('dragging');
+        const rect = paneStage.getBoundingClientRect();
+
+        const onMove = (ev) => {
+          const ratio = isRow
+            ? (ev.clientX - rect.left) / rect.width
+            : (ev.clientY - rect.top) / rect.height;
+          splitRatio = Math.max(0.22, Math.min(0.78, ratio));
+          paneA.style.flex = `0 0 calc(${(splitRatio * 100).toFixed(2)}% - 5px)`;
+          paneB.style.flex = `1 1 0`;
+          fitAllVisibleTerminals();
+        };
+        const onUp = () => {
+          gutter.classList.remove('dragging');
+          savePref('fieldlog_harness_split_ratio', splitRatio.toFixed(3));
+          window.removeEventListener('mousemove', onMove);
+          window.removeEventListener('mouseup', onUp);
+          fitAllVisibleTerminals();
+        };
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+      });
+    }
+
+    function renderWorkspace() {
+      const visibleIds = getVisibleTabIds();
+      if (visibleIds.includes(COT_TAB_ID)) unreadCot = 0;
+
+      // Detach persistent views safely before rebuilding pane containers
+      if (cotViewEl.parentNode) cotViewEl.parentNode.removeChild(cotViewEl);
+      for (const inst of termInstances.values()) {
+        if (inst.hostEl.parentNode) inst.hostEl.parentNode.removeChild(inst.hostEl);
+      }
+
+      paneStage.innerHTML = '';
+      paneStage.className = `pane-stage mode-${layoutMode}`;
+
+      if ((layoutMode === 'split' || layoutMode === 'stack') && visibleIds.length === 2) {
+        const paneA = createPaneElement(visibleIds[0], 0, visibleIds);
+        const gutter = document.createElement('div');
+        gutter.className = 'split-gutter';
+        const paneB = createPaneElement(visibleIds[1], 1, visibleIds);
+
+        paneA.style.flex = `0 0 calc(${(splitRatio * 100).toFixed(2)}% - 5px)`;
+        paneB.style.flex = `1 1 0`;
+        paneStage.appendChild(paneA);
+        paneStage.appendChild(gutter);
+        paneStage.appendChild(paneB);
+        attachSplitDragGutter(gutter, paneA, paneB, layoutMode === 'split');
+      } else {
+        visibleIds.forEach((id, idx) => {
+          const p = createPaneElement(id, idx, visibleIds);
+          if (layoutMode === 'split' || layoutMode === 'stack') p.style.flex = '1 1 0';
+          paneStage.appendChild(p);
+        });
+      }
+
+      renderMainTabs();
+      updateTopStatus();
+
+      // Open any newly attached terminals now that they are in the live DOM
+      for (const id of visibleIds) {
+        if (id === COT_TAB_ID) continue;
+        const inst = termInstances.get(id);
+        if (inst && !inst.opened && inst.hostEl.isConnected) {
+          inst.opened = true;
+          inst.term.open(inst.hostEl);
+          inst.syncResize();
+        }
+      }
+
+      setTimeout(() => {
+        fitAllVisibleTerminals();
+        const targetId = (focusedPaneTabId && focusedPaneTabId !== COT_TAB_ID && visibleIds.includes(focusedPaneTabId))
+          ? focusedPaneTabId
+          : visibleIds.find((id) => id !== COT_TAB_ID);
+        if (targetId) {
+          const activeEl = document.activeElement;
+          const typingElsewhere = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT')
+            && !activeEl.classList.contains('xterm-helper-textarea');
+          if (!typingElsewhere) {
+            const inst = termInstances.get(targetId);
+            if (inst && inst.opened && inst.hostEl.isConnected) {
+              inst.term.focus();
+            }
+          }
+        }
+      }, 50);
+    }
+
+    // Safety net: if user starts typing while no form input is focused, route focus to the active visible terminal
+    document.addEventListener('keydown', (e) => {
+      if (e.metaKey || e.altKey) return;
+      const ae = document.activeElement;
+      if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)) {
         return;
       }
-      renderTabs();
-      if (!activeId || !sessions.some((s) => s.id === activeId)) {
-        if (sessions.length > 0) selectSession(sessions[0].id);
-      }
+      const visibleIds = getVisibleTabIds();
+      const targetId = (focusedShellId && visibleIds.includes(focusedShellId))
+        ? focusedShellId
+        : visibleIds.find((id) => id !== COT_TAB_ID);
+      if (!targetId) return;
+      const inst = termInstances.get(targetId);
+      if (!inst || !inst.opened || !inst.hostEl.isConnected) return;
+      inst.term.focus();
+      const ta = inst.hostEl.querySelector('.xterm-helper-textarea');
+      if (ta && document.activeElement !== ta) ta.focus({ preventScroll: true });
+    }, true);
+
+    document.querySelectorAll('.layout-btn').forEach((btn) => {
+      btn.addEventListener('click', () => setLayoutMode(btn.getAttribute('data-layout')));
+    });
+
+    /* ═══════════════════════════════════════════════════════════════════════
+       6. SHELL SESSION API & BOTTOM COMMAND BAR
+       ═══════════════════════════════════════════════════════════════════════ */
+    async function loadSessions(autoCreate = true) {
+      try {
+        const r = await fetch('/api/shell/sessions');
+        if (!r.ok) return;
+        const nextSessions = await r.json();
+        const prevKey = sessions.map((s) => `${s.id}:${s.alive}`).join(',');
+        const nextKey = nextSessions.map((s) => `${s.id}:${s.alive}`).join(',');
+        sessions = nextSessions;
+        if (sessions.length === 0 && autoCreate) {
+          await createSession('Shell 1');
+          return;
+        }
+        // Clean up instances for deleted sessions
+        for (const id of Array.from(termInstances.keys())) {
+          if (!sessions.some((s) => s.id === id)) destroyTermInstance(id);
+        }
+        if (!focusedShellId && sessions.length) focusedShellId = sessions[0].id;
+        // Avoid tearing down/blurring live terminals if session roster hasn't changed
+        if (paneStage.childElementCount > 0 && prevKey === nextKey) {
+          renderMainTabs();
+          updateTopStatus();
+          return;
+        }
+        renderWorkspace();
+      } catch (_) {}
     }
 
     async function createSession(title = null, initialCmd = null) {
@@ -808,62 +3225,56 @@
       });
       if (!r.ok) {
         statusPill.textContent = 'Shell Error';
-        return;
+        return null;
       }
       const created = await r.json();
       sessions.push(created);
-      renderTabs();
-      selectSession(created.id);
+      focusedShellId = created.id;
+      if (layoutMode === 'single') {
+        activeTabId = created.id;
+        focusedPaneTabId = created.id;
+      } else {
+        // In tiled mode, add new shell into grid if <= 4 panes, otherwise replace last shell pane
+        if (tiledTabIds.length < 4 && layoutMode === 'grid') {
+          tiledTabIds.push(created.id);
+        } else if (!tiledTabIds.includes(created.id)) {
+          if (tiledTabIds.length < 2) tiledTabIds.push(created.id);
+          else {
+            const shellIdx = tiledTabIds.findIndex((id) => id !== COT_TAB_ID);
+            if (shellIdx !== -1) tiledTabIds[shellIdx] = created.id;
+            else tiledTabIds[0] = created.id;
+          }
+        }
+        focusedPaneTabId = created.id;
+        saveJsonPref('fieldlog_harness_tiled_ids', tiledTabIds);
+      }
+      renderWorkspace();
+      const inst = termInstances.get(created.id);
+      if (inst) setTimeout(() => inst.term.focus(), 60);
+      return created;
     }
 
     async function killSession(id) {
       await fetch(`/api/shell/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      destroyTermInstance(id);
       sessions = sessions.filter((s) => s.id !== id);
-      if (activeId === id) {
-        if (eventSource) { eventSource.close(); eventSource = null; }
-        activeId = null;
-        term.reset();
-      }
-      if (sessions.length === 0) {
-        await createSession('Shell 1');
-      } else {
-        renderTabs();
-        if (!activeId) selectSession(sessions[0].id);
-      }
+      tiledTabIds = tiledTabIds.filter((tid) => tid !== id);
+      if (focusedShellId === id) focusedShellId = sessions[0] ? sessions[0].id : null;
+      if (activeTabId === id) activeTabId = sessions[0] ? sessions[0].id : COT_TAB_ID;
+      if (focusedPaneTabId === id) focusedPaneTabId = activeTabId;
+      saveJsonPref('fieldlog_harness_tiled_ids', tiledTabIds);
+      renderWorkspace();
     }
 
-    function selectSession(id) {
-      activeId = id;
-      renderTabs();
-      const s = sessions.find((x) => x.id === id);
-      if (s) {
-        cwdPill.textContent = s.cwd.replace(/^\/Users\/[^/]+/, '~');
-        statusPill.textContent = s.alive ? `PTY pid:${s.pid}` : 'Exited';
+    async function sendToActiveShell(data) {
+      if (!focusedShellId || !sessions.some((s) => s.id === focusedShellId)) {
+        if (sessions.length === 0) await createSession('Shell 1');
+        focusedShellId = sessions[0] ? sessions[0].id : null;
       }
-      if (eventSource) {
-        eventSource.close();
-        eventSource = null;
-      }
-      term.reset();
-      eventSource = new EventSource(`/api/shell/sessions/${encodeURIComponent(id)}/stream`);
-      eventSource.onmessage = (ev) => {
-        try {
-          const msg = JSON.parse(ev.data);
-          if (msg.data) term.write(msg.data);
-          if (msg.eof) {
-            statusPill.textContent = 'Exited';
-            if (s) s.alive = false;
-            renderTabs();
-          }
-        } catch (_) {}
-      };
-      eventSource.onerror = () => {
-        statusPill.textContent = 'Reconnecting…';
-      };
-      setTimeout(() => {
-        syncResize();
-        term.focus();
-      }, 40);
+      if (!focusedShellId) return;
+      const inst = getOrCreateTermInstance(focusedShellId);
+      inst.enqueueInput(data);
+      inst.term.focus();
     }
 
     cmdForm.addEventListener('submit', async (e) => {
@@ -877,11 +3288,14 @@
         historyIdx = -1;
       }
       if (mode === 'shell') {
-        enqueueInput(val + '\r');
-        term.focus();
+        await sendToActiveShell(val + '\r');
       } else {
         statusPill.textContent = 'Running Agent…';
-        term.writeln(`\r\n\x1b[32m✦ Agent:\x1b[0m ${val}`);
+        // Make sure CoT is visible when running an agent prompt!
+        if (!isCotVisible()) {
+          if (layoutMode === 'single') focusTab(COT_TAB_ID);
+          else toggleTileTab(COT_TAB_ID);
+        }
         try {
           const r = await fetch('/api/agent/run', {
             method: 'POST',
@@ -889,19 +3303,26 @@
             body: JSON.stringify({ prompt: val }),
           });
           if (!r.ok) {
-            term.writeln(`\x1b[31m[agent error: ${await r.text()}]\x1b[0m`);
+            ingestWorkEvent({
+              kind: 'tool_result',
+              tool: 'agent_run',
+              title: 'Agent Error',
+              detail: await r.text(),
+              ok: false,
+            });
           } else {
-            const run = await r.json();
-            const tools = (run.tools_used || []).map((t) => `${t.tool}${t.ok ? '✓' : '✗'}`).join(', ');
-            if (tools) term.writeln(`\x1b[90m  tools: ${tools}\x1b[0m`);
-            term.writeln(`\x1b[36m${(run.reply || '').replace(/\n/g, '\r\n')}\x1b[0m\r\n`);
             loadRuns();
           }
         } catch (err) {
-          term.writeln(`\x1b[31m[agent error: ${err.message}]\x1b[0m`);
+          ingestWorkEvent({
+            kind: 'tool_result',
+            tool: 'agent_run',
+            title: 'Agent Request Failed',
+            detail: err.message,
+            ok: false,
+          });
         } finally {
-          const s = sessions.find((x) => x.id === activeId);
-          statusPill.textContent = s && s.alive ? `PTY pid:${s.pid}` : 'xterm PTY';
+          updateTopStatus();
         }
       }
     });
@@ -923,8 +3344,8 @@
       modeShellBtn.classList.toggle('active', mode === 'shell');
       modeAgentBtn.classList.toggle('active', mode === 'agent');
       cmdInput.placeholder = mode === 'shell'
-        ? 'Type directly in the terminal above, or run a command / ✦ Agent prompt here...'
-        : 'Ask the 28-tool Agentic Coding Harness to inspect, edit, search GraphRAG, or run tasks...';
+        ? 'Type directly in any terminal pane, or run a command / ✦ Agent prompt here...'
+        : 'Ask the Agentic Coding Harness to inspect, edit, search, or run tasks (live widgets stream in CoT)...';
       cmdInput.focus();
     }
     modeShellBtn.addEventListener('click', () => setMode('shell'));
@@ -937,7 +3358,7 @@
       if (note === null) return;
       btn.disabled = true;
       try {
-        const s = sessions.find((x) => x.id === activeId);
+        const s = sessions.find((x) => x.id === focusedShellId);
         await fetch('/api/continuity/checkpoints', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -947,140 +3368,30 @@
         btn.disabled = false;
       }
     });
-    document.getElementById('btn-ctrl-c').addEventListener('click', () => { enqueueInput('\x03'); term.focus(); });
-    document.getElementById('btn-clear').addEventListener('click', () => { term.clear(); enqueueInput('\x0c'); term.focus(); });
+    document.getElementById('btn-ctrl-c').addEventListener('click', () => sendToActiveShell('\x03'));
+    document.getElementById('btn-clear').addEventListener('click', () => {
+      const inst = termInstances.get(focusedShellId);
+      if (inst) { inst.term.clear(); inst.enqueueInput('\x0c'); inst.term.focus(); }
+    });
 
     document.querySelectorAll('[data-launch]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const cmd = btn.getAttribute('data-launch');
-        enqueueInput(cmd + '\r');
-        term.focus();
+        sendToActiveShell(cmd + '\r');
       });
     });
 
-    async function loadRuns() {
-      try {
-        const r = await fetch('/api/agent/runs');
-        if (!r.ok) return;
-        const runs = await r.json();
-        runsList.innerHTML = '';
-        for (const run of runs.slice(-25).reverse()) {
-          const item = document.createElement('div');
-          item.className = 'run-item';
-          const tools = (run.tools_used || []).map((t) => `<span class="tool-chip">${escHtml(t.tool)}</span>`).join('');
-          item.innerHTML = `
-            <div class="run-prompt">${escHtml((run.prompt || '').slice(0, 140))}</div>
-            ${tools ? `<div>${tools}</div>` : ''}
-            <div class="run-reply">${escHtml((run.reply || '').slice(0, 220))}</div>
-            <div class="run-time">${escHtml((run.timestamp || '').slice(0, 19).replace('T', ' '))}</div>
-          `;
-          runsList.appendChild(item);
-        }
-      } catch (_) {}
-    }
-
-    // Live Chain-of-Thought & Work SSE stream (/api/agent/stream)
-    let workSource = null;
-    let cotHasItems = false;
-    let unreadCot = 0;
-
-    function applyCotCollapsed(collapsed) {
-      runsDrawer.classList.toggle('hidden', collapsed);
-      try { localStorage.setItem('fieldlog_cot_collapsed', collapsed ? '1' : '0'); } catch (_) {}
-      if (!collapsed) {
-        unreadCot = 0;
-        btnToggleDrawer.textContent = '⇥ Hide CoT';
-        btnToggleDrawer.classList.add('primary');
-        if (runsList.style.display !== 'none') loadRuns();
-      } else {
-        btnToggleDrawer.textContent = unreadCot > 0 ? `⇤ CoT (${unreadCot})` : '⇤ Show CoT';
-        btnToggleDrawer.classList.remove('primary');
-      }
-      setTimeout(syncResize, 50);
-    }
-
-    function renderCotEvent(ev) {
-      if (!cotHasItems) {
-        cotList.innerHTML = '';
-        cotHasItems = true;
-      }
-      if (runsDrawer.classList.contains('hidden')) {
-        unreadCot += 1;
-        btnToggleDrawer.textContent = `⇤ CoT (${unreadCot})`;
-      }
-      const card = document.createElement('div');
-      const kind = ev.kind || 'thought';
-      const failCls = ev.ok === false ? ' fail' : '';
-      card.className = `cot-card ${kind}${failCls}`;
-      const badgeParts = [];
-      if (kind === 'thought') badgeParts.push('THINK');
-      else if (kind === 'shell_exec') badgeParts.push('SHELL');
-      else if (kind === 'tool_start') badgeParts.push('RUN');
-      else if (kind === 'tool_result') badgeParts.push(ev.ok === false ? 'ERR' : 'OK');
-      else if (kind === 'reply') badgeParts.push('REPLY');
-      else badgeParts.push(kind.toUpperCase());
-      if (typeof ev.duration_ms === 'number') badgeParts.push(`${ev.duration_ms}ms`);
-      const timeStr = (ev.timestamp || '').slice(11, 19);
-
-      card.innerHTML = `
-        <div class="cot-head">
-          <span class="cot-title">${escHtml(ev.title || kind)}</span>
-          <span class="cot-badge">${escHtml(badgeParts.join(' · '))} ${escHtml(timeStr)}</span>
-        </div>
-        ${ev.detail ? `<div class="cot-detail">${escHtml(ev.detail)}</div>` : ''}
-      `;
-      cotList.appendChild(card);
-      while (cotList.childNodes.length > 120) cotList.removeChild(cotList.firstChild);
-      cotList.scrollTop = cotList.scrollHeight;
-    }
-
-    function connectWorkStream() {
-      if (workSource) workSource.close();
-      workSource = new EventSource('/api/agent/stream');
-      workSource.onmessage = (e) => {
-        try {
-          const ev = JSON.parse(e.data);
-          renderCotEvent(ev);
-          if (ev.kind === 'shell_exec') {
-            // Ensure shell list reflects any newly auto-created Agent Shell tab
-            loadSessions(false);
-          }
-        } catch (_) {}
-      };
-    }
-
-    function setDrawerTab(which) {
-      const isCot = which === 'cot';
-      dtabCot.classList.toggle('active', isCot);
-      dtabRuns.classList.toggle('active', !isCot);
-      cotList.style.display = isCot ? 'flex' : 'none';
-      runsList.style.display = isCot ? 'none' : 'flex';
-      if (!isCot) loadRuns();
-    }
-    dtabCot.addEventListener('click', () => setDrawerTab('cot'));
-    dtabRuns.addEventListener('click', () => setDrawerTab('runs'));
-    document.getElementById('btn-clear-cot').addEventListener('click', () => {
-      cotHasItems = false;
-      cotList.innerHTML = '<div class="cot-empty">Cleared. Waiting for next Chain-of-Thought step…</div>';
-    });
-
-    btnToggleDrawer.addEventListener('click', () => {
-      applyCotCollapsed(!runsDrawer.classList.contains('hidden'));
-    });
-    document.getElementById('btn-collapse-cot').addEventListener('click', () => {
-      applyCotCollapsed(true);
-    });
-    document.getElementById('btn-refresh-runs').addEventListener('click', loadRuns);
-
-    // Restore persisted collapse state (defaults to open)
-    applyCotCollapsed(localStorage.getItem('fieldlog_cot_collapsed') === '1');
+    /* ═══════════════════════════════════════════════════════════════════════
+       7. BOOTSTRAP
+       ═══════════════════════════════════════════════════════════════════════ */
+    renderCotFeed();
     loadSessions(true);
     connectWorkStream();
+    loadRuns();
 
-    // If navigated from Dashboard "Resume →", resume that checkpoint into Live CoT
     const resumeId = new URLSearchParams(window.location.search).get('resume');
     if (resumeId) {
-      applyCotCollapsed(false);
+      focusTab(COT_TAB_ID);
       fetch(`/api/continuity/checkpoints/${encodeURIComponent(resumeId)}/resume`, { method: 'POST' }).catch(() => {});
     }
 
