@@ -480,6 +480,47 @@ impl Telemetry {
         }
     }
 
+    /// Record an allowlisted audit entry for a non-HTTP command (e.g.
+    /// skydive: `skydive.{verb}.{status}`). The command ID is sanitized;
+    /// callers must pass verb/outcome identifiers only — never raw command
+    /// text, arguments, or user content.
+    pub fn record_audit_command(
+        &self,
+        command: &str,
+        success: bool,
+        verified: bool,
+        duration_ms: u64,
+    ) {
+        if !self.is_enabled() {
+            return;
+        }
+        // Strict identifier shape only: anything else (spaces, uppercase,
+        // free text) is refused outright rather than scrubbed-and-kept.
+        let command = if !command.is_empty()
+            && command
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c))
+        {
+            command
+        } else {
+            "audit.invalid_command"
+        };
+        let mut e = Event::base(
+            EventKind::Audit,
+            command,
+            if success {
+                Outcome::Success
+            } else {
+                Outcome::ClientError
+            },
+            &self.session_id,
+        );
+        e.duration_ms = Some(duration_ms);
+        e.duration_bucket = duration_bucket(Some(duration_ms));
+        e.verified = Some(verified);
+        self.append(&e);
+    }
+
     pub fn read_events(&self) -> Vec<Event> {
         let Ok(content) = std::fs::read_to_string(self.events_path()) else {
             return Vec::new();
@@ -810,6 +851,38 @@ mod tests {
         assert_eq!(after.total_events, 1);
         assert_eq!(after.recent_audits[0].command, "telemetry.purge");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skydive_audit_command_contains_no_raw_text_or_phi() {
+        let dir =
+            std::env::temp_dir().join(format!("fieldlog-telemetry-test-{}", uuid::Uuid::new_v4()));
+        let t = Telemetry::open_with_override(&dir, Some(true));
+        // Even if a caller smuggled user content into the command ID, the
+        // sanitizer must strip it; legitimate skydive IDs pass through.
+        t.record_audit_command("skydive.type.dry_run", true, true, 12);
+        t.record_audit_command(
+            "skydive.type.Patient John Smith MRN 1234567",
+            false,
+            true,
+            3,
+        );
+        let exported = t.export_jsonl();
+        assert!(exported.contains("skydive.type.dry_run"));
+        for forbidden in ["John", "Smith", "1234567", "Patient"] {
+            assert!(
+                !exported.contains(forbidden),
+                "audit export leaked {forbidden:?}: {exported}"
+            );
+        }
+        let audits: Vec<_> = t
+            .read_events()
+            .into_iter()
+            .filter(|e| e.kind == EventKind::Audit)
+            .collect();
+        assert_eq!(audits.len(), 2);
+        assert_eq!(audits[0].verified, Some(true));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

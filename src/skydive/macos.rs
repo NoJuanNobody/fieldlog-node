@@ -528,6 +528,7 @@ mod live {
                 .name("skydive-esc-killswitch".to_string())
                 .spawn(move || {
                     let start = Instant::now();
+                    let takeover_switch = killswitch.clone();
                     let monitor = Mutex::new(UserInputMonitor::new(killswitch));
 
                     let tap_result = CGEventTap::new(
@@ -545,12 +546,19 @@ mod live {
                                 let now_secs = start.elapsed().as_secs_f64();
                                 let mut guard =
                                     monitor.lock().unwrap_or_else(|e| e.into_inner());
-                                let _ = process_tap_key_down(
+                                let outcome = process_tap_key_down(
                                     &mut guard,
                                     keycode,
                                     source_tag,
                                     now_secs,
                                 );
+                                // Human takeover: any untagged human key
+                                // press pauses/cancels execution until an
+                                // operator reset. Agent-tagged events are
+                                // ignored by the monitor.
+                                if outcome == MonitorOutcome::HumanTakeover {
+                                    takeover_switch.trigger("human input takeover");
+                                }
                             }
                             None
                         },
