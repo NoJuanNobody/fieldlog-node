@@ -53,6 +53,8 @@ pub struct PeerContact {
     pub added_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepted_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_called_at: Option<DateTime<Utc>>,
 }
 
 impl PeerContact {
@@ -477,11 +479,33 @@ impl SignalHub {
                 signal_url,
                 added_at: now,
                 accepted_at,
+                last_called_at: None,
             });
         }
         self.write_peers_sync(&list)?;
         drop(_g);
         self.emit_local_event("peers_updated", serde_json::json!({ "peers": list }));
+        Ok(list)
+    }
+
+    pub async fn mark_peer_called(&self, node_id: &str) -> Result<Vec<PeerContact>> {
+        let clean = node_id.trim().trim_start_matches("fl:");
+        let _g = self.peers_lock.lock().await;
+        let mut list = self.read_peers_sync();
+        let now = Utc::now();
+        let mut changed = false;
+        if let Some(existing) = list
+            .iter_mut()
+            .find(|p| p.node_id.eq_ignore_ascii_case(clean))
+        {
+            existing.last_called_at = Some(now);
+            changed = true;
+        }
+        if changed {
+            self.write_peers_sync(&list)?;
+            drop(_g);
+            self.emit_local_event("peers_updated", serde_json::json!({ "peers": list }));
+        }
         Ok(list)
     }
 

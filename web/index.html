@@ -1118,6 +1118,692 @@
       box-shadow: 0 0 24px rgba(239, 68, 68, 0.55);
     }
 
+    /* FieldNode Contacts & Calling Redesign (Maritime Obsidian + Signal Bloom) */
+    body.contacts-open #stage {
+      left: 328px;
+      width: calc(100% - 328px);
+      transition: left 0.24s ease, width 0.24s ease;
+    }
+    body.contacts-open #btn-float {
+      left: 344px;
+    }
+    body.contacts-open #status-dot {
+      left: 346px;
+    }
+    #stage {
+      transition: left 0.24s ease, width 0.24s ease;
+    }
+    #contacts-rail {
+      position: fixed;
+      top: 0;
+      left: 0;
+      bottom: 0;
+      width: 328px;
+      background: #0e1311;
+      border-right: 1px solid rgba(255, 255, 255, 0.08);
+      z-index: 45;
+      display: flex;
+      flex-direction: column;
+      color: #e6efe9;
+      font-family: -apple-system, BlinkMacSystemFont, Inter, sans-serif;
+      transform: translateX(-100%);
+      transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+      box-shadow: 12px 0 40px rgba(0, 0, 0, 0.45);
+    }
+    #contacts-rail.open {
+      transform: translateX(0);
+    }
+    @media (max-width: 900px) {
+      body.contacts-open #stage {
+        left: 0;
+        width: 100%;
+      }
+      body.contacts-open #btn-float {
+        left: 16px;
+      }
+      #contacts-rail {
+        width: min(328px, 88vw);
+      }
+    }
+    .fn-rail-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 16px 16px 12px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    }
+    .fn-rail-brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-weight: 700;
+      font-size: 16px;
+      letter-spacing: -0.02em;
+      color: #fff1d6;
+    }
+    .fn-rail-brand img {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      object-fit: contain;
+    }
+    .fn-rail-header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .fn-btn-add {
+      background: #10b981;
+      color: #070908;
+      border: 0;
+      border-radius: 9px;
+      padding: 7px 12px;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: transform 0.12s ease, background 0.15s ease;
+    }
+    .fn-btn-add:hover { background: #34d399; transform: translateY(-1px); }
+    .fn-btn-close-rail {
+      background: rgba(255, 255, 255, 0.06);
+      color: #9cb0a4;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 8px;
+      width: 30px;
+      height: 30px;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      font-size: 15px;
+    }
+    .fn-btn-close-rail:hover { color: #fff; background: rgba(255, 255, 255, 0.12); }
+    .fn-search-wrap {
+      padding: 12px 16px 8px;
+    }
+    .fn-search-input {
+      width: 100%;
+      box-sizing: border-box;
+      background: #080b0a;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 10px;
+      padding: 9px 12px;
+      color: #e6efe9;
+      font-size: 13px;
+      outline: none;
+    }
+    .fn-search-input:focus {
+      border-color: rgba(16, 185, 129, 0.55);
+    }
+    .fn-rail-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 4px 0 12px;
+    }
+    .fn-sec-label {
+      padding: 12px 16px 6px;
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.11em;
+      text-transform: uppercase;
+      color: #7a8d82;
+    }
+    .fn-contact-row {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      padding: 10px 16px;
+      position: relative;
+      transition: background 0.15s ease;
+    }
+    .fn-contact-row:hover {
+      background: rgba(255, 255, 255, 0.04);
+    }
+    .fn-contact-row.in-call {
+      background: rgba(16, 185, 129, 0.12);
+    }
+    .fn-contact-row.in-call::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 3px;
+      background: #10b981;
+    }
+    .fn-avatar {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      background: #1d2d26;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      display: grid;
+      place-items: center;
+      font-size: 13px;
+      font-weight: 700;
+      color: #e6efe9;
+      position: relative;
+      flex-shrink: 0;
+    }
+    .fn-presence-dot {
+      position: absolute;
+      right: -1px;
+      bottom: -1px;
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: #10b981;
+      border: 2px solid #0e1311;
+    }
+    .fn-presence-dot.muted { background: #526058; }
+    .fn-contact-meta {
+      flex: 1;
+      min-width: 0;
+    }
+    .fn-contact-name {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: #e6efe9;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .fn-verified-check {
+      color: #10b981;
+      font-size: 11px;
+    }
+    .fn-contact-sub {
+      font-size: 11.5px;
+      color: #7a8d82;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-top: 2px;
+    }
+    .fn-contact-row.in-call .fn-contact-sub {
+      color: #10b981;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .fn-row-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .fn-call-mini {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: #141a18;
+      color: #b8c7be;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+    }
+    .fn-call-mini:hover {
+      background: rgba(16, 185, 129, 0.18);
+      border-color: rgba(16, 185, 129, 0.55);
+      color: #10b981;
+    }
+    .fn-call-mini svg {
+      width: 15px;
+      height: 15px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 1.9;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .fn-pending-card {
+      margin: 6px 14px;
+      padding: 11px 12px;
+      border-radius: 12px;
+      background: rgba(16, 185, 129, 0.08);
+      border: 1px solid rgba(16, 185, 129, 0.3);
+    }
+    .fn-pending-actions {
+      display: flex;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .fn-pending-actions button {
+      flex: 1;
+      padding: 6px 8px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .fn-rail-footer {
+      padding: 12px 14px;
+      border-top: 1px solid rgba(255, 255, 255, 0.06);
+      background: #0b0f0d;
+    }
+    .fn-self-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: #131a17;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .fn-self-info {
+      min-width: 0;
+      flex: 1;
+    }
+    .fn-self-name {
+      font-size: 13px;
+      font-weight: 600;
+      color: #e6efe9;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .fn-self-sub {
+      font-size: 11px;
+      color: #7a8d82;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      margin-top: 2px;
+    }
+    .fn-self-btns {
+      display: flex;
+      gap: 5px;
+    }
+    .fn-chip-btn {
+      background: rgba(255, 255, 255, 0.07);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      color: #d1ddd6;
+      border-radius: 7px;
+      padding: 5px 9px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .fn-chip-btn:hover { background: rgba(16, 185, 129, 0.18); border-color: rgba(16, 185, 129, 0.5); color: #a7f3d0; }
+    .fn-empty-contacts {
+      padding: 24px 18px;
+      text-align: center;
+      color: #7a8d82;
+      font-size: 12.5px;
+      line-height: 1.5;
+    }
+    /* Top-left Call HUD Pill */
+    #call-hud-pill {
+      position: fixed;
+      top: 18px;
+      left: 72px;
+      z-index: 36;
+      display: none;
+      align-items: center;
+      gap: 14px;
+      padding: 10px 14px;
+      border-radius: 14px;
+      background: rgba(11, 16, 14, 0.9);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      color: #e6efe9;
+      font-family: -apple-system, BlinkMacSystemFont, Inter, sans-serif;
+    }
+    body.contacts-open #call-hud-pill { left: 348px; }
+    #call-hud-pill.open { display: flex; }
+    .fn-hud-name { font-size: 13.5px; font-weight: 600; }
+    .fn-hud-meta { font: 500 11px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; color: #a7f3d0; margin-top: 3px; }
+    .fn-sig-bars { display: flex; align-items: flex-end; gap: 2.5px; height: 15px; }
+    .fn-sig-bars span { width: 3px; border-radius: 1px; background: #10b981; }
+    .fn-sig-bars span:nth-child(1) { height: 5px; }
+    .fn-sig-bars span:nth-child(2) { height: 8px; }
+    .fn-sig-bars span:nth-child(3) { height: 11px; }
+    .fn-sig-bars span:nth-child(4) { height: 14px; }
+    /* Audio-Only Call Center Stage */
+    #audio-call-stage {
+      position: fixed;
+      inset: 0;
+      z-index: 14;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      background: radial-gradient(circle at 50% 35%, #17231e 0%, #070908 75%);
+      pointer-events: none;
+      font-family: -apple-system, BlinkMacSystemFont, Inter, sans-serif;
+    }
+    body.contacts-open #audio-call-stage { left: 328px; }
+    #audio-call-stage.active { display: flex; }
+    .fn-audio-halo {
+      width: 136px;
+      height: 136px;
+      border-radius: 50%;
+      background: rgba(16, 185, 129, 0.1);
+      border: 1.5px solid rgba(16, 185, 129, 0.35);
+      display: grid;
+      place-items: center;
+      animation: pulseDot 2.2s ease-in-out infinite;
+    }
+    .fn-audio-avatar {
+      width: 96px;
+      height: 96px;
+      border-radius: 50%;
+      background: #1e342b;
+      border: 2px solid rgba(16, 185, 129, 0.65);
+      display: grid;
+      place-items: center;
+      font-size: 30px;
+      font-weight: 700;
+      color: #e6efe9;
+    }
+    /* Redesigned Tactile Call Dock (#call-bar) */
+    #call-bar {
+      position: fixed;
+      bottom: max(28px, env(safe-area-inset-bottom));
+      left: 50%;
+      transform: translateX(-50%);
+      display: none;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 18px;
+      border-radius: 22px;
+      background: rgba(14, 20, 18, 0.92);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 20px 56px rgba(0, 0, 0, 0.65);
+      z-index: 38;
+    }
+    body.contacts-open #call-bar {
+      left: calc(328px + (100% - 328px) / 2);
+    }
+    @media (max-width: 900px) {
+      body.contacts-open #call-bar { left: 50%; }
+      body.contacts-open #call-hud-pill { left: 72px; }
+      body.contacts-open #audio-call-stage { left: 0; }
+    }
+    #call-bar.open {
+      display: flex;
+    }
+    .fn-dock-item {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 5px;
+      background: transparent;
+      border: 0;
+      padding: 0;
+      color: #b8c7be;
+      cursor: pointer;
+      font-family: -apple-system, BlinkMacSystemFont, Inter, sans-serif;
+    }
+    .fn-dock-item .fn-dock-box {
+      width: 46px;
+      height: 40px;
+      border-radius: 12px;
+      background: #18201d;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      display: grid;
+      place-items: center;
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+    }
+    .fn-dock-item:hover .fn-dock-box {
+      background: #222e29;
+      border-color: rgba(255, 255, 255, 0.22);
+      transform: translateY(-1px);
+    }
+    .fn-dock-item.active .fn-dock-box {
+      background: rgba(16, 185, 129, 0.2);
+      border-color: rgba(16, 185, 129, 0.65);
+      color: #10b981;
+    }
+    .fn-dock-item.muted .fn-dock-box {
+      background: rgba(239, 68, 68, 0.22);
+      border-color: rgba(239, 68, 68, 0.65);
+      color: #fca5a5;
+    }
+    .fn-dock-item span {
+      font-size: 10.5px;
+      font-weight: 500;
+      color: #9cb0a4;
+    }
+    .fn-dock-item svg {
+      width: 18px;
+      height: 18px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 1.9;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .fn-dock-rec-ring {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      padding: 3px;
+      background: linear-gradient(115deg, #ffef24 4%, #ff721e 28%, #ff1555 56%, #424aff 97%);
+      display: grid;
+      place-items: center;
+    }
+    .fn-dock-rec-inner {
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+      background: #0b0e0d;
+      display: grid;
+      place-items: center;
+    }
+    .fn-dock-rec-core {
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      background: #ef4444;
+      transition: border-radius 0.15s ease;
+    }
+    .fn-dock-item.recording .fn-dock-rec-core {
+      border-radius: 4px;
+      box-shadow: 0 0 14px #ef4444;
+    }
+    .fn-dock-end {
+      height: 40px;
+      padding: 0 16px;
+      border-radius: 12px;
+      background: #ef4444 !important;
+      border: 1px solid #f87171 !important;
+      color: #fff !important;
+      font-size: 12.5px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+    .fn-dock-end:hover { background: #dc2626 !important; }
+    /* Incoming Call Card */
+    #incoming-call-card {
+      position: fixed;
+      top: 68px;
+      right: 20px;
+      z-index: 60;
+      width: min(360px, calc(100vw - 32px));
+      background: #111614;
+      border: 1px solid rgba(16, 185, 129, 0.45);
+      border-radius: 18px;
+      padding: 18px;
+      color: #e6efe9;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+      font-family: -apple-system, BlinkMacSystemFont, Inter, sans-serif;
+      display: none;
+    }
+    #incoming-call-card.open { display: block; }
+    .fn-inc-badge {
+      font: 700 10.5px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: 0.1em;
+      color: #10b981;
+      margin-bottom: 12px;
+    }
+    .fn-inc-header {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .fn-inc-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .fn-inc-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .fn-inc-btn-primary {
+      width: 100%;
+      padding: 11px 14px;
+      border-radius: 11px;
+      border: 0;
+      background: #10b981;
+      color: #070908;
+      font-weight: 700;
+      font-size: 13.5px;
+      cursor: pointer;
+    }
+    .fn-inc-btn-primary:hover { background: #34d399; }
+    .fn-inc-btn-voice {
+      padding: 10px 12px;
+      border-radius: 11px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: #1a221f;
+      color: #e6efe9;
+      font-weight: 600;
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+    .fn-inc-btn-decline {
+      padding: 10px 12px;
+      border-radius: 11px;
+      border: 1px solid rgba(239, 68, 68, 0.5);
+      background: rgba(239, 68, 68, 0.16);
+      color: #fca5a5;
+      font-weight: 600;
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+    /* Add Contact / Share Username Modal */
+    #add-contact-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 1280;
+      background: rgba(5, 7, 6, 0.82);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      display: none;
+      place-items: center;
+      padding: 20px;
+      font-family: -apple-system, BlinkMacSystemFont, Inter, sans-serif;
+      color: #e6efe9;
+    }
+    #add-contact-modal.open { display: grid; }
+    .fn-modal-box {
+      width: min(420px, 100%);
+      background: #111614;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 18px;
+      padding: 22px;
+      box-shadow: 0 28px 72px rgba(0, 0, 0, 0.78);
+    }
+    .fn-modal-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      margin-bottom: 14px;
+    }
+    .fn-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      padding: 4px;
+      border-radius: 10px;
+      background: #080b0a;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      margin-bottom: 16px;
+    }
+    .fn-tab-btn {
+      padding: 8px 10px;
+      border-radius: 7px;
+      border: 0;
+      background: transparent;
+      color: #7a8d82;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .fn-tab-btn.active {
+      background: #1a2420;
+      color: #e6efe9;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+    }
+    .fn-code-box {
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: #080b0a;
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      font: 700 18px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: 0.18em;
+      text-align: center;
+      color: #a7f3d0;
+      margin: 12px 0;
+    }
+    .fn-qr-wrap {
+      width: 160px;
+      height: 160px;
+      margin: 8px auto 12px;
+      background: #f4f7f5;
+      border-radius: 14px;
+      padding: 10px;
+      display: grid;
+      place-items: center;
+    }
+    .fn-modal-input {
+      width: 100%;
+      box-sizing: border-box;
+      background: #080b0a;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 10px;
+      padding: 10px 12px;
+      color: #e6efe9;
+      font-size: 13.5px;
+      outline: none;
+    }
+    .fn-modal-input:focus { border-color: rgba(16, 185, 129, 0.6); }
+    .fn-btn-contacts-pill {
+      width: auto !important;
+      padding: 0 12px !important;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      border-radius: 999px !important;
+    }
+    .fn-badge-count {
+      display: none;
+      min-width: 17px;
+      height: 17px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: #10b981;
+      color: #070908;
+      font-size: 10.5px;
+      font-weight: 700;
+      align-items: center;
+      justify-content: center;
+    }
+    .fn-badge-count.show { display: inline-flex; }
+
     /* Hidden canvas for poster frame capture */
     #poster-canvas {
       display: none;
@@ -1156,18 +1842,179 @@
     </div>
     <canvas id="screen-canvas" width="1920" height="1080"></canvas>
   </div>
+
+  <!-- FieldNode Contacts Sidebar -->
+  <aside id="contacts-rail" aria-label="FieldNode Contacts">
+    <div class="fn-rail-header">
+      <div class="fn-rail-brand">
+        <img src="/signal-bloom.png" alt="">
+        <span>FieldNode</span>
+      </div>
+      <div class="fn-rail-header-actions">
+        <button id="btn-open-add-contact" class="fn-btn-add" type="button">+ Add</button>
+        <button id="btn-close-contacts-rail" class="fn-btn-close-rail" type="button" aria-label="Close contacts sidebar">×</button>
+      </div>
+    </div>
+    <div class="fn-search-wrap">
+      <input id="fn-contacts-search" class="fn-search-input" type="search" placeholder="Search contacts..." autocomplete="off">
+    </div>
+    <div id="fn-contacts-list" class="fn-rail-list">
+      <div class="fn-empty-contacts">Loading contacts…</div>
+    </div>
+    <div class="fn-rail-footer">
+      <div class="fn-self-card">
+        <div class="fn-self-info">
+          <div class="fn-self-name">
+            <span style="width:8px;height:8px;border-radius:50%;background:#10b981;display:inline-block;"></span>
+            <span id="fn-self-display-name">Set your username</span>
+          </div>
+          <div id="fn-self-sub" class="fn-self-sub">Online · Share invite to connect</div>
+        </div>
+        <div class="fn-self-btns">
+          <button id="btn-edit-self-name" class="fn-chip-btn" type="button" title="Edit how friends see you">Edit</button>
+          <button id="btn-share-self-invite" class="fn-chip-btn" type="button" title="Share your username & invite link">Share</button>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Audio-Only Active Call Stage -->
+  <div id="audio-call-stage" aria-live="polite">
+    <div class="fn-audio-halo">
+      <div id="fn-audio-avatar" class="fn-audio-avatar">FN</div>
+    </div>
+    <div id="fn-audio-peer-name" style="font-size:20px;font-weight:700;color:#e6efe9;">Connecting…</div>
+    <div id="fn-audio-peer-sub" style="font:500 12px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;color:#10b981;">Voice Call · E2E Encrypted</div>
+  </div>
+
+  <!-- Top-Left Call HUD Pill -->
+  <div id="call-hud-pill" aria-live="polite">
+    <div>
+      <div id="fn-hud-peer-name" class="fn-hud-name">Peer</div>
+      <div id="fn-hud-meta" class="fn-hud-meta">Calling… · E2E</div>
+    </div>
+    <div class="fn-sig-bars" aria-label="Signal quality">
+      <span></span><span></span><span></span><span></span>
+    </div>
+  </div>
+
+  <!-- Incoming Call Card -->
+  <div id="incoming-call-card" role="dialog" aria-label="Incoming call">
+    <div class="fn-inc-badge">INCOMING CALL · E2E VERIFIED</div>
+    <div class="fn-inc-header">
+      <div id="fn-inc-avatar" class="fn-avatar" style="width:52px;height:52px;font-size:17px;">FN</div>
+      <div>
+        <div id="fn-inc-name" style="font-size:18px;font-weight:700;">Caller</div>
+        <div id="fn-inc-sub" style="font-size:12px;color:#7a8d82;margin-top:2px;">Verified FieldNode Contact · Direct P2P</div>
+      </div>
+    </div>
+    <div class="fn-inc-actions">
+      <button id="btn-inc-accept-video" class="fn-inc-btn-primary" type="button">Accept Video Call</button>
+      <div class="fn-inc-row">
+        <button id="btn-inc-accept-voice" class="fn-inc-btn-voice" type="button">Voice Only</button>
+        <button id="btn-inc-decline" class="fn-inc-btn-decline" type="button">Decline</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add Contact / Share Username Modal -->
+  <div id="add-contact-modal" role="dialog" aria-modal="true" aria-label="Add or share contact">
+    <div class="fn-modal-box">
+      <div class="fn-modal-top">
+        <div>
+          <div style="font-size:19px;font-weight:700;letter-spacing:-0.02em;">Add Contact</div>
+          <div style="font-size:12.5px;color:#7a8d82;margin-top:3px;">Share your username invite or enter a friend's code.</div>
+        </div>
+        <button id="btn-close-add-modal" class="fn-btn-close-rail" type="button" aria-label="Close">×</button>
+      </div>
+
+      <!-- Easy Username Row (always visible so sharing never hits a dead end) -->
+      <div style="margin-bottom:14px;padding:10px 12px;border-radius:11px;background:#080b0a;border:1px solid rgba(255,255,255,0.08);">
+        <div style="font-size:11px;color:#7a8d82;margin-bottom:6px;font-weight:600;">YOUR USERNAME (HOW FRIENDS SEE YOU)</div>
+        <div style="display:flex;gap:8px;">
+          <input id="fn-modal-username" class="fn-modal-input" type="text" placeholder="e.g. Alex" maxlength="64" style="padding:8px 10px;font-size:13px;">
+          <button id="btn-save-modal-username" class="fn-chip-btn" type="button" style="white-space:nowrap;padding:0 12px;background:rgba(16,185,129,0.16);border-color:rgba(16,185,129,0.45);color:#a7f3d0;">Save</button>
+        </div>
+      </div>
+
+      <div class="fn-tabs">
+        <button id="tab-share-invite" class="fn-tab-btn active" type="button">Share My Invite</button>
+        <button id="tab-enter-code" class="fn-tab-btn" type="button">Enter Friend's Code</button>
+      </div>
+
+      <!-- Tab 1: Share My Invite -->
+      <div id="pane-share-invite">
+        <div id="fn-share-qr" class="fn-qr-wrap"></div>
+        <div id="fn-share-code-box" class="fn-code-box">Generating…</div>
+        <div style="display:flex;gap:8px;">
+          <button id="btn-copy-invite-link" class="fn-inc-btn-primary" type="button" style="flex:1;">Copy Invite Link</button>
+          <button id="btn-copy-invite-msg" class="fn-inc-btn-voice" type="button" style="white-space:nowrap;">Copy Message</button>
+        </div>
+        <div id="fn-share-status" style="font:500 11px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;color:#7a8d82;text-align:center;margin-top:10px;">Expires in 24h · Ed25519 Signed Invite</div>
+      </div>
+
+      <!-- Tab 2: Enter Friend's Code -->
+      <div id="pane-enter-code" style="display:none;">
+        <div style="font-size:12.5px;color:#9cb0a4;margin-bottom:8px;">Paste a 6-character code (like <code style="color:#a7f3d0;">K7M-4NP</code>), invite link, or share message:</div>
+        <div style="display:flex;gap:8px;margin-bottom:12px;">
+          <input id="fn-join-code-input" class="fn-modal-input" type="text" placeholder="K7M-4NP or https://..." autocomplete="off">
+          <button id="btn-resolve-invite" class="fn-btn-add" type="button" style="white-space:nowrap;">Find</button>
+        </div>
+        <div id="fn-join-feedback" style="font-size:12px;color:#fca5a5;min-height:18px;margin-bottom:8px;"></div>
+        <div id="fn-join-result" style="display:none;padding:14px;border-radius:12px;background:#0b100e;border:1px solid rgba(16,185,129,0.38);">
+          <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;">
+            <div id="fn-join-avatar" class="fn-avatar" style="width:42px;height:42px;">FN</div>
+            <div>
+              <div id="fn-join-name" style="font-size:15px;font-weight:700;"></div>
+              <div id="fn-join-fp" style="font:500 11px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;color:#10b981;margin-top:2px;"></div>
+            </div>
+          </div>
+          <div id="fn-join-actions" style="display:flex;gap:8px;">
+            <button id="btn-confirm-connect" class="fn-inc-btn-primary" type="button" style="flex:1;">Connect &amp; Add Contact</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tactile Call Control Dock (preserves #call-bar, #call-status-pill, #btn-call-accept, #btn-call-hangup) -->
   <div id="call-bar">
-    <span id="call-status-pill" style="display:none;padding:6px 12px;border-radius:999px;background:rgba(12,18,16,0.88);border:1px solid rgba(16,185,129,0.45);color:#e6f2ec;font:600 12px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:0.02em;white-space:nowrap;backdrop-filter:blur(8px);transition:opacity 0.35s ease;">Calling…</span>
+    <span id="call-status-pill" style="display:none;padding:6px 11px;border-radius:999px;background:rgba(12,18,16,0.88);border:1px solid rgba(16,185,129,0.45);color:#e6f2ec;font:600 11.5px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:0.02em;white-space:nowrap;backdrop-filter:blur(8px);transition:opacity 0.35s ease;">Calling…</span>
+    <button id="btn-dock-mute" class="fn-dock-item" type="button" aria-label="Mute or unmute microphone">
+      <div class="fn-dock-box">
+        <svg viewBox="0 0 24 24"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>
+      </div>
+      <span id="lbl-dock-mute">Mute</span>
+    </button>
+    <button id="btn-dock-video" class="fn-dock-item" type="button" aria-label="Toggle camera video">
+      <div class="fn-dock-box">
+        <svg viewBox="0 0 24 24"><polygon points="23 7 16 12 23 17 23 7"></polygon><rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect></svg>
+      </div>
+      <span>Video</span>
+    </button>
+    <button id="btn-dock-share" class="fn-dock-item" type="button" aria-label="Share screen">
+      <div class="fn-dock-box">
+        <svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+      </div>
+      <span>Share</span>
+    </button>
+    <button id="btn-dock-record" class="fn-dock-item" type="button" aria-label="Record call to field log">
+      <div class="fn-dock-rec-ring"><div class="fn-dock-rec-inner"><div class="fn-dock-rec-core"></div></div></div>
+      <span>Record</span>
+    </button>
+    <button id="btn-dock-ai" class="fn-dock-item" type="button" aria-label="Toggle AI Notes companion">
+      <div class="fn-dock-box">
+        <svg viewBox="0 0 24 24"><path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z"></path></svg>
+      </div>
+      <span>AI Notes</span>
+    </button>
     <button id="btn-call-accept" class="icon-btn call-accept" style="display:none;flex-shrink:0;" aria-label="Accept incoming call">
       <svg viewBox="0 0 24 24">
         <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"></path>
       </svg>
     </button>
-    <button id="btn-call-hangup" class="icon-btn call-end" style="flex-shrink:0;" aria-label="End or decline call">
-      <svg viewBox="0 0 24 24">
-        <line x1="18" y1="6" x2="6" y2="18"></line>
-        <line x1="6" y1="6" x2="18" y2="18"></line>
-      </svg>
+    <button id="btn-call-hangup" class="fn-dock-end" style="flex-shrink:0;" aria-label="End or decline call">
+      <span>End Call</span>
     </button>
   </div>
   <div class="vignette"></div>
@@ -1179,6 +2026,16 @@
     </svg>
   </button>
   <div id="top-actions">
+    <button id="btn-contacts-toggle" class="icon-btn fn-btn-contacts-pill" aria-label="Toggle FieldNode Contacts" title="Contacts &amp; Calling (Cmd+K)">
+      <svg viewBox="0 0 24 24" style="width:16px;height:16px;">
+        <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+        <circle cx="9" cy="7" r="4"></circle>
+        <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
+        <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+      </svg>
+      <span>Contacts</span>
+      <span id="fn-pending-badge" class="fn-badge-count">0</span>
+    </button>
     <button id="btn-camera" class="icon-btn" aria-label="Turn off video signal" title="Turn off video signal (Camera)">
       <svg id="btn-camera-icon" viewBox="0 0 24 24">
         <polygon points="23 7 16 12 23 17 23 7"></polygon>
@@ -1551,17 +2408,18 @@
         mediaStream = null;
       }
       let videoConstraint = videoSignalOff ? false : { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } };
-      let audioConstraint = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+      let audioConstraint = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
       try {
         const devices = await navigator.mediaDevices.enumerateDevices();
         const isBuiltIn = (d) => /macbook|built-in|facetime|internal/i.test(d.label || '');
         const isContinuityOrVirtual = (d) => /iphone|ipad|blackhole|voicein|loopback|soundflower|virtual|zoomaudio|teams/i.test(d.label || '');
+        const isExternalHardware = (d) => !isBuiltIn(d) && !isContinuityOrVirtual(d);
         if (!videoSignalOff) {
           const cams = devices.filter((d) => d.kind === 'videoinput' && d.deviceId);
           const savedCam = selectedVideoDeviceId && cams.find((d) => d.deviceId === selectedVideoDeviceId);
           const preferredCam = (savedCam && !isContinuityOrVirtual(savedCam))
             ? savedCam
-            : (cams.find((d) => isBuiltIn(d)) || cams.find((d) => !isContinuityOrVirtual(d)) || savedCam || cams[0]);
+            : (cams.find((d) => isExternalHardware(d)) || cams.find((d) => isBuiltIn(d)) || savedCam || cams[0]);
           if (preferredCam) {
             selectedVideoDeviceId = preferredCam.deviceId;
             videoConstraint = { deviceId: { ideal: preferredCam.deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } };
@@ -1571,9 +2429,9 @@
         const savedMic = selectedPrimaryMicId && mics.find((d) => d.deviceId === selectedPrimaryMicId);
         const preferredMic = (savedMic && !isContinuityOrVirtual(savedMic))
           ? savedMic
-          : (mics.find((d) => isBuiltIn(d)) || mics.find((d) => !isContinuityOrVirtual(d)) || savedMic);
+          : (mics.find((d) => isExternalHardware(d)) || mics.find((d) => isBuiltIn(d)) || savedMic);
         if (preferredMic) {
-          audioConstraint = { deviceId: { ideal: preferredMic.deviceId }, echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+          audioConstraint = { deviceId: { ideal: preferredMic.deviceId }, echoCancellation: false, noiseSuppression: false, autoGainControl: false };
         }
       } catch (_) {}
       try {
@@ -1582,8 +2440,13 @@
           audio: audioConstraint
         });
       } catch (_) {
-        // Fallback to unconstrained default camera + mic (or audio-only when video signal is off)
-        mediaStream = await navigator.mediaDevices.getUserMedia({ video: !videoSignalOff, audio: true });
+        try {
+          // Fallback to unconstrained default camera + mic (or audio-only when video signal is off)
+          mediaStream = await navigator.mediaDevices.getUserMedia({ video: !videoSignalOff, audio: true });
+        } catch (_) {
+          // Clamshell / no-camera fallback: still acquire audio so recording & screen capture work
+          mediaStream = await navigator.mediaDevices.getUserMedia({ video: false, audio: true });
+        }
       }
       // Auto-recover only if the video track itself dies (ignore unrelated audio track disconnects)
       for (const track of mediaStream.getVideoTracks()) {
@@ -1667,8 +2530,8 @@
       try { localStorage.setItem('fieldlog_primary_mic', selectedPrimaryMicId); } catch (_) {}
       try {
         const audioConstraint = deviceId
-          ? { deviceId: { exact: deviceId }, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
-          : { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+          ? { deviceId: { exact: deviceId }, echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+          : { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
         const fresh = await navigator.mediaDevices.getUserMedia({ video: false, audio: audioConstraint });
         const newTrack = fresh.getAudioTracks()[0];
         if (!newTrack) return;
@@ -2424,6 +3287,9 @@
 
     window.__fieldlogSystemAudioState = function(st) {
       sysAudioState = Object.assign(sysAudioState, st || {});
+      if (typeof sysAudioState.outputIsOpenSpeaker === 'boolean') {
+        window.__fieldlogOutputIsOpenSpeaker = sysAudioState.outputIsOpenSpeaker;
+      }
       if (typeof sysAudioState.screenActive === 'boolean') {
         screenModeActive = sysAudioState.screenActive;
         updateScreenVisualState();
@@ -2897,8 +3763,15 @@
           recordedAudioSources.push(lbl);
           connectedMics++;
         }
-        if (callerInput && (!callerTrack || callerTrack.readyState !== 'live' || !connectedMics))
-          throw new Error('Two live inputs required');
+        if (callerInput && (!callerTrack || callerTrack.readyState !== 'live' || !connectedMics)) {
+          // Stale or disconnected phone-on-speaker device: fall back to normal mix instead of blocking recording
+          mixerCfg.callerInput = '';
+          saveMixerCfg();
+          if (callerTrack) {
+            try { callerTrack.stop(); } catch (_) {}
+          }
+          showAgentHud('Phone input unavailable — switched to normal mix', false, 3000);
+        }
         // Fallback to primary camera mic track if no explicit device streams opened
         if (connectedMics === 0 && camStream.getAudioTracks().length > 0) {
           const fallbackSrc = mixerCtx.createMediaStreamSource(new MediaStream(camStream.getAudioTracks()));
@@ -3062,15 +3935,16 @@
         ];
         return {
           stream: new MediaStream(combinedTracks),
-          audioMode: callerInput ? 'mic+caller' : useHeadphones ? 'mic+headphones' : (connectedMics > 1 ? 'multi-mic' : 'mic'),
+          audioMode: (mixerCfg.callerInput && callerTrack) ? 'mic+caller' : useHeadphones ? 'mic+headphones' : (connectedMics > 1 ? 'multi-mic' : 'mic'),
           audioSources: recordedAudioSources,
           videoBitrate: screenModeActive ? 8000000 : 1800000
         };
       } catch (_) {
         teardownRecordingMixer();
         if (callerInput) {
-          alert('Phone input unavailable. Enable two separate microphones or turn off Phone on speaker in the mixer.');
-          throw new Error('Phone input unavailable');
+          mixerCfg.callerInput = '';
+          saveMixerCfg();
+          showAgentHud('Phone input unavailable — switched to normal mix', false, 3000);
         }
         return {
           stream: camStream,
@@ -3084,7 +3958,16 @@
     // --- LONG-FORM STREAMING VIDEO FIELD LOG ---
     async function startRecording() {
       try {
-        const camStream = await ensureCamera();
+        let camStream;
+        try {
+          camStream = await ensureCamera();
+        } catch (camErr) {
+          if (screenModeActive) {
+            camStream = new MediaStream();
+          } else {
+            throw camErr;
+          }
+        }
         const { stream, audioMode, audioSources, videoBitrate } = await buildRecordingStream(camStream);
         const hasVideoTrack = stream.getVideoTracks().length > 0;
         const mimeType = hasVideoTrack ? pickVideoMime() : pickAudioMime();
@@ -3098,7 +3981,7 @@
             audio_sources: audioSources || []
           })
         });
-        if (!res.ok) throw new Error('create failed');
+        if (!res.ok) throw new Error(`create failed (${res.status})`);
         const manifest = await res.json();
         activeEntryId = manifest.entry_id;
 
@@ -3116,9 +3999,13 @@
         const recorderOpts = hasVideoTrack
           ? { mimeType, videoBitsPerSecond: videoBitrate || 1800000 }
           : (mimeType ? { mimeType } : undefined);
-        videoRecorder = recorderOpts
-          ? new MediaRecorder(stream, recorderOpts)
-          : new MediaRecorder(stream);
+        try {
+          videoRecorder = recorderOpts
+            ? new MediaRecorder(stream, recorderOpts)
+            : new MediaRecorder(stream);
+        } catch (_) {
+          videoRecorder = new MediaRecorder(stream);
+        }
 
         videoRecorder.ondataavailable = (ev) => {
           if (!ev.data || ev.data.size === 0 || !activeEntryId) return;
@@ -3147,8 +4034,10 @@
         setStatus('recording');
         chime(520, 0.1);
         if (captionsEnabled && !realtimePc) startLiveSpeechRec();
-      } catch (_) {
+      } catch (err) {
+        console.error('[FieldLog] startRecording failed:', err);
         setStatus('error');
+        showAgentHud(`Record failed: ${err?.message || err}`, true, 4000);
       }
     }
 
@@ -3415,9 +4304,10 @@
         const isVirtualMic = (d) => /blackhole|voicein|loopback|soundflower|virtual|zoomaudio|teams|iphone/i.test(d.label || '');
         const mics = devices.filter((d) => d.kind === 'audioinput' && d.deviceId);
         const savedMic = selectedPrimaryMicId && mics.find((d) => d.deviceId === selectedPrimaryMicId);
+        const isExternalMic = (d) => !isBuiltIn(d) && !isVirtualMic(d);
         const preferredMic = (savedMic && !isVirtualMic(savedMic))
           ? savedMic
-          : (mics.find((d) => isBuiltIn(d)) || mics.find((d) => !isVirtualMic(d)) || savedMic);
+          : (mics.find((d) => isExternalMic(d)) || mics.find((d) => isBuiltIn(d)) || savedMic);
         if (preferredMic) {
           audioConstraint = { deviceId: { ideal: preferredMic.deviceId }, echoCancellation: false, noiseSuppression: true, autoGainControl: true };
         }
@@ -3637,6 +4527,12 @@
           startedSpeaking = true;
           setVoiceUI('speaking');
           fetch('/api/voice/vad/reset', { method: 'POST' }).catch(() => {});
+          // Native CoreAudio mic bridge has no hardware AEC; only skip live mic barge-in
+          // when CoreAudio reports the default output is open built-in/HDMI speakers.
+          // Headphones / Bluetooth headsets (JBL, AirPods, wired, USB) keep full barge-in enabled!
+          if (hasNativeMicBridge() && window.__fieldlogOutputIsOpenSpeaker === true) {
+            return;
+          }
           const stream = hasNativeMicBridge() ? null : await ensureVoiceMicStream();
           if (myEpoch !== voiceTurnEpoch || !voiceSessionActive) return;
           await attachNeuralMicTap(stream, (prob) => {
@@ -4747,7 +5643,7 @@
     if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.windowDrag) {
       document.addEventListener('mousedown', (e) => {
         if (e.button !== 0) return;
-        if (e.target.closest('button, a, input, select, textarea, label, [role="slider"], [contenteditable="true"], .tile, #player-controls, #player-scrub, #vault-grid, #mixer-popover, .mixer-slider-row, .rotary-knob, .voice-knob-panel, #call-bar')) return;
+        if (e.target.closest('button, a, input, select, textarea, label, [role="slider"], [contenteditable="true"], .tile, #player-controls, #player-scrub, #vault-grid, #mixer-popover, .mixer-slider-row, .rotary-knob, .voice-knob-panel, #call-bar, #contacts-rail, #add-contact-modal, #incoming-call-card, #call-hud-pill')) return;
         window.webkit.messageHandlers.windowDrag.postMessage({});
       });
     }
@@ -4841,6 +5737,9 @@
           }, 360);
         }, 2500);
       }
+      if (typeof window.__fnSyncCallHud === 'function') {
+        window.__fnSyncCallHud(text, isError);
+      }
     }
 
     async function flushPendingRemoteIce(pc, callId) {
@@ -4893,6 +5792,9 @@
           for (const p of list) {
             if (p && p.node_id) knownPeersMap.set(p.node_id.toLowerCase(), p);
           }
+        }
+        if (typeof window.__fnRenderContacts === 'function') {
+          window.__fnRenderContacts();
         }
       } catch (_) {}
     }
@@ -5248,6 +6150,8 @@
         }
         pendingIncomingOffer = null;
         btnCallAccept.style.display = 'none';
+        if (typeof window.__fnHideIncomingCard === 'function') window.__fnHideIncomingCard();
+        activeAudioOnly = !!audioOnly;
         setCallStatus('Connecting…');
 
         let stream;
@@ -5336,6 +6240,9 @@
       document.body.classList.remove('remote-call-active');
       preview.classList.remove('pip');
       btnCallAccept.style.display = 'none';
+      if (typeof window.__fnHideIncomingCard === 'function') window.__fnHideIncomingCard();
+      if (typeof window.__fnSyncCallHud === 'function') window.__fnSyncCallHud('', false);
+      if (typeof window.__fnRenderContacts === 'function') window.__fnRenderContacts();
       if (reasonText) {
         callBar.classList.add('open');
         setCallStatus(reasonText, true);
@@ -5388,6 +6295,9 @@
           ? `Incoming (unverified ${env.from_id.slice(0, 8)})`
           : `Incoming call from ${activePeerName}`;
         setCallStatus(label);
+        if (typeof window.__fnShowIncomingCard === 'function') {
+          window.__fnShowIncomingCard(activePeerName, env.peer_accepted !== false);
+        }
         chime(720, 0.14, 0.07);
         if (window.webkit?.messageHandlers?.notifyIncomingCall) {
           window.webkit.messageHandlers.notifyIncomingCall.postMessage({
@@ -5611,6 +6521,579 @@
         };
       } catch (_) {}
     }
+
+    // FieldNode Contacts & Calling UI Controller (Sidebar, Easy Username Sharing, Tactile Dock, Incoming Card)
+    (function initFieldNodeContactsUI() {
+      const rail = document.getElementById('contacts-rail');
+      const btnToggle = document.getElementById('btn-contacts-toggle');
+      const btnCloseRail = document.getElementById('btn-close-contacts-rail');
+      const btnOpenAdd = document.getElementById('btn-open-add-contact');
+      const btnShareSelf = document.getElementById('btn-share-self-invite');
+      const btnEditSelf = document.getElementById('btn-edit-self-name');
+      const searchInput = document.getElementById('fn-contacts-search');
+      const listEl = document.getElementById('fn-contacts-list');
+      const pendingBadge = document.getElementById('fn-pending-badge');
+      const selfNameEl = document.getElementById('fn-self-display-name');
+      const selfSubEl = document.getElementById('fn-self-sub');
+
+      const modal = document.getElementById('add-contact-modal');
+      const btnCloseModal = document.getElementById('btn-close-add-modal');
+      const modalUsername = document.getElementById('fn-modal-username');
+      const btnSaveUsername = document.getElementById('btn-save-modal-username');
+      const tabShare = document.getElementById('tab-share-invite');
+      const tabEnter = document.getElementById('tab-enter-code');
+      const paneShare = document.getElementById('pane-share-invite');
+      const paneEnter = document.getElementById('pane-enter-code');
+      const shareQr = document.getElementById('fn-share-qr');
+      const shareCodeBox = document.getElementById('fn-share-code-box');
+      const shareStatus = document.getElementById('fn-share-status');
+      const btnCopyLink = document.getElementById('btn-copy-invite-link');
+      const btnCopyMsg = document.getElementById('btn-copy-invite-msg');
+
+      const joinInput = document.getElementById('fn-join-code-input');
+      const btnResolve = document.getElementById('btn-resolve-invite');
+      const joinFeedback = document.getElementById('fn-join-feedback');
+      const joinResult = document.getElementById('fn-join-result');
+      const joinAvatar = document.getElementById('fn-join-avatar');
+      const joinName = document.getElementById('fn-join-name');
+      const joinFp = document.getElementById('fn-join-fp');
+      const joinActions = document.getElementById('fn-join-actions');
+
+      const callHud = document.getElementById('call-hud-pill');
+      const hudPeerName = document.getElementById('fn-hud-peer-name');
+      const hudMeta = document.getElementById('fn-hud-meta');
+      const audioStage = document.getElementById('audio-call-stage');
+      const audioAvatar = document.getElementById('fn-audio-avatar');
+      const audioPeerName = document.getElementById('fn-audio-peer-name');
+      const audioPeerSub = document.getElementById('fn-audio-peer-sub');
+
+      const incCard = document.getElementById('incoming-call-card');
+      const incAvatar = document.getElementById('fn-inc-avatar');
+      const incName = document.getElementById('fn-inc-name');
+      const incSub = document.getElementById('fn-inc-sub');
+      const btnIncVideo = document.getElementById('btn-inc-accept-video');
+      const btnIncVoice = document.getElementById('btn-inc-accept-voice');
+      const btnIncDecline = document.getElementById('btn-inc-decline');
+
+      const btnDockMute = document.getElementById('btn-dock-mute');
+      const lblDockMute = document.getElementById('lbl-dock-mute');
+      const btnDockVideo = document.getElementById('btn-dock-video');
+      const btnDockShare = document.getElementById('btn-dock-share');
+      const btnDockRecord = document.getElementById('btn-dock-record');
+      const btnDockAi = document.getElementById('btn-dock-ai');
+
+      let myDisplayName = '';
+      let cachedInvite = null;
+      let resolvedInvite = null;
+      let callMicMuted = false;
+
+      function initials(name) {
+        const parts = String(name || 'FN').trim().split(/\s+/).filter(Boolean);
+        if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+        return (parts[0] || 'FN').slice(0, 2).toUpperCase();
+      }
+
+      function escapeHtml(s) {
+        return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      }
+
+      function relativeTime(iso) {
+        if (!iso) return '';
+        const diff = Math.max(0, Date.now() - new Date(iso).getTime());
+        const mins = Math.floor(diff / 60000);
+        if (mins < 2) return 'Just now';
+        if (mins < 60) return `${mins}m ago`;
+        const hrs = Math.floor(mins / 60);
+        if (hrs < 24) return `${hrs}h ago`;
+        const days = Math.floor(hrs / 24);
+        return days === 1 ? 'Yesterday' : `${days}d ago`;
+      }
+
+      function renderVisualQr(seedStr) {
+        const n = 15;
+        let h = 2166136261;
+        const s = String(seedStr || 'fieldnode');
+        for (let i = 0; i < s.length; i++) {
+          h ^= s.charCodeAt(i);
+          h = Math.imul(h, 16777619);
+        }
+        const cells = [];
+        const isFinder = (r, c) =>
+          (r < 4 && c < 4) || (r < 4 && c >= n - 4) || (r >= n - 4 && c < 4);
+        for (let r = 0; r < n; r++) {
+          for (let c = 0; c < n; c++) {
+            if (isFinder(r, c)) continue;
+            if (r >= 6 && r <= 8 && c >= 6 && c <= 8) continue;
+            h ^= (r * 31 + c * 17);
+            h = Math.imul(h, 16777619);
+            if ((h >>> 28) & 1) {
+              cells.push(`<rect x="${c * 10}" y="${r * 10}" width="9" height="9" rx="2" fill="#070908"/>`);
+            }
+          }
+        }
+        return `<svg viewBox="0 0 150 150" width="140" height="140" xmlns="http://www.w3.org/2000/svg">
+          <rect x="0" y="0" width="38" height="38" rx="6" fill="#070908"/><rect x="8" y="8" width="22" height="22" rx="3" fill="#f4f7f5"/><rect x="13" y="13" width="12" height="12" rx="2" fill="#070908"/>
+          <rect x="112" y="0" width="38" height="38" rx="6" fill="#070908"/><rect x="120" y="8" width="22" height="22" rx="3" fill="#f4f7f5"/><rect x="125" y="13" width="12" height="12" rx="2" fill="#070908"/>
+          <rect x="0" y="112" width="38" height="38" rx="6" fill="#070908"/><rect x="8" y="120" width="22" height="22" rx="3" fill="#f4f7f5"/><rect x="13" y="125" width="12" height="12" rx="2" fill="#070908"/>
+          ${cells.join('')}
+          <defs><linearGradient id="fnqrg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#ffef24"/><stop offset="50%" stop-color="#ff1555"/><stop offset="100%" stop-color="#424aff"/></linearGradient></defs>
+          <rect x="61" y="61" width="28" height="28" rx="7" fill="url(#fnqrg)"/>
+        </svg>`;
+      }
+
+      function setRailOpen(open) {
+        if (!rail) return;
+        rail.classList.toggle('open', open);
+        document.body.classList.toggle('contacts-open', open);
+        try { localStorage.setItem('fn_contacts_rail_open', open ? '1' : '0'); } catch (_) {}
+      }
+
+      async function loadMyProfile() {
+        try {
+          const r = await localApiFetch('/api/profile');
+          if (!r.ok) return;
+          const prof = await r.json();
+          myDisplayName = (prof.display_name || '').trim();
+          if (selfNameEl) selfNameEl.textContent = myDisplayName || 'Set your username';
+          if (selfSubEl) selfSubEl.textContent = myDisplayName ? 'Online · Share invite to connect' : 'Tap Edit to set your username';
+          if (modalUsername && document.activeElement !== modalUsername) {
+            modalUsername.value = myDisplayName;
+          }
+        } catch (_) {}
+      }
+
+      async function saveMyProfile(name) {
+        const clean = String(name || '').trim();
+        if (!clean) return false;
+        const r = await localApiFetch('/api/profile', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ display_name: clean })
+        });
+        if (r.ok) {
+          myDisplayName = clean;
+          if (selfNameEl) selfNameEl.textContent = clean;
+          if (selfSubEl) selfSubEl.textContent = 'Online · Share invite to connect';
+          cachedInvite = null;
+          return true;
+        }
+        return false;
+      }
+
+      async function ensureFreshInvite(force = false) {
+        if (!paneShare) return;
+        const typedName = (modalUsername?.value || '').trim();
+        if (typedName && typedName !== myDisplayName) {
+          await saveMyProfile(typedName);
+        }
+        if (!myDisplayName) {
+          shareCodeBox.textContent = 'ENTER USERNAME ABOVE';
+          shareQr.innerHTML = renderVisualQr('fieldnode-setup');
+          shareStatus.textContent = 'Enter your username above, then click Save to generate your invite.';
+          if (modalUsername) modalUsername.focus();
+          return;
+        }
+        if (cachedInvite && !force) return;
+        shareCodeBox.textContent = 'Generating…';
+        shareStatus.textContent = `Creating signed invite for ${myDisplayName}…`;
+        try {
+          const r = await localApiFetch('/api/pair-invites/create', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ display_name: myDisplayName })
+          });
+          if (!r.ok) {
+            const msg = await r.text().catch(() => 'Could not create invite');
+            shareCodeBox.textContent = 'RETRY';
+            shareStatus.textContent = msg;
+            return;
+          }
+          cachedInvite = await r.json();
+          shareCodeBox.textContent = cachedInvite.short_code_formatted || cachedInvite.short_code || 'READY';
+          shareQr.innerHTML = renderVisualQr(cachedInvite.url || cachedInvite.token);
+          shareStatus.textContent = `Sharing as ${myDisplayName} · Expires in 24h · Ed25519 Signed`;
+        } catch (err) {
+          shareCodeBox.textContent = 'OFFLINE';
+          shareStatus.textContent = 'Could not reach calling service — retry in a moment.';
+        }
+      }
+
+      function switchModalTab(mode) {
+        const isShare = mode === 'share';
+        tabShare.classList.toggle('active', isShare);
+        tabEnter.classList.toggle('active', !isShare);
+        paneShare.style.display = isShare ? 'block' : 'none';
+        paneEnter.style.display = isShare ? 'none' : 'block';
+        if (isShare) {
+          ensureFreshInvite(false);
+        } else if (joinInput) {
+          setTimeout(() => joinInput.focus(), 40);
+        }
+      }
+
+      function openAddModal(mode = 'share', focusName = false) {
+        if (!modal) return;
+        modal.classList.add('open');
+        if (modalUsername) modalUsername.value = myDisplayName;
+        switchModalTab(mode);
+        if (focusName && modalUsername) {
+          setTimeout(() => { modalUsername.focus(); modalUsername.select(); }, 50);
+        }
+      }
+
+      function closeAddModal() {
+        if (modal) modal.classList.remove('open');
+      }
+
+      function renderContacts() {
+        if (!listEl) return;
+        const q = (searchInput?.value || '').trim().toLowerCase();
+        const peers = Array.from(knownPeersMap.values());
+        const pendingIncoming = peers.filter((p) => p.status === 'pending_incoming');
+        const pendingOutgoing = peers.filter((p) => p.status === 'pending_outgoing');
+        const accepted = peers.filter((p) => !p.status || p.status === 'accepted');
+
+        if (pendingBadge) {
+          pendingBadge.textContent = String(pendingIncoming.length);
+          pendingBadge.classList.toggle('show', pendingIncoming.length > 0);
+        }
+
+        const matches = (p) => {
+          if (!q) return true;
+          const nm = (p.display_name || '').toLowerCase();
+          const nid = (p.node_id || '').toLowerCase();
+          return nm.includes(q) || nid.includes(q);
+        };
+
+        const filteredAccepted = accepted.filter(matches).sort((a, b) => {
+          const aActive = activePeerId && a.node_id.toLowerCase() === activePeerId.toLowerCase() ? 1 : 0;
+          const bActive = activePeerId && b.node_id.toLowerCase() === activePeerId.toLowerCase() ? 1 : 0;
+          if (aActive !== bActive) return bActive - aActive;
+          const at = a.last_called_at ? new Date(a.last_called_at).getTime() : 0;
+          const bt = b.last_called_at ? new Date(b.last_called_at).getTime() : 0;
+          if (at !== bt) return bt - at;
+          return (a.display_name || a.node_id).localeCompare(b.display_name || b.node_id);
+        });
+
+        let html = '';
+
+        if (pendingIncoming.length > 0) {
+          html += `<div class="fn-sec-label">INVITE REQUESTS (${pendingIncoming.length})</div>`;
+          for (const p of pendingIncoming) {
+            const name = escapeHtml(p.display_name || ('Node ' + p.node_id.slice(0, 6)));
+            html += `
+              <div class="fn-pending-card" data-peer="${escapeHtml(p.node_id)}">
+                <div style="font-size:13px;font-weight:600;color:#e6efe9;">${name} wants to connect</div>
+                <div style="font-size:11.5px;color:#9cb0a4;margin-top:2px;">Accept to start voice &amp; video calls.</div>
+                <div class="fn-pending-actions">
+                  <button type="button" class="fn-act-accept" data-peer="${escapeHtml(p.node_id)}" data-name="${name}" style="background:#10b981;color:#070908;border:0;">Accept</button>
+                  <button type="button" class="fn-act-decline" data-peer="${escapeHtml(p.node_id)}" style="background:transparent;color:#d1ddd6;border:1px solid rgba(255,255,255,0.14);">Decline</button>
+                </div>
+              </div>`;
+          }
+        }
+
+        const recentCalled = filteredAccepted.filter((p) => p.last_called_at);
+        const others = filteredAccepted.filter((p) => !p.last_called_at);
+
+        const renderRow = (p) => {
+          const isInCall = Boolean(activePeerId && p.node_id.toLowerCase() === activePeerId.toLowerCase() && (activePc || callBar.classList.contains('open')));
+          const displayName = p.display_name || ('Contact ' + p.node_id.slice(0, 6));
+          const subText = isInCall
+            ? (activeMediaFlowing ? `In Call · ${formatCallDuration(Date.now() - callStartedAtMs)}` : (callStatusPill?.textContent || 'Calling…'))
+            : (p.last_called_at ? `Last call · ${relativeTime(p.last_called_at)}` : 'Ready to call');
+          return `
+            <div class="fn-contact-row${isInCall ? ' in-call' : ''}" data-peer="${escapeHtml(p.node_id)}">
+              <div class="fn-avatar">
+                ${escapeHtml(initials(displayName))}
+                <span class="fn-presence-dot${isInCall || p.last_called_at ? '' : ' muted'}"></span>
+              </div>
+              <div class="fn-contact-meta">
+                <div class="fn-contact-name">
+                  <span>${escapeHtml(displayName)}</span>
+                  <span class="fn-verified-check" title="Ed25519 Verified Contact">✓</span>
+                </div>
+                <div class="fn-contact-sub">${escapeHtml(subText)}</div>
+              </div>
+              <div class="fn-row-actions">
+                <button class="fn-call-mini fn-call-voice" type="button" data-peer="${escapeHtml(p.node_id)}" title="Voice call ${escapeHtml(displayName)}" aria-label="Voice call ${escapeHtml(displayName)}">
+                  <svg viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
+                </button>
+                <button class="fn-call-mini fn-call-video" type="button" data-peer="${escapeHtml(p.node_id)}" title="Video call ${escapeHtml(displayName)}" aria-label="Video call ${escapeHtml(displayName)}">
+                  <svg viewBox="0 0 24 24"><polygon points="23 7 16 12 23 17 23 7"></polygon><rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect></svg>
+                </button>
+              </div>
+            </div>`;
+        };
+
+        if (recentCalled.length > 0) {
+          html += `<div class="fn-sec-label">RECENT CALLS</div>` + recentCalled.map(renderRow).join('');
+        }
+        if (others.length > 0) {
+          html += `<div class="fn-sec-label">CONTACTS</div>` + others.map(renderRow).join('');
+        }
+        if (pendingOutgoing.length > 0) {
+          html += `<div class="fn-sec-label">WAITING FOR ACCEPTANCE</div>`;
+          for (const p of pendingOutgoing.filter(matches)) {
+            const name = escapeHtml(p.display_name || ('Contact ' + p.node_id.slice(0, 6)));
+            html += `
+              <div class="fn-contact-row" style="opacity:0.75;">
+                <div class="fn-avatar">${escapeHtml(initials(name))}</div>
+                <div class="fn-contact-meta">
+                  <div class="fn-contact-name"><span>${name}</span></div>
+                  <div class="fn-contact-sub">Invite sent · waiting for accept</div>
+                </div>
+              </div>`;
+          }
+        }
+
+        if (!html) {
+          html = `
+            <div class="fn-empty-contacts">
+              <div style="font-size:14px;font-weight:600;color:#e6efe9;margin-bottom:6px;">No contacts yet</div>
+              <div>Share your username invite code or paste a friend's code to connect in seconds.</div>
+              <button type="button" id="btn-empty-add" class="fn-btn-add" style="margin-top:12px;">+ Share or Add Contact</button>
+            </div>`;
+        }
+
+        listEl.innerHTML = html;
+
+        const emptyBtn = listEl.querySelector('#btn-empty-add');
+        if (emptyBtn) emptyBtn.onclick = () => openAddModal('share');
+
+        listEl.querySelectorAll('.fn-call-voice').forEach((btn) => {
+          btn.onclick = () => startOutgoingCall(btn.dataset.peer, null, true);
+        });
+        listEl.querySelectorAll('.fn-call-video').forEach((btn) => {
+          btn.onclick = () => startOutgoingCall(btn.dataset.peer, null, false);
+        });
+        listEl.querySelectorAll('.fn-act-accept').forEach((btn) => {
+          btn.onclick = async () => {
+            btn.disabled = true;
+            btn.textContent = 'Accepting…';
+            await localApiFetch(`/api/peers/${encodeURIComponent(btn.dataset.peer)}/respond`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'accept', display_name: btn.dataset.name })
+            }).catch(() => {});
+            refreshKnownPeers();
+          };
+        });
+        listEl.querySelectorAll('.fn-act-decline').forEach((btn) => {
+          btn.onclick = async () => {
+            await localApiFetch(`/api/peers/${encodeURIComponent(btn.dataset.peer)}/respond`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'decline' })
+            }).catch(() => {});
+            refreshKnownPeers();
+          };
+        });
+      }
+
+      window.__fnRenderContacts = renderContacts;
+
+      window.__fnSyncCallHud = (statusText, isError) => {
+        const active = Boolean(activePc || pendingIncomingOffer || (callBar && callBar.classList.contains('open') && statusText));
+        if (callHud) {
+          callHud.classList.toggle('open', active && !pendingIncomingOffer);
+          if (hudPeerName) hudPeerName.textContent = activePeerName || 'FieldNode Call';
+          if (hudMeta) {
+            hudMeta.textContent = statusText ? `${statusText}  ·  E2E` : 'Connected  ·  E2E';
+            hudMeta.style.color = isError ? '#fca5a5' : '#a7f3d0';
+          }
+        }
+        if (audioStage) {
+          const showAudioStage = Boolean(activePc && activeAudioOnly);
+          audioStage.classList.toggle('active', showAudioStage);
+          if (showAudioStage) {
+            if (audioAvatar) audioAvatar.textContent = initials(activePeerName);
+            if (audioPeerName) audioPeerName.textContent = activePeerName || 'Voice Call';
+            if (audioPeerSub) audioPeerSub.textContent = `${statusText || 'Connected'} · E2E Encrypted`;
+          }
+        }
+        if (activePeerId) renderContacts();
+      };
+
+      window.__fnShowIncomingCard = (callerName, isVerified) => {
+        if (!incCard) return;
+        if (incAvatar) incAvatar.textContent = initials(callerName);
+        if (incName) incName.textContent = `${callerName || 'Caller'}${isVerified ? ' ✓' : ''}`;
+        if (incSub) incSub.textContent = isVerified ? 'Verified FieldNode Contact · Direct P2P' : 'Unverified Peer · Accept adds to Contacts';
+        incCard.classList.add('open');
+      };
+
+      window.__fnHideIncomingCard = () => {
+        if (incCard) incCard.classList.remove('open');
+      };
+
+      // Wire buttons
+      if (btnToggle) btnToggle.onclick = () => setRailOpen(!rail.classList.contains('open'));
+      if (btnCloseRail) btnCloseRail.onclick = () => setRailOpen(false);
+      if (btnOpenAdd) btnOpenAdd.onclick = () => openAddModal('share');
+      if (btnShareSelf) btnShareSelf.onclick = () => openAddModal('share');
+      if (btnEditSelf) btnEditSelf.onclick = () => openAddModal('share', true);
+      if (btnCloseModal) btnCloseModal.onclick = closeAddModal;
+      if (modal) modal.addEventListener('click', (e) => { if (e.target === modal) closeAddModal(); });
+      if (searchInput) searchInput.addEventListener('input', renderContacts);
+
+      if (tabShare) tabShare.onclick = () => switchModalTab('share');
+      if (tabEnter) tabEnter.onclick = () => switchModalTab('enter');
+
+      if (btnSaveUsername) {
+        btnSaveUsername.onclick = async () => {
+          const val = (modalUsername?.value || '').trim();
+          if (!val) return;
+          btnSaveUsername.textContent = 'Saving…';
+          const ok = await saveMyProfile(val);
+          btnSaveUsername.textContent = ok ? 'Saved ✓' : 'Save';
+          setTimeout(() => { btnSaveUsername.textContent = 'Save'; }, 1400);
+          if (ok && paneShare.style.display !== 'none') ensureFreshInvite(true);
+        };
+      }
+
+      if (btnCopyLink) {
+        btnCopyLink.onclick = async () => {
+          await ensureFreshInvite(false);
+          if (!cachedInvite || !cachedInvite.url) return;
+          try { await navigator.clipboard.writeText(cachedInvite.url); } catch (_) {}
+          btnCopyLink.textContent = 'Copied Link ✓';
+          setTimeout(() => { btnCopyLink.textContent = 'Copy Invite Link'; }, 1800);
+        };
+      }
+
+      if (btnCopyMsg) {
+        btnCopyMsg.onclick = async () => {
+          await ensureFreshInvite(false);
+          if (!cachedInvite || !cachedInvite.share_text) return;
+          try { await navigator.clipboard.writeText(cachedInvite.share_text); } catch (_) {}
+          btnCopyMsg.textContent = 'Copied ✓';
+          setTimeout(() => { btnCopyMsg.textContent = 'Copy Message'; }, 1800);
+        };
+      }
+
+      async function doResolveFriendCode() {
+        const raw = (joinInput?.value || '').trim();
+        joinFeedback.textContent = '';
+        joinResult.style.display = 'none';
+        resolvedInvite = null;
+        if (!raw) {
+          joinFeedback.textContent = 'Paste a 6-character code or invite link first.';
+          return;
+        }
+        // Save username automatically if typed so request carries a real name
+        const typedName = (modalUsername?.value || '').trim();
+        if (typedName && typedName !== myDisplayName) await saveMyProfile(typedName);
+
+        btnResolve.disabled = true;
+        btnResolve.textContent = '…';
+        try {
+          const r = await localApiFetch('/api/pair-invites/resolve', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token_or_code: raw })
+          });
+          if (!r.ok) {
+            joinFeedback.textContent = await r.text().catch(() => 'Invite code not found or expired.');
+            return;
+          }
+          resolvedInvite = await r.json();
+          joinAvatar.textContent = initials(resolvedInvite.inviter_display_name);
+          joinName.textContent = `${resolvedInvite.inviter_display_name} ✓`;
+          joinFp.textContent = `Verified · ${resolvedInvite.inviter_fingerprint || 'Ed25519'}`;
+          joinActions.innerHTML = `<button id="btn-confirm-connect" class="fn-inc-btn-primary" type="button" style="flex:1;">Connect &amp; Add Contact</button>`;
+          joinResult.style.display = 'block';
+
+          joinActions.querySelector('#btn-confirm-connect').onclick = async (ev) => {
+            const btn = ev.currentTarget;
+            btn.disabled = true;
+            btn.textContent = 'Connecting…';
+            try {
+              const reqResp = await localApiFetch('/api/peers/request', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  node_id: resolvedInvite.inviter_node_id,
+                  display_name: resolvedInvite.inviter_display_name,
+                  invite_token: resolvedInvite.token
+                })
+              });
+              if (!reqResp.ok) {
+                joinFeedback.textContent = await reqResp.text().catch(() => 'Could not connect.');
+                btn.disabled = false;
+                btn.textContent = 'Connect & Add Contact';
+                return;
+              }
+              await refreshKnownPeers();
+              const peerId = resolvedInvite.inviter_node_id;
+              const peerNm = escapeHtml(resolvedInvite.inviter_display_name);
+              joinActions.innerHTML = `
+                <button id="btn-post-call-video" class="fn-inc-btn-primary" type="button" style="flex:1;">Video Call ${peerNm}</button>
+                <button id="btn-post-call-voice" class="fn-inc-btn-voice" type="button">Voice</button>`;
+              joinActions.querySelector('#btn-post-call-video').onclick = () => {
+                closeAddModal();
+                startOutgoingCall(peerId, null, false);
+              };
+              joinActions.querySelector('#btn-post-call-voice').onclick = () => {
+                closeAddModal();
+                startOutgoingCall(peerId, null, true);
+              };
+            } catch (e) {
+              joinFeedback.textContent = 'Connection error: ' + (e?.message || e);
+            }
+          };
+        } catch (err) {
+          joinFeedback.textContent = 'Could not verify invite: ' + (err?.message || err);
+        } finally {
+          btnResolve.disabled = false;
+          btnResolve.textContent = 'Find';
+        }
+      }
+
+      if (btnResolve) btnResolve.onclick = doResolveFriendCode;
+      if (joinInput) joinInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') doResolveFriendCode(); });
+
+      if (btnIncVideo) btnIncVideo.onclick = () => acceptIncomingCall(false);
+      if (btnIncVoice) btnIncVoice.onclick = () => acceptIncomingCall(true);
+      if (btnIncDecline) btnIncDecline.onclick = () => endActiveCall(true);
+
+      // Tactile Call Dock controls
+      if (btnDockMute) {
+        btnDockMute.onclick = () => {
+          callMicMuted = !callMicMuted;
+          if (activePc) {
+            activePc.getSenders().forEach((s) => {
+              if (s.track && s.track.kind === 'audio') s.track.enabled = !callMicMuted;
+            });
+          }
+          btnDockMute.classList.toggle('muted', callMicMuted);
+          if (lblDockMute) lblDockMute.textContent = callMicMuted ? 'Unmute' : 'Mute';
+        };
+      }
+      if (btnDockVideo) btnDockVideo.onclick = () => { const b = document.getElementById('btn-camera'); if (b) b.click(); };
+      if (btnDockShare) btnDockShare.onclick = () => { const b = document.getElementById('btn-screen'); if (b) b.click(); };
+      if (btnDockRecord) btnDockRecord.onclick = () => { const b = document.getElementById('btn-record'); if (b) b.click(); };
+      if (btnDockAi) btnDockAi.onclick = () => { const b = document.getElementById('btn-voice'); if (b) b.click(); };
+
+      // Keyboard shortcuts: Cmd/Ctrl+K opens Contacts search, Esc closes modal
+      document.addEventListener('keydown', (e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+          e.preventDefault();
+          setRailOpen(true);
+          if (searchInput) setTimeout(() => searchInput.focus(), 80);
+        } else if (e.key === 'Escape' && modal && modal.classList.contains('open')) {
+          closeAddModal();
+        }
+      });
+
+      // Default open on wide desktop unless user explicitly collapsed it
+      const savedPref = localStorage.getItem('fn_contacts_rail_open');
+      if (savedPref === '1' || (savedPref === null && window.innerWidth >= 1080)) {
+        setRailOpen(true);
+      }
+      loadMyProfile();
+      refreshKnownPeers();
+    })();
 
     // Genie auto-hide dock controller
     (function setupGenieDock() {

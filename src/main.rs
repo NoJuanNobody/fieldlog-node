@@ -1973,6 +1973,8 @@ async fn signal_sign_and_send(
     if to_id == state.signal.node_id() {
         return Err((StatusCode::BAD_REQUEST, "That's your own Mac.".to_string()));
     }
+    let kind_for_recent = req.kind.clone();
+    let to_id_for_recent = to_id.clone();
     let env = state
         .signal
         .send_signed(
@@ -1985,6 +1987,10 @@ async fn signal_sign_and_send(
         )
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+
+    if kind_for_recent == "offer" || kind_for_recent == "answer" {
+        let _ = state.signal.mark_peer_called(&to_id_for_recent).await;
+    }
 
     Ok(Json(env))
 }
@@ -2311,6 +2317,31 @@ async fn local_create_pair_invite(
     })))
 }
 
+fn extract_invite_token_or_code(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(idx) = trimmed.find("/p/") {
+        let after = &trimmed[idx + 3..];
+        let tok: String = after
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        if !tok.is_empty() {
+            return tok;
+        }
+    }
+    if let Some(idx) = trimmed.to_ascii_lowercase().find("code:") {
+        let after = trimmed[idx + 5..].trim_start();
+        let code: String = after
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .collect();
+        if !code.is_empty() {
+            return code;
+        }
+    }
+    trimmed.to_string()
+}
+
 /// Local node: resolve an invite token or 6-char code from the relay and cryptographically verify
 /// the inviter's Ed25519 signature before showing the Consent Sheet.
 async fn local_resolve_pair_invite(
@@ -2319,7 +2350,8 @@ async fn local_resolve_pair_invite(
     Json(req): Json<LocalResolveInviteReq>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
     state.require_local_token(&headers, None)?;
-    let query = req.token_or_code.trim();
+    let extracted = extract_invite_token_or_code(&req.token_or_code);
+    let query = extracted.trim();
     if query.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "Enter an invite code or token".to_string()));
     }
