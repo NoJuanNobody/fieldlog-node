@@ -10,6 +10,7 @@ mod signal;
 mod skydive;
 mod social;
 mod store;
+mod telemetry;
 mod vad;
 mod voice;
 
@@ -24,8 +25,9 @@ use axum::{
     body::{Body, Bytes},
     extract::{
         ws::{Message as AxumWsMsg, WebSocket, WebSocketUpgrade},
-        DefaultBodyLimit, Path as AxumPath, Query, State,
+        DefaultBodyLimit, MatchedPath, Path as AxumPath, Query, Request, State,
     },
+    middleware::{self, Next},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{
         sse::{Event, KeepAlive, Sse},
@@ -65,6 +67,8 @@ const XTERM_FIT_JS: &str = include_str!("../web/vendor/addon-fit.min.js");
 const INVITE_HTML: &str = include_str!("../web/invite.html");
 const PAIR_HTML: &str = include_str!("../web/pair.html");
 const AUDIO_HTML: &str = include_str!("../web/audio.html");
+const TELEMETRY_HTML: &str = include_str!("../web/telemetry.html");
+const SKYDIVE_HTML: &str = include_str!("../web/skydive.html");
 
 struct AppState {
     store: Arc<CasStore>,
@@ -82,6 +86,8 @@ struct AppState {
     public_url: String,
     is_cloud_server: bool,
     audio_router: SharedAudioRouter,
+    telemetry: Arc<telemetry::Telemetry>,
+    skydive: Arc<skydive::service::SkydiveService>,
 }
 
 impl AppState {
@@ -412,6 +418,25 @@ async fn main() -> anyhow::Result<()> {
 
     let _processes = proc_supervisor::ProcessSupervisor::init_global(&data_dir);
 
+    // Local-first telemetry: OFF unless opted in (dashboard toggle or
+    // FIELDLOG_TELEMETRY=local); FIELDLOG_TELEMETRY=off is a kill switch.
+    let telemetry = Arc::new(telemetry::Telemetry::open(&data_dir));
+    telemetry.record_app_start();
+
+    // Skydive control: dry-run by default; live stays armed across sessions
+    // once enabled (FIELDLOG_SKYDIVE=live or persisted dashboard setting).
+    // Never available on the cloud server.
+    let skydive = Arc::new(skydive::service::SkydiveService::open(
+        &data_dir,
+        !is_cloud_server,
+    ));
+    if skydive.mode() == skydive::service::SkydiveMode::Live {
+        tracing::warn!(
+            "skydive live execution is ARMED (persistent setting); SafetyGate \
+             confirmations, double-Escape kill switch, and human-input takeover apply"
+        );
+    }
+
     let state = Arc::new(AppState {
         store,
         voice,
@@ -428,6 +453,8 @@ async fn main() -> anyhow::Result<()> {
         public_url: public_url.clone(),
         is_cloud_server,
         audio_router: new_shared_audio_router(),
+        telemetry,
+        skydive,
     });
 
     // Local Mac node: spawn single authoritative background signal poller (eliminates duplicate-pane mailbox stealing)
@@ -466,6 +493,19 @@ async fn main() -> anyhow::Result<()> {
         .route("/favicon.ico", get(serve_favicon))
         .route("/signal-bloom.png", get(serve_favicon))
         .route("/dashboard", get(serve_dashboard))
+        .route("/telemetry", get(serve_telemetry))
+        .route("/api/telemetry/summary", get(telemetry_summary))
+        .route("/api/telemetry/settings", post(telemetry_settings))
+        .route("/api/telemetry/export", get(telemetry_export))
+        .route("/api/telemetry/events", delete(telemetry_purge))
+        .route("/skydive", get(serve_skydive))
+        .route("/api/skydive/status", get(skydive_status))
+        .route("/api/skydive/command", post(skydive_command))
+        .route("/api/skydive/mode", post(skydive_mode))
+        .route("/api/skydive/approvals", get(skydive_approvals))
+        .route("/api/skydive/approvals/{id}/approve", post(skydive_approve))
+        .route("/api/skydive/approvals/{id}/deny", post(skydive_deny))
+        .route("/api/skydive/reset", post(skydive_reset))
         .route("/audio", get(serve_audio_studio))
         .route("/api/audio/state", get(audio_get_state))
         .route("/api/audio/presets/load", post(audio_load_preset))
@@ -564,6 +604,13 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/voice/reset", post(voice_reset))
         .route("/api/voice/vad", post(voice_vad))
         .route("/api/voice/vad/reset", post(voice_vad_reset))
+        // Telemetry middleware (route_layer so MatchedPath is available):
+        // records route template + status + duration only, never query
+        // strings, bodies, headers, or arguments. No-op unless opted in.
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            telemetry_middleware,
+        ))
         // Allow up to 64 MiB per individual video chunk (long recordings split into many chunks)
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .layer(cors_layer)
@@ -589,6 +636,221 @@ async fn serve_favicon() -> Response {
 
 async fn serve_dashboard() -> Html<&'static str> {
     Html(DASHBOARD_HTML)
+}
+
+async fn serve_telemetry() -> Html<&'static str> {
+    Html(TELEMETRY_HTML)
+}
+
+async fn serve_skydive() -> Html<&'static str> {
+    Html(SKYDIVE_HTML)
+}
+
+/// Records allowlisted telemetry per request: method + matched route
+/// template, response status, duration. Query strings, bodies, headers,
+/// and arguments are never read here.
+async fn telemetry_middleware(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let method = req.method().as_str().to_string();
+    let route_template = req
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|m| m.as_str().to_string())
+        .unwrap_or_else(|| "unmatched".to_string());
+    let started = std::time::Instant::now();
+    let response = next.run(req).await;
+    let skip = route_template.starts_with("/api/telemetry")
+        || route_template == "/telemetry"
+        || route_template.starts_with("/vendor/")
+        || route_template == "/favicon.ico"
+        || route_template == "/signal-bloom.png";
+    if !skip {
+        state.telemetry.record_http(
+            &method,
+            &route_template,
+            response.status().as_u16(),
+            started.elapsed().as_millis() as u64,
+        );
+    }
+    response
+}
+
+async fn telemetry_summary(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<telemetry::Summary>, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    Ok(Json(state.telemetry.summary()))
+}
+
+#[derive(Deserialize)]
+struct TelemetrySettingsReq {
+    enabled: bool,
+}
+
+async fn telemetry_settings(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<TelemetrySettingsReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let effective = state
+        .telemetry
+        .set_enabled(req.enabled)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({
+        "enabled": effective,
+        "env_override": state.telemetry.env_override(),
+    })))
+}
+
+async fn telemetry_export(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Response, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/x-ndjson")
+        .header(
+            header::CONTENT_DISPOSITION,
+            "attachment; filename=\"fieldlog-telemetry.jsonl\"",
+        )
+        .body(Body::from(state.telemetry.export_jsonl()))
+        .unwrap())
+}
+
+/// Manual delete only. Telemetry retention is permanent — nothing in the
+/// node rotates or expires this data automatically.
+async fn telemetry_purge(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    state
+        .telemetry
+        .purge()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "purged": true })))
+}
+
+// --- Skydive control slice -------------------------------------------------
+// Command execution is sensitive: every API handler requires the local token
+// when one is configured. Responses and telemetry audits carry verb/outcome
+// only — never raw command text, arguments, or user content (PHI rule).
+
+fn skydive_audit(state: &AppState, outcome: &skydive::service::CommandOutcome, started: std::time::Instant) {
+    state.telemetry.record_audit_command(
+        &outcome.audit_command,
+        outcome.audit_success,
+        outcome.verified,
+        started.elapsed().as_millis() as u64,
+    );
+}
+
+async fn skydive_status(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<skydive::service::SkydiveStatus>, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    Ok(Json(state.skydive.status()))
+}
+
+async fn skydive_command(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<skydive::service::CommandRequest>,
+) -> Result<Json<skydive::service::CommandOutcome>, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let started = std::time::Instant::now();
+    let outcome = state.skydive.submit(&req);
+    skydive_audit(&state, &outcome, started);
+    Ok(Json(outcome))
+}
+
+#[derive(Deserialize)]
+struct SkydiveModeReq {
+    mode: String,
+}
+
+/// Persistently arm/disarm live execution. Once armed it stays armed across
+/// sessions until disarmed here or via FIELDLOG_SKYDIVE.
+async fn skydive_mode(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<SkydiveModeReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let mode = skydive::service::SkydiveMode::parse(&req.mode).ok_or((
+        StatusCode::BAD_REQUEST,
+        "mode must be live, dry_run, or off".to_string(),
+    ))?;
+    let effective = state
+        .skydive
+        .set_mode(mode)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    state.telemetry.record_audit_command(
+        &format!("skydive.mode.{}", effective.as_str()),
+        true,
+        true,
+        0,
+    );
+    Ok(Json(serde_json::json!({
+        "mode": effective.as_str(),
+        "armed": effective == skydive::service::SkydiveMode::Live,
+        "status": state.skydive.status(),
+    })))
+}
+
+async fn skydive_approvals(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    Ok(Json(serde_json::json!({ "pending": state.skydive.list_pending() })))
+}
+
+async fn skydive_approve(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<skydive::service::CommandOutcome>, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let started = std::time::Instant::now();
+    let outcome = state.skydive.approve(&id);
+    skydive_audit(&state, &outcome, started);
+    Ok(Json(outcome))
+}
+
+async fn skydive_deny(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<skydive::service::CommandOutcome>, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let started = std::time::Instant::now();
+    let outcome = state.skydive.deny(&id);
+    skydive_audit(&state, &outcome, started);
+    Ok(Json(outcome))
+}
+
+async fn skydive_reset(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let dropped = state.skydive.reset();
+    state
+        .telemetry
+        .record_audit_command("skydive.reset", true, true, 0);
+    Ok(Json(serde_json::json!({
+        "reset": true,
+        "dropped_approvals": dropped,
+        "status": state.skydive.status(),
+    })))
 }
 
 async fn serve_transcriptions() -> Html<&'static str> {
