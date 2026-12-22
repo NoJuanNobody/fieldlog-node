@@ -199,4 +199,8 @@ echo "  Config:  $ENV_FILE"
 echo "  Web UI:  http://localhost:8787"
 echo ""
 info "Launching FieldLog..."
-open -na "$APP_DST" 2>/dev/null || open "$APP_DST" 2>/dev/null || "$INSTALL_BIN_DIR/fieldlog-node" &
+if [[ -d "$APP_DST" ]]; then
+  open -na "$APP_DST" || open "$APP_DST" || true
+else
+  nohup "$INSTALL_BIN_DIR/fieldlog-node" >/tmp/fieldlog-node.log 2>&1 &
+fi
