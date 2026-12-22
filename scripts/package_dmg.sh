@@ -86,4 +86,14 @@ if [[ "$SIGN_IDENTITY" != "-" ]]; then
   fi
 fi
 
-echo "==> Done: $DMG_OUT"
+echo "==> Creating tarball for one-line installer..."
+TAR_TMP="$(mktemp -d)"
+cp "$APP_DIR/Contents/MacOS/fieldlog-node" "$TAR_TMP/fieldlog-node"
+cp -R "$APP_DIR" "$TAR_TMP/FieldLog.app"
+chmod 755 "$TAR_TMP/fieldlog-node"
+TAR_OUT="$ROOT_DIR/dist/fieldlog-${VERSION}-${TARGET}.tar.gz"
+rm -f "$TAR_OUT"
+COPYFILE_DISABLE=1 tar -czf "$TAR_OUT" -C "$TAR_TMP" fieldlog-node FieldLog.app
+rm -rf "$TAR_TMP"
+
+echo "==> Done: $DMG_OUT & $TAR_OUT"

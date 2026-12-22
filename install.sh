@@ -87,6 +87,8 @@ if curl -fsSL "$DOWNLOAD_URL" -o "$TMP_DIR/$TARBALL"; then
   done
 
   install -m 755 "$TMP_DIR/fieldlog-node" "$INSTALL_BIN_DIR/fieldlog-node"
+  xattr -dr com.apple.quarantine "$INSTALL_BIN_DIR/fieldlog-node" 2>/dev/null || true
+  codesign --force --sign - "$INSTALL_BIN_DIR/fieldlog-node" >/dev/null 2>&1 || true
 
   if [[ -d "$TMP_DIR/FieldLog.app" ]]; then
     # Remove older app bundles from both /Applications and ~/Applications to prevent duplicates
@@ -101,7 +103,6 @@ if curl -fsSL "$DOWNLOAD_URL" -o "$TMP_DIR/$TARBALL"; then
       cp -R "$TMP_DIR/FieldLog.app" "$APP_DST"
     fi
     xattr -dr com.apple.quarantine "$APP_DST" 2>/dev/null || true
-    xattr -dr com.apple.quarantine "$INSTALL_BIN_DIR/fieldlog-node" 2>/dev/null || true
     codesign --force --deep --sign - "$APP_DST" >/dev/null 2>&1 || true
     info "Installed desktop app to $APP_DST (replaced any older installs)"
   fi
