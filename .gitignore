@@ -15,3 +15,14 @@
 __pycache__/
 *.pyc
 /graphify-out
+
+# FieldLog Mobile Flutter artifacts
+/mobile/.dart_tool/
+/mobile/build/
+/mobile/.flutter-plugins
+/mobile/.flutter-plugins-dependencies
+/mobile/.idea/
+/mobile/**/Pods/
+/mobile/**/.symlinks/
+/mobile/ios/Flutter/ephemeral/
+/mobile/linux/flutter/ephemeral/
