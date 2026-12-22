@@ -10,6 +10,7 @@ mod signal;
 mod skydive;
 mod social;
 mod store;
+mod telemetry;
 mod vad;
 mod voice;
 
@@ -24,8 +25,9 @@ use axum::{
     body::{Body, Bytes},
     extract::{
         ws::{Message as AxumWsMsg, WebSocket, WebSocketUpgrade},
-        DefaultBodyLimit, Path as AxumPath, Query, State,
+        DefaultBodyLimit, MatchedPath, Path as AxumPath, Query, Request, State,
     },
+    middleware::{self, Next},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{
         sse::{Event, KeepAlive, Sse},
@@ -65,6 +67,7 @@ const XTERM_FIT_JS: &str = include_str!("../web/vendor/addon-fit.min.js");
 const INVITE_HTML: &str = include_str!("../web/invite.html");
 const PAIR_HTML: &str = include_str!("../web/pair.html");
 const AUDIO_HTML: &str = include_str!("../web/audio.html");
+const TELEMETRY_HTML: &str = include_str!("../web/telemetry.html");
 
 struct AppState {
     store: Arc<CasStore>,
@@ -82,6 +85,7 @@ struct AppState {
     public_url: String,
     is_cloud_server: bool,
     audio_router: SharedAudioRouter,
+    telemetry: Arc<telemetry::Telemetry>,
 }
 
 impl AppState {
@@ -412,6 +416,11 @@ async fn main() -> anyhow::Result<()> {
 
     let _processes = proc_supervisor::ProcessSupervisor::init_global(&data_dir);
 
+    // Local-first telemetry: OFF unless opted in (dashboard toggle or
+    // FIELDLOG_TELEMETRY=local); FIELDLOG_TELEMETRY=off is a kill switch.
+    let telemetry = Arc::new(telemetry::Telemetry::open(&data_dir));
+    telemetry.record_app_start();
+
     let state = Arc::new(AppState {
         store,
         voice,
@@ -428,6 +437,7 @@ async fn main() -> anyhow::Result<()> {
         public_url: public_url.clone(),
         is_cloud_server,
         audio_router: new_shared_audio_router(),
+        telemetry,
     });
 
     // Local Mac node: spawn single authoritative background signal poller (eliminates duplicate-pane mailbox stealing)
@@ -466,6 +476,11 @@ async fn main() -> anyhow::Result<()> {
         .route("/favicon.ico", get(serve_favicon))
         .route("/signal-bloom.png", get(serve_favicon))
         .route("/dashboard", get(serve_dashboard))
+        .route("/telemetry", get(serve_telemetry))
+        .route("/api/telemetry/summary", get(telemetry_summary))
+        .route("/api/telemetry/settings", post(telemetry_settings))
+        .route("/api/telemetry/export", get(telemetry_export))
+        .route("/api/telemetry/events", delete(telemetry_purge))
         .route("/audio", get(serve_audio_studio))
         .route("/api/audio/state", get(audio_get_state))
         .route("/api/audio/presets/load", post(audio_load_preset))
@@ -564,6 +579,13 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/voice/reset", post(voice_reset))
         .route("/api/voice/vad", post(voice_vad))
         .route("/api/voice/vad/reset", post(voice_vad_reset))
+        // Telemetry middleware (route_layer so MatchedPath is available):
+        // records route template + status + duration only, never query
+        // strings, bodies, headers, or arguments. No-op unless opted in.
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            telemetry_middleware,
+        ))
         // Allow up to 64 MiB per individual video chunk (long recordings split into many chunks)
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .layer(cors_layer)
@@ -589,6 +611,101 @@ async fn serve_favicon() -> Response {
 
 async fn serve_dashboard() -> Html<&'static str> {
     Html(DASHBOARD_HTML)
+}
+
+async fn serve_telemetry() -> Html<&'static str> {
+    Html(TELEMETRY_HTML)
+}
+
+/// Records allowlisted telemetry per request: method + matched route
+/// template, response status, duration. Query strings, bodies, headers,
+/// and arguments are never read here.
+async fn telemetry_middleware(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let method = req.method().as_str().to_string();
+    let route_template = req
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|m| m.as_str().to_string())
+        .unwrap_or_else(|| "unmatched".to_string());
+    let started = std::time::Instant::now();
+    let response = next.run(req).await;
+    let skip = route_template.starts_with("/api/telemetry")
+        || route_template == "/telemetry"
+        || route_template.starts_with("/vendor/")
+        || route_template == "/favicon.ico"
+        || route_template == "/signal-bloom.png";
+    if !skip {
+        state.telemetry.record_http(
+            &method,
+            &route_template,
+            response.status().as_u16(),
+            started.elapsed().as_millis() as u64,
+        );
+    }
+    response
+}
+
+async fn telemetry_summary(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<telemetry::Summary>, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    Ok(Json(state.telemetry.summary()))
+}
+
+#[derive(Deserialize)]
+struct TelemetrySettingsReq {
+    enabled: bool,
+}
+
+async fn telemetry_settings(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<TelemetrySettingsReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let effective = state
+        .telemetry
+        .set_enabled(req.enabled)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({
+        "enabled": effective,
+        "env_override": state.telemetry.env_override(),
+    })))
+}
+
+async fn telemetry_export(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Response, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/x-ndjson")
+        .header(
+            header::CONTENT_DISPOSITION,
+            "attachment; filename=\"fieldlog-telemetry.jsonl\"",
+        )
+        .body(Body::from(state.telemetry.export_jsonl()))
+        .unwrap())
+}
+
+/// Manual delete only. Telemetry retention is permanent — nothing in the
+/// node rotates or expires this data automatically.
+async fn telemetry_purge(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    state
+        .telemetry
+        .purge()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "purged": true })))
 }
 
 async fn serve_transcriptions() -> Html<&'static str> {

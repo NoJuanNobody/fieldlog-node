@@ -26,6 +26,7 @@ Installs `FieldLog.app`, the prebuilt `fieldlog-node` binary, local Whisper tran
 | `PREFER_CLOUD_LLM` | `false` | Set `1` to try OpenRouter before Ollama |
 | `WHISPER_MODEL` | *(auto-discovered)* | Path to `ggml-*.bin` Whisper model |
 | `KOKORO_VOICE` | `af_heart` | Kokoro-82M voice name |
+| `FIELDLOG_TELEMETRY` | *(unset = opt-in via dashboard)* | `local` forces local telemetry on; `off` is a kill switch overriding the dashboard toggle |
 
 ## Running Locally
 ```bash
@@ -38,3 +39,31 @@ Uses `rustls-tls` (zero OpenSSL dependency) and `opt-level = "z"` + LTO:
 ```bash
 cargo build --release --target aarch64-unknown-linux-gnu
 ```
+
+## Telemetry (local-first, PHI-free)
+
+Datadog-style observability that never leaves the node: usage heat map
+(weekday × hour), top commands, error rate, latency (avg/p95), structured
+error logs, and an append-only audit trail of mutating actions with
+directly-observed (`verified`) outcomes. Dashboard: `http://localhost:8787/telemetry`
+(summary API: `GET /api/telemetry/summary`).
+
+- **Off by default (opt-in).** Turn it on with the dashboard toggle
+  (persisted in `data/telemetry/settings.json`) or `FIELDLOG_TELEMETRY=local`.
+  `FIELDLOG_TELEMETRY=off` is a kill switch that overrides the toggle.
+  There is no remote shipping — no endpoint exists to send data to.
+- **Collected (allowlist only):** timestamp, event kind
+  (`app_start`/`http_request`/`audit`/`log`), command = method + route
+  template (e.g. `GET /api/entries/{id}`), outcome, HTTP status, duration
+  (ms + bucket), app version, OS family, random per-boot session ID, and
+  for audits a `verified` flag / for logs a level. The event schema rejects
+  unknown fields, and every string passes a PHI/PII scrubber first.
+- **Never collected:** PHI/PII or user content of any kind — no query
+  strings, request/response bodies, headers, raw command arguments, file
+  paths, names, emails, IPs, location, or device identifiers.
+- **Storage & retention:** append-only JSONL at
+  `data/telemetry/events.jsonl`. Retention is **permanent** — no automatic
+  rotation or expiry. Export (`GET /api/telemetry/export`) and delete
+  (`DELETE /api/telemetry/events`, or the dashboard button) are manual
+  operator actions only; a purge leaves one audit entry recording that it
+  happened. Telemetry/dashboard requests themselves are not recorded.
