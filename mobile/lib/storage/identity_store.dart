@@ -51,10 +51,13 @@ class IdentityStore {
     } catch (_) {
       storedSecurely = false;
     }
+    if (storedSecurely) {
+      if (await _fallbackFile.exists()) {
+        await _fallbackFile.delete();
+      }
+      return;
+    }
     await fallbackDir.create(recursive: true);
     await _fallbackFile.writeAsString(seedHex, flush: true);
-    if (!storedSecurely) {
-      // File fallback is the durable copy when the keystore is unavailable.
-    }
   }
 }

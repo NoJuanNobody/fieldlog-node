@@ -57,6 +57,7 @@ class VoiceCompanion {
   FlutterTts get tts => _tts ??= _ttsOverride ?? FlutterTts();
   AudioPlayer get player => _player ??= _playerOverride ?? AudioPlayer();
   final List<Map<String, String>> _history = [];
+  Completer<String>? _listenCompleter;
 
   VoiceMode mode = VoiceMode.idle;
   String lastTranscript = '';
@@ -133,12 +134,14 @@ class VoiceCompanion {
     }
   }
 
-  Future<String> listenOnce({Duration timeout = const Duration(seconds: 8)}) async {
+  Future<void> beginStandaloneListen({
+    Duration timeout = const Duration(seconds: 30),
+  }) async {
     final available = await speech.initialize();
     if (!available) {
       throw StateError('Speech recognition is unavailable on this device');
     }
-    final completer = Completer<String>();
+    _listenCompleter = Completer<String>();
     mode = VoiceMode.listening;
     await speech.listen(
       listenOptions: SpeechListenOptions(
@@ -147,17 +150,52 @@ class VoiceCompanion {
       ),
       onResult: (result) {
         lastTranscript = result.recognizedWords;
-        if (result.finalResult && !completer.isCompleted) {
+        final completer = _listenCompleter;
+        if (result.finalResult && completer != null && !completer.isCompleted) {
           completer.complete(result.recognizedWords);
         }
       },
     );
+  }
+
+  Future<String> waitForStandaloneListen({
+    Duration timeout = const Duration(seconds: 10),
+  }) async {
+    final completer = _listenCompleter;
+    if (completer == null) return lastTranscript.trim();
     final text = await completer.future.timeout(
-      timeout + const Duration(seconds: 2),
+      timeout,
       onTimeout: () => lastTranscript,
     );
-    await speech.stop();
     return text.trim();
+  }
+
+  Future<String> finishStandaloneListen({
+    Duration timeout = const Duration(seconds: 2),
+  }) async {
+    final completer = _listenCompleter;
+    var text = lastTranscript;
+    if (completer != null && !completer.isCompleted) {
+      text = await completer.future.timeout(
+        timeout,
+        onTimeout: () => lastTranscript,
+      );
+    } else if (completer != null) {
+      text = await completer.future;
+    }
+    try {
+      await speech.stop();
+    } catch (_) {}
+    _listenCompleter = null;
+    return text.trim();
+  }
+
+  Future<String> listenOnce({Duration timeout = const Duration(seconds: 8)}) async {
+    await beginStandaloneListen(timeout: timeout);
+    final text = await waitForStandaloneListen(
+      timeout: timeout + const Duration(seconds: 2),
+    );
+    return finishStandaloneListen().then((stopped) => stopped.isEmpty ? text : stopped);
   }
 
   Future<VoiceTurnResult> runStandaloneTurn({

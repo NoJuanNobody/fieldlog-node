@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart';
 
@@ -18,6 +20,7 @@ class _VoiceScreenState extends State<VoiceScreen> {
   bool _handsFree = false;
   bool _holding = false;
   bool _busy = false;
+  Future<void>? _startFuture;
   String _status = 'Hold to talk';
   String _transcript = '';
   String _reply = '';
@@ -34,12 +37,25 @@ class _VoiceScreenState extends State<VoiceScreen> {
     if (!mic.isGranted) {
       throw StateError('Microphone permission is required');
     }
+    if (!_preferNode && Platform.isIOS) {
+      final speech = await Permission.speech.request();
+      if (!speech.isGranted) {
+        throw StateError('Speech recognition permission is required');
+      }
+    }
   }
 
   Future<void> _startTalk() async {
-    if (_busy) return;
+    if (_busy || _holding) return;
+    final start = _startTalkBody();
+    _startFuture = start;
+    await start;
+  }
+
+  Future<void> _startTalkBody() async {
     try {
       await _ensureMic();
+      if (!mounted) return;
       setState(() {
         _holding = true;
         _status = 'Listening';
@@ -47,8 +63,11 @@ class _VoiceScreenState extends State<VoiceScreen> {
       if (_preferNode) {
         final started = await _voice.startNodeCapture();
         if (!started) throw StateError('Microphone unavailable');
+      } else {
+        await _voice.beginStandaloneListen();
       }
     } catch (error) {
+      if (!mounted) return;
       setState(() {
         _holding = false;
         _status = error.toString();
@@ -57,6 +76,7 @@ class _VoiceScreenState extends State<VoiceScreen> {
   }
 
   Future<void> _endTalk() async {
+    await _startFuture;
     if (!_holding || _busy) return;
     setState(() {
       _holding = false;
@@ -79,8 +99,10 @@ class _VoiceScreenState extends State<VoiceScreen> {
           _status = 'Hold to talk';
         });
       } else {
+        final transcript = await _voice.finishStandaloneListen();
         final result = await _voice.runStandaloneTurn(
           settings: widget.controller.settings,
+          transcript: transcript,
         );
         setState(() {
           _transcript = result.userText;
@@ -100,6 +122,8 @@ class _VoiceScreenState extends State<VoiceScreen> {
     await _startTalk();
     if (_preferNode) {
       await Future<void>.delayed(const Duration(seconds: 4));
+    } else {
+      await _voice.waitForStandaloneListen();
     }
     await _endTalk();
     if (_handsFree && mounted) {
