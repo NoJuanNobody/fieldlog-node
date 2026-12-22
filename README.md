@@ -69,6 +69,14 @@ directly-observed (`verified`) outcomes. Dashboard: `http://localhost:8787/telem
   operator actions only; a purge leaves one audit entry recording that it
   happened. Telemetry/dashboard requests themselves are not recorded.
 
+## Settings
+
+Brain/model provider, model picker, API keys, AI voice, voice boost, and the
+audio/video source inventory live at `http://localhost:8787/settings`
+(aliases: `/brain`, `/sources`). The Sources button on the main screen is now
+just the quick audio/video picker — camera, mic, speakers, screen — with
+levels/routing under Advanced and a link to Settings.
+
 ## Skydive control (voice/text -> OS input)
 
 Wired vertical slice: a text or voice-transcript command goes through the
