@@ -69,6 +69,7 @@ const PAIR_HTML: &str = include_str!("../web/pair.html");
 const AUDIO_HTML: &str = include_str!("../web/audio.html");
 const TELEMETRY_HTML: &str = include_str!("../web/telemetry.html");
 const SKYDIVE_HTML: &str = include_str!("../web/skydive.html");
+const SETTINGS_HTML: &str = include_str!("../web/settings.html");
 
 struct AppState {
     store: Arc<CasStore>,
@@ -499,6 +500,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/telemetry/export", get(telemetry_export))
         .route("/api/telemetry/events", delete(telemetry_purge))
         .route("/skydive", get(serve_skydive))
+        .route("/settings", get(serve_settings))
+        .route("/brain", get(serve_settings))
+        .route("/sources", get(serve_settings))
         .route("/api/skydive/status", get(skydive_status))
         .route("/api/skydive/command", post(skydive_command))
         .route("/api/skydive/mode", post(skydive_mode))
@@ -644,6 +648,12 @@ async fn serve_telemetry() -> Html<&'static str> {
 
 async fn serve_skydive() -> Html<&'static str> {
     Html(SKYDIVE_HTML)
+}
+
+/// Settings page: brain/model/voice configuration + source inventory.
+/// `/brain` and `/sources` are kept as aliases for earlier names.
+async fn serve_settings() -> Html<&'static str> {
+    Html(SETTINGS_HTML)
 }
 
 /// Records allowlisted telemetry per request: method + matched route

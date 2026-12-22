@@ -419,6 +419,10 @@
       overflow: visible;
     }
 
+    .mixer-section-label { font-size:10px; letter-spacing:.1em; text-transform:uppercase; color:#8b9e93; margin:6px 2px 2px; }
+    #mixer-advanced summary { cursor:pointer; font-size:12px; color:#cfe4da; padding:8px 9px; border-radius:9px; background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.08); list-style:none; }
+    #mixer-advanced summary::-webkit-details-marker { display:none; }
+    #mixer-advanced > div { display:flex; flex-direction:column; gap:8px; margin-top:8px; }
     .mixer-divider {
       height: 1px;
       background: rgba(255, 255, 255, 0.1);
@@ -1206,8 +1210,9 @@
   </div>
   <div id="mixer-popover" aria-label="Audio and video source selector">
     <div class="mixer-title">
-      <span>Audio &amp; Video Sources</span>
+      <span>Sources</span>
       <div style="display:flex;align-items:center;gap:6px;">
+        <a href="/settings" title="Settings: brain/model, voice and sources" style="background:rgba(16,185,129,0.18);border:1px solid rgba(16,185,129,0.45);color:#6ee7b7;border-radius:6px;padding:1px 7px;font-size:11px;text-decoration:none;font-weight:600;">Settings →</a>
         <a href="/audio" title="Open Modular Audio Routing & Adaptive Volume Studio" style="background:rgba(16,185,129,0.18);border:1px solid rgba(16,185,129,0.45);color:#6ee7b7;border-radius:6px;padding:1px 7px;font-size:11px;text-decoration:none;font-weight:600;">Routing →</a>
         <button id="btn-refresh-devices" type="button" title="Rescan cameras and microphones" style="background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.14);color:#e6f2ec;border-radius:6px;padding:1px 6px;font-size:11px;cursor:pointer;">↻</button>
         <span id="mixer-count">0 active</span>
@@ -1983,6 +1988,26 @@
       if (!mixerList) return;
       mixerList.innerHTML = '';
       let activeCount = 0;
+      // Simplified layout: essentials up top, everything else under Advanced.
+      const essentials = document.createElement('div');
+      essentials.style.cssText = 'display:flex;flex-direction:column;gap:8px;';
+      const advanced = document.createElement('details');
+      advanced.id = 'mixer-advanced';
+      advanced.innerHTML = '<summary>Advanced — levels & routing \u25b8</summary>';
+      const advancedBody = document.createElement('div');
+      advanced.appendChild(advancedBody);
+      advanced.addEventListener('toggle', () => {
+        advanced.querySelector('summary').textContent = advanced.open
+          ? 'Advanced — levels & routing \u25be' : 'Advanced — levels & routing \u25b8';
+      });
+      const sectionLabel = (text) => {
+        const el = document.createElement('div');
+        el.className = 'mixer-section-label';
+        el.textContent = text;
+        return el;
+      };
+      essentials.appendChild(sectionLabel('Talk & record'));
+      mixerList.append(essentials, advanced);
 
       // Rotary Voice Boost Knob (+70% default, 50%–250% range)
       const knobPanel = document.createElement('div');
@@ -1992,7 +2017,7 @@
       const boostSign = boostPct >= 0 ? `+${boostPct}%` : `${boostPct}%`;
       knobPanel.innerHTML = `
         <div class="voice-knob-info">
-          <div class="voice-knob-title">🔊 Voice Boost Knob</div>
+          <div class="voice-knob-title">Voice boost</div>
           <div class="voice-knob-val">${Math.round(vbInit * 100)}% (${boostSign})</div>
           <div class="voice-knob-hint">Drag up/down · Dbl-click +70%</div>
         </div>
@@ -2061,7 +2086,7 @@
         setVoiceBoost(getVoiceBoostGain() + (ev.deltaY < 0 ? 0.05 : -0.05));
       }, { passive: false });
       knobEl.addEventListener('dblclick', () => setVoiceBoost(1.7));
-      mixerList.appendChild(knobPanel);
+      // moved to /settings: advancedBody.appendChild(knobPanel);
 
       // Cloud / Local AI Brain Picker (Ollama, OpenAI, OpenRouter, NanoGPT)
       const brainRow = document.createElement('div');
@@ -2077,8 +2102,8 @@
           <option value="nanogpt" ${p === 'nanogpt' ? 'selected' : ''}>Cloud · NanoGPT${llmConfigState.nanogpt_configured ? ' ✓' : ' (key needed)'}</option>
         `;
       };
-      brainRow.innerHTML = `<span>🧠 AI Brain</span><select class="voice-select">${renderBrainOptions()}</select>`;
-      mixerList.appendChild(brainRow);
+      brainRow.innerHTML = `<span>Brain</span><select class="voice-select">${renderBrainOptions()}</select>`;
+      // moved to /settings: advancedBody.appendChild(brainRow);
 
       const cloudSearchRow = document.createElement('div');
       cloudSearchRow.className = 'voice-select-row';
@@ -2203,9 +2228,9 @@
         syncCloudSubrows();
       });
 
-      mixerList.appendChild(cloudSearchRow);
-      mixerList.appendChild(cloudModelRow);
-      mixerList.appendChild(cloudKeyRow);
+      // moved to /settings: advancedBody.appendChild(cloudSearchRow);
+      // moved to /settings: advancedBody.appendChild(cloudModelRow);
+      // moved to /settings: advancedBody.appendChild(cloudKeyRow);
       syncCloudSubrows();
       refreshLlmConfig().then(() => {
         const sel = brainRow.querySelector('select');
@@ -2222,21 +2247,21 @@
       const vOptsHtml = VOICE_OPTIONS.map(([id, label]) =>
         `<option value="${id}" ${getSelectedVoice() === id ? 'selected' : ''}>${label}</option>`
       ).join('');
-      voiceRow.innerHTML = `<span>🗣️ AI Voice</span><select class="voice-select">${vOptsHtml}</select>`;
+      voiceRow.innerHTML = `<span>AI voice</span><select class="voice-select">${vOptsHtml}</select>`;
       voiceRow.querySelector('select').addEventListener('change', (ev) => {
         mixerCfg.voiceName = ev.target.value;
         saveMixerCfg();
       });
-      mixerList.appendChild(voiceRow);
+      // moved to /settings: essentials.appendChild(voiceRow);
 
       const rtRow = document.createElement('label');
       rtRow.className = 'mixer-row';
-      rtRow.innerHTML = `<span>⚡ Ultra-Fast Realtime Voice</span><input type="checkbox" ${mixerCfg.fastRealtime !== false ? 'checked' : ''} />`;
+      rtRow.innerHTML = `<span>Fast voice</span><input type="checkbox" ${mixerCfg.fastRealtime !== false ? 'checked' : ''} />`;
       rtRow.querySelector('input').addEventListener('change', (ev) => {
         mixerCfg.fastRealtime = ev.target.checked;
         saveMixerCfg();
       });
-      mixerList.appendChild(rtRow);
+      // moved to /settings: advancedBody.appendChild(rtRow);
 
       // Bus Volume Sliders (Mics, System/Calls, Music Apps)
       const addSlider = (label, key, maxVal) => {
@@ -2256,7 +2281,7 @@
           pct.textContent = `${Math.round(mixerCfg[key] * 100)}%`;
           saveMixerCfg();
         });
-        mixerList.appendChild(wrap);
+        advancedBody.appendChild(wrap);
       };
 
       // --- SOURCE PICKER SECTION (Camera, Screen, Primary Voice Mic, Output) ---
@@ -2277,68 +2302,68 @@
         }
         sel.onchange = () => onPick(sel.value);
         box.append(lbl, sel);
-        mixerList.appendChild(box);
+        essentials.appendChild(box);
       };
 
       const videoToggleRow = document.createElement('label');
       videoToggleRow.className = 'mixer-row';
-      videoToggleRow.innerHTML = `<span>📹 Video Signal (Camera)</span><input type="checkbox" ${!videoSignalOff ? 'checked' : ''} />`;
+      videoToggleRow.innerHTML = `<span>Camera on</span><input type="checkbox" ${!videoSignalOff ? 'checked' : ''} />`;
       videoToggleRow.querySelector('input').addEventListener('change', (ev) => {
         setVideoSignalEnabled(ev.target.checked);
       });
-      mixerList.appendChild(videoToggleRow);
+      essentials.appendChild(videoToggleRow);
 
       const activeVidId = videoSignalOff
         ? '__off__'
         : (mediaStream?.getVideoTracks?.()[0]?.getSettings?.()?.deviceId || selectedVideoDeviceId);
       const activeMicId = mediaStream?.getAudioTracks?.()[0]?.getSettings?.()?.deviceId || selectedPrimaryMicId;
       const videoSourceOptions = [{ deviceId: '__off__', label: 'Off (No Video Signal)', kind: 'videoinput' }, ...detectedVideoInputs];
-      addDeviceSelect('📹 Video Source (Camera)', videoSourceOptions, activeVidId, 'Auto (Default Camera)', switchVideoSource);
-      addDeviceSelect('🎙️ Primary Mic (Voice Assistant)', detectedAudioInputs, activeMicId, 'System Default Mic', switchPrimaryMic);
+      addDeviceSelect('Camera', videoSourceOptions, activeVidId, 'Auto (Default Camera)', switchVideoSource);
+      addDeviceSelect('Microphone', detectedAudioInputs, activeMicId, 'System Default Mic', switchPrimaryMic);
       if (detectedAudioOutputs.length > 0 && typeof HTMLMediaElement !== 'undefined' && 'setSinkId' in HTMLMediaElement.prototype) {
-        addDeviceSelect('🔊 Audio Output (Speakers)', detectedAudioOutputs, selectedAudioOutputId, 'System Default Output', switchAudioOutput);
+        addDeviceSelect('Speakers', detectedAudioOutputs, selectedAudioOutputId, 'System Default Output', switchAudioOutput);
       }
 
       const screenToggleRow = document.createElement('label');
       screenToggleRow.className = 'mixer-row';
       const screenOn = Boolean(screenModeActive || (sysAudioState.native && sysAudioState.screenActive));
-      screenToggleRow.innerHTML = `<span>🖥 Screen Share + Camera PiP</span><input type="checkbox" ${screenOn ? 'checked' : ''} />`;
+      screenToggleRow.innerHTML = `<span>Screen + camera</span><input type="checkbox" ${screenOn ? 'checked' : ''} />`;
       screenToggleRow.querySelector('input').addEventListener('change', () => {
         if (btnScreen) btnScreen.click();
         setTimeout(renderMixerPopover, 250);
       });
-      mixerList.appendChild(screenToggleRow);
+      essentials.appendChild(screenToggleRow);
 
       const srcDiv = document.createElement('div');
       srcDiv.className = 'mixer-divider';
-      mixerList.appendChild(srcDiv);
+      advancedBody.appendChild(srcDiv);
 
-      addSlider('🎙️ Microphones', 'micGain', '2.5');
-      addSlider('🎧 System / Calls', 'sysGain', '1.5');
-      addSlider(`🎵 Music Apps${musicPacketSeen ? ' (live)' : ''}`, 'musicGain', '1.0');
+      addSlider('Microphones', 'micGain', '2.5');
+      addSlider('System / calls', 'sysGain', '1.5');
+      addSlider(`Music${musicPacketSeen ? ' (live)' : ''}`, 'musicGain', '1.0');
 
       const musicToggleRow = document.createElement('label');
       musicToggleRow.className = 'mixer-row';
-      musicToggleRow.innerHTML = `<span>🎵 Route Music Apps into Mix</span><input type="checkbox" ${mixerCfg.musicEnabled ? 'checked' : ''} />`;
+      musicToggleRow.innerHTML = `<span>Music in mix</span><input type="checkbox" ${mixerCfg.musicEnabled ? 'checked' : ''} />`;
       musicToggleRow.querySelector('input').addEventListener('change', (ev) => {
         mixerCfg.musicEnabled = ev.target.checked;
         saveMixerCfg();
         renderMixerPopover();
       });
-      mixerList.appendChild(musicToggleRow);
+      advancedBody.appendChild(musicToggleRow);
 
       const duckRow = document.createElement('label');
       duckRow.className = 'mixer-row';
-      duckRow.innerHTML = `<span>🔉 Auto-Duck Music on Speech</span><input type="checkbox" ${mixerCfg.autoDuckMusic ? 'checked' : ''} />`;
+      duckRow.innerHTML = `<span>Duck music when speaking</span><input type="checkbox" ${mixerCfg.autoDuckMusic ? 'checked' : ''} />`;
       duckRow.querySelector('input').addEventListener('change', (ev) => {
         mixerCfg.autoDuckMusic = ev.target.checked;
         saveMixerCfg();
       });
-      mixerList.appendChild(duckRow);
+      advancedBody.appendChild(duckRow);
 
       const div = document.createElement('div');
       div.className = 'mixer-divider';
-      mixerList.appendChild(div);
+      advancedBody.appendChild(div);
 
       // 1. Headphone / System Audio (Bluetooth / Speakers / Apps)
       const sysOn = hasHeadphoneAudioSource() || (sysAudioState.native && sysAudioState.enabled);
@@ -2349,9 +2374,9 @@
       const sysStatusTag = sysAudioState.status && sysAudioState.status.startsWith('perm_needed') && !sysAudioState.permPrompted
         ? ' (Grant Perm)'
         : '';
-      sysRow.innerHTML = `<span>🎧 System Audio Bus${sysStatusTag}</span><input type="checkbox" ${sysOn ? 'checked' : ''} />`;
+      sysRow.innerHTML = `<span>System audio${sysStatusTag}</span><input type="checkbox" ${sysOn ? 'checked' : ''} />`;
       sysRow.querySelector('input').addEventListener('change', () => toggleHeadphoneAudioSource());
-      mixerList.appendChild(sysRow);
+      advancedBody.appendChild(sysRow);
 
       const callerRow = document.createElement('label');
       callerRow.style.cssText = 'display:grid;gap:5px;padding:8px;font-size:12px';
@@ -2371,7 +2396,7 @@
         saveMixerCfg();
       };
       callerRow.append(callerSelect, 'Place the phone by this mic. It replaces Mac output on the right track. Keep a second mic enabled for yourself.');
-      mixerList.appendChild(callerRow);
+      advancedBody.appendChild(callerRow);
 
       // 2. All detected physical microphones (Built-in + Bluetooth + iPhone/Phone + USB) simultaneously!
       for (const dev of detectedAudioInputs) {
@@ -2390,7 +2415,7 @@
           saveDisabledInputs();
           renderMixerPopover();
         });
-        mixerList.appendChild(row);
+        advancedBody.appendChild(row);
       }
 
       if (mixerCount) mixerCount.textContent = `${activeCount} active`;
