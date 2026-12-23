@@ -1,4 +1,5 @@
 use crate::continuity::ContinuityStore;
+use crate::listening_context::ListeningContext;
 use crate::proc_supervisor::{ProcessCategory, ProcessSupervisor};
 use crate::shell::ShellManager;
 use crate::store::CasStore;
@@ -169,6 +170,7 @@ pub struct AgentHarness {
     gh_bin: String,
     rg_bin: String,
     context_palace_bin: String,
+    listening: RwLock<Option<Arc<ListeningContext>>>,
 }
 
 impl AgentHarness {
@@ -347,7 +349,12 @@ impl AgentHarness {
             gh_bin,
             rg_bin,
             context_palace_bin,
+            listening: RwLock::new(None),
         }
+    }
+
+    pub fn attach_listening_context(&self, listening: Arc<ListeningContext>) {
+        *self.listening.write().unwrap() = Some(listening);
     }
 
     pub fn workspace_root(&self) -> &Path {
@@ -689,6 +696,13 @@ impl AgentHarness {
             prompt.push_str("\nPaused Interruption Checkpoints (user can resume any of these):");
             for cp in paused {
                 prompt.push_str(&format!("\n- [{}] {} ({}): {}", cp.id, cp.title, cp.status, cp.summary));
+            }
+        }
+        if let Some(listening) = self.listening.read().unwrap().clone() {
+            let block = listening.prompt_block();
+            if !block.is_empty() {
+                prompt.push_str("\n\n");
+                prompt.push_str(&block);
             }
         }
         prompt

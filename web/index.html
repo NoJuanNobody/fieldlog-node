@@ -2624,7 +2624,7 @@
     }
 
     // --- SIMULTANEOUS MULTI-INPUT AUDIO MIXER (Mac + Bluetooth + iPhone/Phone + Headphones) & SCREEN RECORDER ---
-    let sysAudioState = { native: false, enabled: false, active: false, screenActive: false, separateMusic: true, status: 'idle' };
+    let sysAudioState = { native: false, enabled: false, active: false, screenActive: false, separateMusic: true, status: 'idle', source: 'screencapture', loopbackDevices: [], sampleRate: 0, channels: 0, rms: 0, peak: 0, watchdogRestarts: 0, outputDevice: '', outputSampleRate: 0 };
     let sysAudioStream = null; // browser getDisplayMedia audio track
     let displayVideoStream = null; // browser getDisplayMedia video track
     let displayVideoEl = null;
@@ -2655,7 +2655,7 @@
     let liveMusicDuckNode = null;
     let duckMeterRaf = null;
 
-    let mixerCfg = { micGain: 1.7, voiceBoost: 1.7, voiceName: 'coral', fastRealtime: true, sysGain: 1.0, musicGain: 0.35, musicEnabled: true, autoDuckMusic: true };
+    let mixerCfg = { micGain: 1.7, voiceBoost: 1.7, voiceName: 'coral', fastRealtime: true, sysGain: 1.0, musicGain: 0.35, musicEnabled: true, autoDuckMusic: true, agentHearsSystemAudio: true, includeMusicInListening: true, systemAudioSource: 'screencapture', loopbackDeviceId: '' };
     try {
       const savedMixer = JSON.parse(localStorage.getItem('fieldlog_mixer_cfg') || '{}');
       Object.assign(mixerCfg, savedMixer);
@@ -2665,6 +2665,9 @@
       }
       if (!mixerCfg.voiceName) mixerCfg.voiceName = 'coral';
       if (mixerCfg.fastRealtime === undefined) mixerCfg.fastRealtime = true;
+      if (mixerCfg.agentHearsSystemAudio === undefined) mixerCfg.agentHearsSystemAudio = true;
+      if (mixerCfg.includeMusicInListening === undefined) mixerCfg.includeMusicInListening = true;
+      if (!mixerCfg.systemAudioSource) mixerCfg.systemAudioSource = 'screencapture';
     } catch (_) {}
 
     const VOICE_OPTIONS = [
@@ -2788,6 +2791,7 @@
     }
 
     refreshLlmConfig();
+    syncListeningSettingsToServer();
 
     function applyLiveMixerGains() {
       const vb = getVoiceBoostGain();
@@ -2814,6 +2818,72 @@
       } catch (_) {}
     }
 
+    function isBluetoothHeadsetMicLabel(label) {
+      return /airpods|bluetooth|beats|bose|sony|jabra|headset|jbl|wh-|wf-|buds|hands-free|hands free|hfp|live 670/i.test(label || '');
+    }
+
+    function isLoopbackInputLabel(label) {
+      return /blackhole|loopback|soundflower|vb-cable|virtual cable|fieldlog bus/i.test(label || '');
+    }
+
+    function maybeDefaultDisableBluetoothHeadsetMics() {
+      try {
+        if (localStorage.getItem('fieldlog_bt_mics_defaulted') === '1') return;
+      } catch (_) {}
+      const inputs = detectedAudioInputs || [];
+      const hasBuiltInOrUsb = inputs.some((d) => !isBluetoothHeadsetMicLabel(d.label) && !isLoopbackInputLabel(d.label));
+      if (!hasBuiltInOrUsb) return;
+      let changed = false;
+      for (const d of inputs) {
+        if (isBluetoothHeadsetMicLabel(d.label) || isLoopbackInputLabel(d.label)) {
+          if (!disabledInputIds.has(d.deviceId)) {
+            disabledInputIds.add(d.deviceId);
+            changed = true;
+          }
+        }
+      }
+      if (changed) saveDisabledInputs();
+      try { localStorage.setItem('fieldlog_bt_mics_defaulted', '1'); } catch (_) {}
+    }
+
+    function fieldlogOwnTtsPlaying() {
+      return voiceState === 'speaking' || Boolean(window.__fieldlogRealtimeAiSpeaking);
+    }
+
+    async function syncListeningSettingsToServer() {
+      try {
+        await fetch('/api/agent/listening-context/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            agent_hears_system_audio: mixerCfg.agentHearsSystemAudio !== false,
+            include_music: mixerCfg.includeMusicInListening !== false,
+            gate_own_tts: true
+          })
+        });
+      } catch (_) {}
+    }
+
+    async function injectListeningContextIntoRealtime() {
+      if (!realtimeDc || realtimeDc.readyState !== 'open') return;
+      if (mixerCfg.agentHearsSystemAudio === false) return;
+      try {
+        const r = await fetch('/api/agent/listening-context');
+        if (!r.ok) return;
+        const snap = await r.json();
+        const block = (snap && snap.prompt_block) ? String(snap.prompt_block).trim() : '';
+        if (!block) return;
+        realtimeDc.send(JSON.stringify({
+          type: 'conversation.item.create',
+          item: {
+            type: 'message',
+            role: 'system',
+            content: [{ type: 'input_text', text: block }]
+          }
+        }));
+      } catch (_) {}
+    }
+
     async function refreshAudioInputDevices() {
       try {
         const all = await navigator.mediaDevices.enumerateDevices();
@@ -2822,6 +2892,7 @@
         detectedAudioInputs = realMics.length > 0 ? realMics : rawMics;
         detectedVideoInputs = all.filter((d) => d.kind === 'videoinput' && d.deviceId);
         detectedAudioOutputs = all.filter((d) => d.kind === 'audiooutput' && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications');
+        maybeDefaultDisableBluetoothHeadsetMics();
         renderMixerPopover();
       } catch (_) {}
     }
@@ -3224,6 +3295,68 @@
       });
       advancedBody.appendChild(duckRow);
 
+      const hearRow = document.createElement('label');
+      hearRow.className = 'mixer-row';
+      hearRow.innerHTML = `<span>👂 Agent hears system audio</span><input type="checkbox" ${mixerCfg.agentHearsSystemAudio !== false ? 'checked' : ''} />`;
+      hearRow.querySelector('input').addEventListener('change', (ev) => {
+        mixerCfg.agentHearsSystemAudio = ev.target.checked;
+        saveMixerCfg();
+        syncListeningSettingsToServer();
+      });
+      mixerList.appendChild(hearRow);
+
+      const musicHearRow = document.createElement('label');
+      musicHearRow.className = 'mixer-row';
+      musicHearRow.innerHTML = `<span>🎵 Include music/browser audio in listening context</span><input type="checkbox" ${mixerCfg.includeMusicInListening !== false ? 'checked' : ''} />`;
+      musicHearRow.querySelector('input').addEventListener('change', (ev) => {
+        mixerCfg.includeMusicInListening = ev.target.checked;
+        saveMixerCfg();
+        syncListeningSettingsToServer();
+      });
+      mixerList.appendChild(musicHearRow);
+
+      const sourceRow = document.createElement('label');
+      sourceRow.style.cssText = 'display:grid;gap:4px;padding:6px 4px;font-size:11.5px;color:#cfe4da;';
+      const sourceLbl = document.createElement('span');
+      sourceLbl.textContent = '🎧 System audio source';
+      sourceLbl.style.fontWeight = '600';
+      const sourceSel = document.createElement('select');
+      sourceSel.style.cssText = 'width:100%;max-width:100%;padding:5px 8px;border-radius:7px;border:1px solid rgba(255,255,255,0.14);background:rgba(10,16,14,0.92);color:#e6f2ec;font-size:11.5px;cursor:pointer;';
+      sourceSel.add(new Option('ScreenCaptureKit (headphones / system mix)', 'screencapture'));
+      sourceSel.add(new Option('BlackHole / loopback input', 'loopback'));
+      sourceSel.value = mixerCfg.systemAudioSource === 'loopback' || sysAudioState.source === 'loopback' ? 'loopback' : 'screencapture';
+      sourceSel.onchange = () => {
+        mixerCfg.systemAudioSource = sourceSel.value;
+        saveMixerCfg();
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.systemAudioSource) {
+          window.webkit.messageHandlers.systemAudioSource.postMessage(sourceSel.value);
+        } else if (sourceSel.value === 'loopback') {
+          startBrowserLoopbackCapture().catch(() => {});
+        } else {
+          stopBrowserLoopbackCapture();
+        }
+      };
+      sourceRow.append(sourceLbl, sourceSel);
+      mixerList.appendChild(sourceRow);
+
+      const loopbacks = detectedAudioInputs.filter((d) => isLoopbackInputLabel(d.label));
+      if (loopbacks.length > 0) {
+        addDeviceSelect('🔁 Loopback device (BlackHole)', loopbacks, mixerCfg.loopbackDeviceId, 'Auto (BlackHole 2ch)', (id) => {
+          mixerCfg.loopbackDeviceId = id;
+          saveMixerCfg();
+          if (mixerCfg.systemAudioSource === 'loopback') startBrowserLoopbackCapture().catch(() => {});
+        });
+      }
+
+      if (sysAudioState.native && (sysAudioState.sampleRate || sysAudioState.rms)) {
+        const tel = document.createElement('div');
+        tel.style.cssText = 'padding:4px 6px;font-size:10.5px;color:#9bb8ab;line-height:1.35;';
+        const rms = Number(sysAudioState.rms || 0).toFixed(4);
+        const peak = Number(sysAudioState.peak || 0).toFixed(4);
+        tel.textContent = `Capture ${Math.round(sysAudioState.sampleRate || 0)} Hz · ${sysAudioState.channels || 0} ch · RMS ${rms} · peak ${peak} · restarts ${sysAudioState.watchdogRestarts || 0}${sysAudioState.outputDevice ? ' · ' + sysAudioState.outputDevice : ''}`;
+        mixerList.appendChild(tel);
+      }
+
       const div = document.createElement('div');
       div.className = 'mixer-divider';
       advancedBody.appendChild(div);
@@ -3248,7 +3381,7 @@
       callerSelect.style.maxWidth = '100%';
       callerSelect.add(new Option('Off · normal mix', ''));
       for (const dev of detectedAudioInputs) {
-        if (!disabledInputIds.has(dev.deviceId))
+        if (!disabledInputIds.has(dev.deviceId) && !isLoopbackInputLabel(dev.label))
           callerSelect.add(new Option(dev.label || 'Audio input', dev.deviceId));
       }
       if (mixerCfg.callerInput && !Array.from(callerSelect.options).some(o=>o.value===mixerCfg.callerInput))
@@ -3286,6 +3419,7 @@
     }
 
     window.__fieldlogSystemAudioState = function(st) {
+      const prev = sysAudioState || {};
       sysAudioState = Object.assign(sysAudioState, st || {});
       if (typeof sysAudioState.outputIsOpenSpeaker === 'boolean') {
         window.__fieldlogOutputIsOpenSpeaker = sysAudioState.outputIsOpenSpeaker;
@@ -3294,7 +3428,15 @@
         screenModeActive = sysAudioState.screenActive;
         updateScreenVisualState();
       }
-      renderMixerPopover();
+      const structural = prev.enabled !== sysAudioState.enabled
+        || prev.active !== sysAudioState.active
+        || prev.screenActive !== sysAudioState.screenActive
+        || prev.separateMusic !== sysAudioState.separateMusic
+        || prev.status !== sysAudioState.status
+        || prev.source !== sysAudioState.source;
+      if (structural || (mixerPopover && mixerPopover.classList.contains('open'))) {
+        renderMixerPopover();
+      }
     };
 
     window.__fieldlogPushScreenFrame = function(b64) {
@@ -3534,7 +3676,7 @@
       callerFlushInFlight = true;
       try {
         const wav = encodeWav16kMono(chunks, total);
-        const r = await fetch('/api/voice/transcribe-caller', {
+        const r = await fetch('/api/voice/transcribe-caller?source=system', {
           method: 'POST',
           headers: { 'Content-Type': 'audio/wav' },
           body: wav,
@@ -3543,6 +3685,7 @@
           const d = await r.json();
           if (d && d.text && d.text.trim()) {
             showLiveCaption('caller', d.text.trim(), '', false);
+            if (d.listening_accepted) injectListeningContextIntoRealtime();
           }
         }
       } catch (_) {
@@ -3552,6 +3695,7 @@
     }
 
     function feedCallerTranscriber(f32) {
+      if (fieldlogOwnTtsPlaying()) return;
       let sum = 0;
       for (let i = 0; i < f32.length; i++) sum += f32[i] * f32[i];
       const rms = Math.sqrt(sum / Math.max(1, f32.length));
@@ -3570,6 +3714,66 @@
         if (callerSilenceSamples >= CALLER_SILENCE_FLUSH) {
           flushCallerUtterance();
         }
+      }
+    }
+
+    let musicSpeechChunks = [];
+    let musicSpeechSamples = 0;
+    let musicSilenceSamples = 0;
+    let musicSpeaking = false;
+    let musicFlushInFlight = false;
+
+    async function flushMusicUtterance() {
+      if (musicFlushInFlight || musicSpeechSamples < CALLER_MIN_SAMPLES) {
+        musicSpeechChunks = [];
+        musicSpeechSamples = 0;
+        musicSilenceSamples = 0;
+        musicSpeaking = false;
+        return;
+      }
+      const chunks = musicSpeechChunks;
+      const total = musicSpeechSamples;
+      musicSpeechChunks = [];
+      musicSpeechSamples = 0;
+      musicSilenceSamples = 0;
+      musicSpeaking = false;
+      musicFlushInFlight = true;
+      try {
+        const wav = encodeWav16kMono(chunks, total);
+        const r = await fetch('/api/voice/transcribe-caller?source=music', {
+          method: 'POST',
+          headers: { 'Content-Type': 'audio/wav' },
+          body: wav,
+        });
+        if (r.ok) {
+          const d = await r.json();
+          if (d && d.text && d.text.trim() && d.listening_accepted) {
+            injectListeningContextIntoRealtime();
+          }
+        }
+      } catch (_) {
+      } finally {
+        musicFlushInFlight = false;
+      }
+    }
+
+    function feedMusicTranscriber(f32) {
+      if (mixerCfg.agentHearsSystemAudio === false || mixerCfg.includeMusicInListening === false) return;
+      if (fieldlogOwnTtsPlaying()) return;
+      let sum = 0;
+      for (let i = 0; i < f32.length; i++) sum += f32[i] * f32[i];
+      const rms = Math.sqrt(sum / Math.max(1, f32.length));
+      if (rms >= CALLER_RMS_THRESH) {
+        musicSpeaking = true;
+        musicSilenceSamples = 0;
+        musicSpeechChunks.push(f32);
+        musicSpeechSamples += f32.length;
+        if (musicSpeechSamples >= CALLER_MAX_SAMPLES) flushMusicUtterance();
+      } else if (musicSpeaking) {
+        musicSpeechChunks.push(f32);
+        musicSpeechSamples += f32.length;
+        musicSilenceSamples += f32.length;
+        if (musicSilenceSamples >= CALLER_SILENCE_FLUSH) flushMusicUtterance();
       }
     }
 
@@ -3596,6 +3800,7 @@
           renderMixerPopover();
         }
         const f32 = decodePcm16Base64(b64);
+        feedMusicTranscriber(f32);
         musicAudioQueue.push(f32);
         musicAudioQueueSamples += f32.length;
         while (musicAudioQueueSamples > MAX_SYS_QUEUE_SAMPLES && musicAudioQueue.length > 1) {
@@ -3605,6 +3810,72 @@
         }
       } catch (_) {}
     };
+
+    let browserLoopbackStream = null;
+    let browserLoopbackCtx = null;
+    let browserLoopbackProc = null;
+
+    function stopBrowserLoopbackCapture() {
+      if (browserLoopbackProc) {
+        try { browserLoopbackProc.disconnect(); } catch (_) {}
+        browserLoopbackProc = null;
+      }
+      if (browserLoopbackCtx) {
+        try { browserLoopbackCtx.close(); } catch (_) {}
+        browserLoopbackCtx = null;
+      }
+      if (browserLoopbackStream) {
+        try { browserLoopbackStream.getTracks().forEach((t) => t.stop()); } catch (_) {}
+        browserLoopbackStream = null;
+      }
+    }
+
+    async function startBrowserLoopbackCapture() {
+      stopBrowserLoopbackCapture();
+      const loopbacks = (detectedAudioInputs || []).filter((d) => isLoopbackInputLabel(d.label));
+      const chosen = loopbacks.find((d) => d.deviceId === mixerCfg.loopbackDeviceId) || loopbacks[0];
+      if (!chosen) return;
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          deviceId: { exact: chosen.deviceId },
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false
+        }
+      });
+      browserLoopbackStream = stream;
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      browserLoopbackCtx = new Ctx({ sampleRate: 48000 });
+      if (browserLoopbackCtx.state === 'suspended') await browserLoopbackCtx.resume();
+      const src = browserLoopbackCtx.createMediaStreamSource(stream);
+      const proc = browserLoopbackCtx.createScriptProcessor(2048, 1, 1);
+      const ratio = browserLoopbackCtx.sampleRate / 16000;
+      let frac = 0;
+      proc.onaudioprocess = (ev) => {
+        const input = ev.inputBuffer.getChannelData(0);
+        const out = [];
+        for (let i = 0; i < input.length; i++) {
+          frac += 1;
+          if (frac >= ratio) {
+            frac -= ratio;
+            out.push(input[i]);
+          }
+        }
+        if (!out.length) return;
+        const pcm = new Int16Array(out.length);
+        for (let i = 0; i < out.length; i++) {
+          const s = Math.max(-1, Math.min(1, out[i]));
+          pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+        }
+        const bytes = new Uint8Array(pcm.buffer);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        window.__fieldlogPushSystemAudio(btoa(bin));
+      };
+      src.connect(proc);
+      proc.connect(browserLoopbackCtx.destination);
+      browserLoopbackProc = proc;
+    }
 
     function hasHeadphoneAudioSource() {
       return Boolean(
@@ -3729,8 +4000,11 @@
         }
         mixerNodes.push(micBus, micHp, micComp, liveMicGainNode, micAnalyser);
 
-        // Open EVERY enabled microphone simultaneously (Mac + Bluetooth + iPhone Continuity + USB)
-        const enabledMics = detectedAudioInputs.filter((d) => !disabledInputIds.has(d.deviceId));
+        // Open enabled microphones. Bluetooth headset mics and loopback devices stay off
+        // unless the user explicitly enables them, so AirPods/JBL stay in A2DP instead of 16 kHz HFP.
+        const enabledMics = detectedAudioInputs.filter((d) =>
+          !disabledInputIds.has(d.deviceId) && !isLoopbackInputLabel(d.label)
+        );
         let connectedMics = 0;
         const openedStreams = await Promise.all(
           enabledMics.map((dev) =>
@@ -5003,6 +5277,7 @@
         realtimeUnmuteTimer = setTimeout(() => {
           realtimeUnmuteTimer = null;
           rtAiSpeaking = false;
+          window.__fieldlogRealtimeAiSpeaking = false;
           rtSawOutputAudioStart = false;
           if (dc.readyState === 'open') {
             try { dc.send(JSON.stringify({ type: 'input_audio_buffer.clear' })); } catch (_) {}
@@ -5019,6 +5294,7 @@
         if (pc !== realtimePc) return;
         setVoiceUI('listening');
         if (!freshConnection) showAgentHud('Agentic Voice · Ready', false, 1800);
+        injectListeningContextIntoRealtime();
       };
 
       dc.onmessage = async (ev) => {
@@ -5028,6 +5304,7 @@
         const type = msg.type || '';
 
         if (type === 'input_audio_buffer.speech_started') {
+          injectListeningContextIntoRealtime();
           if (rtAiSpeaking) {
             rtAiSpeaking = false;
             rtSawOutputAudioStart = false;
@@ -5062,6 +5339,7 @@
           if (type === 'output_audio_buffer.started') rtSawOutputAudioStart = true;
           cancelPendingUnmute();
           rtAiSpeaking = true;
+          window.__fieldlogRealtimeAiSpeaking = true;
           setRealtimeMicMuted(false);
           setVoiceUI('speaking');
         } else if (
@@ -5069,6 +5347,7 @@
           type === 'output_audio_buffer.cleared'
         ) {
           rtAiSpeaking = false;
+          window.__fieldlogRealtimeAiSpeaking = false;
           rtSawOutputAudioStart = false;
           if (realtimePc === pc && rtPendingCalls === 0) {
             setVoiceUI('listening');
@@ -5082,6 +5361,11 @@
           if (msg.transcript && msg.transcript.trim()) {
             rtAssistantTranscript = msg.transcript.trim();
             showLiveCaption('ai', rtAssistantTranscript, '', false);
+            fetch('/api/agent/listening-context', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ text: rtAssistantTranscript, source: 'tts' })
+            }).catch(() => {});
           }
         } else if (type === 'response.function_call_arguments.done') {
           const toolName = msg.name || '';

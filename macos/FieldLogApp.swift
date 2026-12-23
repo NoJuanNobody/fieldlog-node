@@ -3,6 +3,8 @@ import WebKit
 import AVFoundation
 import CoreMedia
 import CoreImage
+import CoreAudio
+import AudioToolbox
 import ScreenCaptureKit
 import Network
 import UserNotifications
@@ -245,12 +247,29 @@ final class SystemAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private var musicPcmAccumulator: [Int16] = []
     private let packetSamples = 1024 // 64ms @ 16kHz mono
     private var isRunning = false
+    private var wantedRunning = false
     private var captureVideoEnabled = false
+    private var lastSeparateMusicApps = true
+    private var lastAllowSystemPrompt = false
     private var lastFramePushTime: CFAbsoluteTime = 0
+    private var lastAudioCallbackAt: CFAbsoluteTime = 0
+    private var lastNonSilentAt: CFAbsoluteTime = 0
+    private var lastTelemetryLogAt: CFAbsoluteTime = 0
+    private var lastSampleRate: Double = 0
+    private var lastChannelCount: UInt32 = 0
+    private var lastRms: Float = 0
+    private var lastPeak: Float = 0
+    private var watchdogRestarts: Int = 0
+    private var watchdogTimer: DispatchSourceTimer?
+    private var deviceChangeDebounce: DispatchWorkItem?
+    private var defaultOutputDeviceID: AudioDeviceID = 0
+    private var coreAudioListening = false
+    private var restartInFlight = false
     var onAudioPacket: ((String) -> Void)?
     var onMusicAudioPacket: ((String) -> Void)?
     var onVideoFrame: ((String) -> Void)?
     var onStatusChange: ((Bool, String) -> Void)?
+    var onTelemetry: (([String: Any]) -> Void)?
 
     private func logApp(_ msg: String) {
         let logURL = FileManager.default.homeDirectoryForCurrentUser
@@ -269,10 +288,17 @@ final class SystemAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func start(separateMusicApps: Bool, captureVideo: Bool = false, allowSystemPrompt: Bool = false) {
-        stop()
+        stopInternal(notify: false)
+        wantedRunning = true
+        lastSeparateMusicApps = separateMusicApps
+        lastAllowSystemPrompt = allowSystemPrompt
         captureVideoEnabled = captureVideo
+        lastAudioCallbackAt = CFAbsoluteTimeGetCurrent()
+        lastNonSilentAt = lastAudioCallbackAt
+        installCoreAudioListeners()
+        startWatchdog()
         let hasPerm = CGPreflightScreenCaptureAccess()
-        logApp("SystemAudioCapture.start(separateMusic=\(separateMusicApps), captureVideo=\(captureVideo), cgPreflight=\(hasPerm), allowPrompt=\(allowSystemPrompt))")
+        logApp("SystemAudioCapture.start(separateMusic=\(separateMusicApps), captureVideo=\(captureVideo), cgPreflight=\(hasPerm), allowPrompt=\(allowSystemPrompt), output=\(describeDefaultOutputDevice()))")
         // Only invoke SCShareableContent when permission is already granted OR on the very first prompt attempt.
         // Calling SCShareableContent without permission forces macOS to pop the "Open System Settings / Deny" dialog every time.
         if !hasPerm && !allowSystemPrompt {
@@ -400,6 +426,12 @@ final class SystemAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stop() {
+        wantedRunning = false
+        stopInternal(notify: true)
+        stopWatchdog()
+    }
+
+    private func stopInternal(notify: Bool) {
         isRunning = false
         captureVideoEnabled = false
         pcmAccumulator.removeAll(keepingCapacity: true)
@@ -412,15 +444,201 @@ final class SystemAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             musicStream = nil
             ms.stopCapture { _ in }
         }
-        DispatchQueue.main.async { [weak self] in
-            self?.onStatusChange?(false, "stopped")
+        if notify {
+            DispatchQueue.main.async { [weak self] in
+                self?.onStatusChange?(false, "stopped")
+            }
         }
+    }
+
+    private func recoverCapture(reason: String) {
+        guard wantedRunning, !restartInFlight else { return }
+        restartInFlight = true
+        watchdogRestarts += 1
+        logApp("SystemAudioCapture recover (\(reason)) restart #\(watchdogRestarts) sr=\(Int(lastSampleRate)) ch=\(lastChannelCount) rms=\(String(format: "%.4f", lastRms)) peak=\(String(format: "%.4f", lastPeak)) output=\(describeDefaultOutputDevice())")
+        emitTelemetry(event: "recover", reason: reason)
+        let sep = lastSeparateMusicApps
+        let video = captureVideoEnabled
+        let prompt = lastAllowSystemPrompt
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self = self else { return }
+            self.restartInFlight = false
+            guard self.wantedRunning else { return }
+            self.start(separateMusicApps: sep, captureVideo: video, allowSystemPrompt: prompt)
+        }
+    }
+
+    private func startWatchdog() {
+        stopWatchdog()
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now() + 1.5, repeating: 1.5)
+        timer.setEventHandler { [weak self] in
+            self?.watchdogTick()
+        }
+        watchdogTimer = timer
+        timer.resume()
+    }
+
+    private func stopWatchdog() {
+        watchdogTimer?.cancel()
+        watchdogTimer = nil
+    }
+
+    private func watchdogTick() {
+        guard wantedRunning else { return }
+        let now = CFAbsoluteTimeGetCurrent()
+        emitTelemetry(event: "tick", reason: isRunning ? "running" : "starting")
+        if isRunning && lastAudioCallbackAt > 0 && (now - lastAudioCallbackAt) > 2.8 {
+            recoverCapture(reason: "stall_no_buffers")
+            return
+        }
+        if isRunning && lastSampleRate > 0 && lastSampleRate <= 16000.0 && defaultOutputLooksLikeBluetoothHFP() {
+            // Headset flipped into HFP; ScreenCaptureKit often keeps running but goes silent.
+            if lastRms < 0.0008 && (now - lastNonSilentAt) > 4.0 {
+                recoverCapture(reason: "bluetooth_hfp_silence")
+            }
+        }
+    }
+
+    private func emitTelemetry(event: String, reason: String) {
+        let payload: [String: Any] = [
+            "event": event,
+            "reason": reason,
+            "running": isRunning,
+            "sampleRate": lastSampleRate,
+            "channels": lastChannelCount,
+            "rms": lastRms,
+            "peak": lastPeak,
+            "restarts": watchdogRestarts,
+            "outputDevice": describeDefaultOutputDevice(),
+            "outputSampleRate": currentOutputNominalSampleRate()
+        ]
+        DispatchQueue.main.async { [weak self] in
+            self?.onTelemetry?(payload)
+        }
+    }
+
+    private func installCoreAudioListeners() {
+        guard !coreAudioListening else {
+            refreshDefaultOutputDeviceListener()
+            return
+        }
+        coreAudioListening = true
+        var defaultOut = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let sys = AudioObjectID(kAudioObjectSystemObject)
+        AudioObjectAddPropertyListenerBlock(sys, &defaultOut, DispatchQueue.main) { [weak self] _, _ in
+            self?.handleOutputHardwareChange(reason: "default_output_changed")
+        }
+        var devicesAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        AudioObjectAddPropertyListenerBlock(sys, &devicesAddr, DispatchQueue.main) { [weak self] _, _ in
+            self?.handleOutputHardwareChange(reason: "device_list_changed")
+        }
+        refreshDefaultOutputDeviceListener()
+    }
+
+    private func refreshDefaultOutputDeviceListener() {
+        let newID = currentDefaultOutputDeviceID()
+        if defaultOutputDeviceID != 0 && defaultOutputDeviceID != newID {
+            var rateAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyNominalSampleRate,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            AudioObjectRemovePropertyListenerBlock(defaultOutputDeviceID, &rateAddr, DispatchQueue.main) { _, _ in }
+        }
+        defaultOutputDeviceID = newID
+        guard newID != 0 else { return }
+        var rateAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        AudioObjectAddPropertyListenerBlock(newID, &rateAddr, DispatchQueue.main) { [weak self] _, _ in
+            self?.handleOutputHardwareChange(reason: "nominal_sample_rate_changed")
+        }
+    }
+
+    private func handleOutputHardwareChange(reason: String) {
+        refreshDefaultOutputDeviceListener()
+        logApp("CoreAudio \(reason): \(describeDefaultOutputDevice()) @ \(Int(currentOutputNominalSampleRate())) Hz")
+        emitTelemetry(event: "device_change", reason: reason)
+        deviceChangeDebounce?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.recoverCapture(reason: reason)
+        }
+        deviceChangeDebounce = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
+    }
+
+    private func currentDefaultOutputDeviceID() -> AudioDeviceID {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var deviceID = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let status = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &deviceID)
+        return status == noErr ? deviceID : 0
+    }
+
+    private func currentOutputNominalSampleRate() -> Double {
+        let deviceID = currentDefaultOutputDeviceID()
+        guard deviceID != 0 else { return 0 }
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var rate = Float64(0)
+        var size = UInt32(MemoryLayout<Float64>.size)
+        let status = AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &rate)
+        return status == noErr ? rate : 0
+    }
+
+    private func describeDefaultOutputDevice() -> String {
+        let deviceID = currentDefaultOutputDeviceID()
+        guard deviceID != 0 else { return "unknown" }
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioObjectPropertyName,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var name: CFString = "" as CFString
+        var size = UInt32(MemoryLayout<CFString>.size)
+        let status = withUnsafeMutablePointer(to: &name) { ptr -> OSStatus in
+            AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, ptr)
+        }
+        if status == noErr {
+            return name as String
+        }
+        return "device_\(deviceID)"
+    }
+
+    private func defaultOutputLooksLikeBluetoothHFP() -> Bool {
+        let name = describeDefaultOutputDevice().lowercased()
+        let rate = currentOutputNominalSampleRate()
+        let bt = name.contains("airpods") || name.contains("bluetooth") || name.contains("jbl")
+            || name.contains("headset") || name.contains("hands-free") || name.contains("beats")
+        return bt && rate > 0 && rate <= 16000.0
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         isRunning = false
+        logApp("SCStream didStopWithError: \(error.localizedDescription)")
         DispatchQueue.main.async { [weak self] in
             self?.onStatusChange?(false, "stopped_err: \(error.localizedDescription)")
+        }
+        if wantedRunning {
+            recoverCapture(reason: "stream_stopped_err")
         }
     }
 
@@ -451,12 +669,15 @@ final class SystemAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
 
         guard type == .audio else { return }
+        lastAudioCallbackAt = CFAbsoluteTimeGetCurrent()
         guard let fmtDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
               let asbdPtr = CMAudioFormatDescriptionGetStreamBasicDescription(fmtDesc) else { return }
 
         let asbd = asbdPtr.pointee
         let numFrames = CMSampleBufferGetNumSamples(sampleBuffer)
         if numFrames <= 0 { return }
+        lastSampleRate = asbd.mSampleRate
+        lastChannelCount = asbd.mChannelsPerFrame
 
         var blockBuffer: CMBlockBuffer?
         let bufferListSize = MemoryLayout<AudioBufferList>.size + MemoryLayout<AudioBuffer>.size * 4
@@ -530,6 +751,26 @@ final class SystemAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             }
         }
 
+        var sumSq: Float = 0
+        var peak: Float = 0
+        for s in mono {
+            sumSq += s * s
+            let a = abs(s)
+            if a > peak { peak = a }
+        }
+        let rms = sqrt(sumSq / Float(max(1, mono.count)))
+        lastRms = rms
+        lastPeak = peak
+        if rms >= 0.004 {
+            lastNonSilentAt = CFAbsoluteTimeGetCurrent()
+        }
+        let nowTel = CFAbsoluteTimeGetCurrent()
+        if nowTel - lastTelemetryLogAt >= 1.0 {
+            lastTelemetryLogAt = nowTel
+            logApp("sysaudio level sr=\(Int(asbd.mSampleRate)) ch=\(asbd.mChannelsPerFrame) frames=\(numFrames) rms=\(String(format: "%.4f", rms)) peak=\(String(format: "%.4f", peak))")
+            emitTelemetry(event: "level", reason: rms < 0.0008 ? "silent" : "active")
+        }
+
         // Downsample to 16kHz mono Int16 (boxcar anti-alias decimation for 44.1kHz/48kHz -> 16kHz)
         let isMusicBus = (stream === self.musicStream)
         let inRate = asbd.mSampleRate > 0 ? asbd.mSampleRate : 48000.0
@@ -571,6 +812,198 @@ final class SystemAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                 DispatchQueue.main.async { [weak self] in
                     self?.onAudioPacket?(b64)
                 }
+            }
+        }
+    }
+}
+
+/// Captures a virtual loopback input such as BlackHole 2ch so FieldLog can tap
+/// coreaudiod through a Multi-Output Device instead of ScreenCaptureKit.
+final class LoopbackAudioCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
+    private let session = AVCaptureSession()
+    private let audioQueue = DispatchQueue(label: "local.fieldlog.loopback", qos: .userInteractive)
+    private var pcmAccumulator: [Int16] = []
+    private let packetSamples = 1024
+    private var isRunning = false
+    var onAudioPacket: ((String) -> Void)?
+    var onStatusChange: ((Bool, String) -> Void)?
+    var onTelemetry: (([String: Any]) -> Void)?
+    private var lastRms: Float = 0
+    private var lastPeak: Float = 0
+    private var lastSampleRate: Double = 0
+    private var lastLogAt: CFAbsoluteTime = 0
+
+    static func availableLoopbackDevices() -> [AVCaptureDevice] {
+        let devices: [AVCaptureDevice]
+        if #available(macOS 14.0, *) {
+            devices = AVCaptureDevice.DiscoverySession(
+                deviceTypes: [.microphone, .external],
+                mediaType: .audio,
+                position: .unspecified
+            ).devices
+        } else {
+            devices = AVCaptureDevice.devices(for: .audio)
+        }
+        return devices.filter { dev in
+            let n = dev.localizedName.lowercased()
+            return n.contains("blackhole") || n.contains("loopback") || n.contains("soundflower")
+                || n.contains("vb-cable") || n.contains("virtual cable")
+        }
+    }
+
+    static func preferredBlackHoleDevice() -> AVCaptureDevice? {
+        let found = availableLoopbackDevices()
+        return found.first(where: { $0.localizedName.lowercased().contains("blackhole 2ch") }) ?? found.first
+    }
+
+    func start(device: AVCaptureDevice) {
+        stop()
+        session.beginConfiguration()
+        session.inputs.forEach { session.removeInput($0) }
+        session.outputs.forEach { session.removeOutput($0) }
+        do {
+            let input = try AVCaptureDeviceInput(device: device)
+            guard session.canAddInput(input) else {
+                session.commitConfiguration()
+                onStatusChange?(false, "loopback_input_failed")
+                return
+            }
+            session.addInput(input)
+            let output = AVCaptureAudioDataOutput()
+            output.setSampleBufferDelegate(self, queue: audioQueue)
+            guard session.canAddOutput(output) else {
+                session.commitConfiguration()
+                onStatusChange?(false, "loopback_output_failed")
+                return
+            }
+            session.addOutput(output)
+            session.commitConfiguration()
+            session.startRunning()
+            isRunning = session.isRunning
+            onStatusChange?(isRunning, isRunning ? "loopback:\(device.localizedName)" : "loopback_start_failed")
+        } catch {
+            session.commitConfiguration()
+            onStatusChange?(false, "loopback_error: \(error.localizedDescription)")
+        }
+    }
+
+    func stop() {
+        isRunning = false
+        pcmAccumulator.removeAll(keepingCapacity: true)
+        if session.isRunning {
+            session.stopRunning()
+        }
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        guard isRunning, CMSampleBufferDataIsReady(sampleBuffer) else { return }
+        guard let fmtDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
+              let asbdPtr = CMAudioFormatDescriptionGetStreamBasicDescription(fmtDesc) else { return }
+        let asbd = asbdPtr.pointee
+        lastSampleRate = asbd.mSampleRate
+        let numFrames = CMSampleBufferGetNumSamples(sampleBuffer)
+        if numFrames <= 0 { return }
+
+        var blockBuffer: CMBlockBuffer?
+        let bufferListSize = MemoryLayout<AudioBufferList>.size + MemoryLayout<AudioBuffer>.size * 4
+        let rawPtr = UnsafeMutableRawPointer.allocate(byteCount: bufferListSize, alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { rawPtr.deallocate() }
+        let ablPtr = rawPtr.bindMemory(to: AudioBufferList.self, capacity: 1)
+        let status = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sampleBuffer,
+            bufferListSizeNeededOut: nil,
+            bufferListOut: ablPtr,
+            bufferListSize: bufferListSize,
+            blockBufferAllocator: nil,
+            blockBufferMemoryAllocator: nil,
+            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
+            blockBufferOut: &blockBuffer
+        )
+        guard status == noErr else { return }
+        let abl = UnsafeMutableAudioBufferListPointer(ablPtr)
+        guard !abl.isEmpty else { return }
+
+        var mono = [Float](repeating: 0, count: numFrames)
+        let isFloat = (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0
+        if isFloat, let mData = abl[0].mData {
+            let chCount = max(1, Int(asbd.mChannelsPerFrame))
+            let nonInterleaved = (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
+            if nonInterleaved {
+                let ch = Float(abl.count)
+                for buf in abl {
+                    guard let data = buf.mData else { continue }
+                    let count = min(numFrames, Int(buf.mDataByteSize) / MemoryLayout<Float>.size)
+                    let ptr = data.assumingMemoryBound(to: Float.self)
+                    for i in 0..<count { mono[i] += ptr[i] / ch }
+                }
+            } else {
+                let total = Int(abl[0].mDataByteSize) / MemoryLayout<Float>.size
+                let frames = min(numFrames, total / chCount)
+                let ptr = mData.assumingMemoryBound(to: Float.self)
+                let inv = 1.0 / Float(chCount)
+                for i in 0..<frames {
+                    var sum: Float = 0
+                    let base = i * chCount
+                    for c in 0..<chCount { sum += ptr[base + c] }
+                    mono[i] = sum * inv
+                }
+            }
+        } else if asbd.mBitsPerChannel == 16, let mData = abl[0].mData {
+            let chCount = max(1, Int(asbd.mChannelsPerFrame))
+            let total = Int(abl[0].mDataByteSize) / MemoryLayout<Int16>.size
+            let frames = min(numFrames, total / chCount)
+            let ptr = mData.assumingMemoryBound(to: Int16.self)
+            let inv = 1.0 / (Float(chCount) * 32768.0)
+            for i in 0..<frames {
+                var sum: Float = 0
+                let base = i * chCount
+                for c in 0..<chCount { sum += Float(ptr[base + c]) }
+                mono[i] = sum * inv
+            }
+        }
+
+        var sumSq: Float = 0
+        var peak: Float = 0
+        for s in mono {
+            sumSq += s * s
+            peak = max(peak, abs(s))
+        }
+        lastRms = sqrt(sumSq / Float(max(1, mono.count)))
+        lastPeak = peak
+        let now = CFAbsoluteTimeGetCurrent()
+        if now - lastLogAt >= 1.0 {
+            lastLogAt = now
+            onTelemetry?([
+                "event": "loopback_level",
+                "sampleRate": lastSampleRate,
+                "channels": asbd.mChannelsPerFrame,
+                "rms": lastRms,
+                "peak": lastPeak,
+                "source": "loopback"
+            ])
+        }
+
+        let inRate = asbd.mSampleRate > 0 ? asbd.mSampleRate : 48000.0
+        let step = max(1.0, inRate / 16000.0)
+        var pos = 0.0
+        let stepInt = max(1, Int(step.rounded()))
+        while Int(pos) < mono.count {
+            let start = Int(pos)
+            let end = min(mono.count, start + stepInt)
+            var acc: Float = 0
+            for j in start..<end { acc += mono[j] }
+            let avg = acc / Float(max(1, end - start))
+            let clamped = max(-1.0, min(1.0, avg))
+            pcmAccumulator.append(Int16(clamped * 32767.0))
+            pos += step
+        }
+        while pcmAccumulator.count >= packetSamples {
+            let slice = Array(pcmAccumulator.prefix(packetSamples))
+            pcmAccumulator.removeFirst(packetSamples)
+            let data = slice.withUnsafeBufferPointer { Data(buffer: $0) }
+            let b64 = data.base64EncodedString()
+            DispatchQueue.main.async { [weak self] in
+                self?.onAudioPacket?(b64)
             }
         }
     }
@@ -896,6 +1329,9 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
     private let kCaptureHeadphones = "FieldLogCaptureHeadphones"
     private let kSeparateMusic = "FieldLogSeparateMusic"
     private let kHasPromptedScreenPerm = "FieldLogHasPromptedScreenPerm"
+    private let kSystemAudioSource = "FieldLogSystemAudioSource"
+    private var loopbackCaptureObj: AnyObject?
+    private var lastSysTelemetry: [String: Any] = [:]
     private let kShowActivityHUD = "FieldLogShowActivityHUD"
 
     private var showActivityHUD: Bool {
@@ -917,6 +1353,15 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
     private var separateMusicApps: Bool {
         get { UserDefaults.standard.object(forKey: kSeparateMusic) == nil ? true : UserDefaults.standard.bool(forKey: kSeparateMusic) }
         set { UserDefaults.standard.set(newValue, forKey: kSeparateMusic) }
+    }
+
+    /// "screencapture" (default) or "loopback" (BlackHole / virtual cable).
+    private var systemAudioSource: String {
+        get {
+            let raw = UserDefaults.standard.string(forKey: kSystemAudioSource) ?? "screencapture"
+            return raw == "loopback" ? "loopback" : "screencapture"
+        }
+        set { UserDefaults.standard.set(newValue, forKey: kSystemAudioSource) }
     }
 
     private var isFloating: Bool {
@@ -1124,6 +1569,7 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         let cap = SystemAudioCapture()
         cap.onAudioPacket = { [weak self] b64 in
             guard let self = self else { return }
+            if self.systemAudioSource == "loopback" { return }
             self.cameraWebView?.evaluateJavaScript(
                 "window.__fieldlogPushSystemAudio && window.__fieldlogPushSystemAudio('\(b64)')",
                 completionHandler: nil
@@ -1145,6 +1591,7 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         }
         cap.onStatusChange = { [weak self] active, status in
             guard let self = self else { return }
+            if self.systemAudioSource == "loopback" { return }
             self.systemAudioActive = active
             self.systemAudioStatus = status
             if active {
@@ -1156,10 +1603,74 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
             self.updateAudioButtonTitle()
             self.pushAudioStateToWebView()
         }
+        cap.onTelemetry = { [weak self] payload in
+            self?.lastSysTelemetry = payload
+            self?.pushAudioStateToWebView()
+        }
         self.sysAudioCaptureObj = cap
+
+        let loop = LoopbackAudioCapture()
+        loop.onAudioPacket = { [weak self] b64 in
+            guard let self = self else { return }
+            self.cameraWebView?.evaluateJavaScript(
+                "window.__fieldlogPushSystemAudio && window.__fieldlogPushSystemAudio('\(b64)')",
+                completionHandler: nil
+            )
+        }
+        loop.onStatusChange = { [weak self] active, status in
+            guard let self = self else { return }
+            guard self.systemAudioSource == "loopback" else { return }
+            self.systemAudioActive = active
+            self.systemAudioStatus = status
+            self.updateAudioButtonTitle()
+            self.pushAudioStateToWebView()
+        }
+        loop.onTelemetry = { [weak self] payload in
+            self?.lastSysTelemetry = payload
+            self?.pushAudioStateToWebView()
+        }
+        self.loopbackCaptureObj = loop
+
         // Only auto-start system audio if user previously opted in AND already granted permission
-        if captureHeadphones && CGPreflightScreenCaptureAccess() {
-            cap.start(separateMusicApps: separateMusicApps, captureVideo: screenVideoActive, allowSystemPrompt: false)
+        if captureHeadphones {
+            startPreferredSystemAudioCapture(allowSystemPrompt: false)
+        }
+    }
+
+    private func startPreferredSystemAudioCapture(allowSystemPrompt: Bool) {
+        if systemAudioSource == "loopback" {
+            if #available(macOS 13.0, *), let cap = sysAudioCaptureObj as? SystemAudioCapture {
+                // Keep ScreenCaptureKit only when screen video is required; audio comes from loopback.
+                if screenVideoActive {
+                    cap.start(separateMusicApps: separateMusicApps, captureVideo: true, allowSystemPrompt: allowSystemPrompt)
+                } else {
+                    cap.stop()
+                }
+            }
+            guard let device = LoopbackAudioCapture.preferredBlackHoleDevice() else {
+                systemAudioActive = false
+                systemAudioStatus = "loopback_missing"
+                updateAudioButtonTitle()
+                pushAudioStateToWebView()
+                return
+            }
+            (loopbackCaptureObj as? LoopbackAudioCapture)?.start(device: device)
+            return
+        }
+        (loopbackCaptureObj as? LoopbackAudioCapture)?.stop()
+        if #available(macOS 13.0, *), let cap = sysAudioCaptureObj as? SystemAudioCapture {
+            if captureHeadphones && (CGPreflightScreenCaptureAccess() || allowSystemPrompt) {
+                cap.start(separateMusicApps: separateMusicApps, captureVideo: screenVideoActive, allowSystemPrompt: allowSystemPrompt)
+            } else if screenVideoActive {
+                cap.start(separateMusicApps: separateMusicApps, captureVideo: true, allowSystemPrompt: allowSystemPrompt)
+            }
+        }
+    }
+
+    private func stopPreferredSystemAudioCapture() {
+        (loopbackCaptureObj as? LoopbackAudioCapture)?.stop()
+        if #available(macOS 13.0, *), let cap = sysAudioCaptureObj as? SystemAudioCapture {
+            cap.stop()
         }
     }
 
@@ -1237,7 +1748,23 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         if #available(macOS 13.0, *), let cap = sysAudioCaptureObj as? SystemAudioCapture, screenVideoActive, cap.screenServer.port > 0 {
             streamUrlJs = "\"http://127.0.0.1:\(cap.screenServer.port)/screen.mjpg\""
         }
-        let js = "window.__fieldlogSystemAudioState && window.__fieldlogSystemAudioState({native:true, enabled:\(captureHeadphones ? "true" : "false"), active:\(systemAudioActive ? "true" : "false"), screenActive:\(screenVideoActive ? "true" : "false"), screenStreamUrl:\(streamUrlJs), separateMusic:\(separateMusicApps ? "true" : "false"), permPrompted:\(hasPromptedScreenPerm ? "true" : "false"), status:\(systemAudioStatus.debugDescription)});"
+        let loopbacks = LoopbackAudioCapture.availableLoopbackDevices().map { $0.localizedName }
+        let loopJson: String
+        if let data = try? JSONSerialization.data(withJSONObject: loopbacks),
+           let s = String(data: data, encoding: .utf8) {
+            loopJson = s
+        } else {
+            loopJson = "[]"
+        }
+        let tel = lastSysTelemetry
+        let sr = (tel["sampleRate"] as? Double) ?? 0
+        let ch = (tel["channels"] as? UInt32) ?? (tel["channels"] as? Int).map { UInt32($0) } ?? 0
+        let rms = (tel["rms"] as? Float) ?? Float((tel["rms"] as? Double) ?? 0)
+        let peak = (tel["peak"] as? Float) ?? Float((tel["peak"] as? Double) ?? 0)
+        let restarts = (tel["restarts"] as? Int) ?? 0
+        let outName = (tel["outputDevice"] as? String) ?? ""
+        let outRate = (tel["outputSampleRate"] as? Double) ?? 0
+        let js = "window.__fieldlogSystemAudioState && window.__fieldlogSystemAudioState({native:true, enabled:\(captureHeadphones ? "true" : "false"), active:\(systemAudioActive ? "true" : "false"), screenActive:\(screenVideoActive ? "true" : "false"), screenStreamUrl:\(streamUrlJs), separateMusic:\(separateMusicApps ? "true" : "false"), permPrompted:\(hasPromptedScreenPerm ? "true" : "false"), status:\(systemAudioStatus.debugDescription), source:\"\(systemAudioSource)\", loopbackDevices:\(loopJson), sampleRate:\(sr), channels:\(ch), rms:\(rms), peak:\(peak), watchdogRestarts:\(restarts), outputDevice:\(outName.debugDescription), outputSampleRate:\(outRate)});"
         cameraWebView?.evaluateJavaScript(js, completionHandler: nil)
     }
 
@@ -1247,14 +1774,12 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
             captureHeadphones = true
         }
         applyScreenShareWindowLayout(active: screenVideoActive)
-        if #available(macOS 13.0, *), let cap = sysAudioCaptureObj as? SystemAudioCapture {
-            if captureHeadphones || screenVideoActive {
-                // Explicit user click on Screen Share always attempts ScreenCaptureKit
-                // (with stable Apple Development signing, macOS remembers the grant across rebuilds)
-                cap.start(separateMusicApps: separateMusicApps, captureVideo: screenVideoActive, allowSystemPrompt: screenVideoActive)
-            } else {
-                cap.stop()
-            }
+        if captureHeadphones || screenVideoActive {
+            // Explicit user click on Screen Share always attempts ScreenCaptureKit
+            // (with stable Apple Development signing, macOS remembers the grant across rebuilds)
+            startPreferredSystemAudioCapture(allowSystemPrompt: screenVideoActive)
+        } else {
+            stopPreferredSystemAudioCapture()
         }
         updateAudioButtonTitle()
         pushAudioStateToWebView()
@@ -1320,12 +1845,10 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
             hasPromptedScreenPerm = true
         }
         captureHeadphones.toggle()
-        if #available(macOS 13.0, *), let cap = sysAudioCaptureObj as? SystemAudioCapture {
-            if captureHeadphones || screenVideoActive {
-                cap.start(separateMusicApps: separateMusicApps, captureVideo: screenVideoActive, allowSystemPrompt: allowPrompt)
-            } else {
-                cap.stop()
-            }
+        if captureHeadphones || screenVideoActive {
+            startPreferredSystemAudioCapture(allowSystemPrompt: allowPrompt)
+        } else {
+            stopPreferredSystemAudioCapture()
         }
         updateAudioButtonTitle()
         pushAudioStateToWebView()
@@ -1333,8 +1856,17 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
 
     @objc private func toggleSeparateMusicApps() {
         separateMusicApps.toggle()
-        if #available(macOS 13.0, *), (captureHeadphones || screenVideoActive), let cap = sysAudioCaptureObj as? SystemAudioCapture {
-            cap.start(separateMusicApps: separateMusicApps, captureVideo: screenVideoActive)
+        if captureHeadphones || screenVideoActive {
+            startPreferredSystemAudioCapture(allowSystemPrompt: false)
+        }
+        updateAudioButtonTitle()
+        pushAudioStateToWebView()
+    }
+
+    @objc private func toggleLoopbackSource() {
+        systemAudioSource = systemAudioSource == "loopback" ? "screencapture" : "loopback"
+        if captureHeadphones || screenVideoActive {
+            startPreferredSystemAudioCapture(allowSystemPrompt: false)
         }
         updateAudioButtonTitle()
         pushAudioStateToWebView()
@@ -1447,6 +1979,7 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
             (useCloud ? "Switch to Local Node (localhost:8787)" : "Switch to Cloud (Allowlist)", #selector(toggleServerMode), ""),
             (captureHeadphones ? "✓ Capture Headphone Audio" : "Capture Headphone Audio", #selector(toggleHeadphoneCapture), ""),
             (separateMusicApps ? "✓ Separate Music Apps (Spotify/Music)" : "Separate Music Apps (Spotify/Music)", #selector(toggleSeparateMusicApps), ""),
+            (systemAudioSource == "loopback" ? "✓ Use BlackHole / Loopback Input" : "Use BlackHole / Loopback Input", #selector(toggleLoopbackSource), ""),
             (isFloating ? "Disable Always on Top" : "Float Above All Apps", #selector(toggleFloatAction), ""),
             nil,
             ("Quit FieldLog", #selector(quitApp), "q")
@@ -1624,6 +2157,7 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         camConfig.userContentController.add(self, name: "systemAudioToggle")
         camConfig.userContentController.add(self, name: "nativeMicToggle")
         camConfig.userContentController.add(self, name: "separateMusicToggle")
+        camConfig.userContentController.add(self, name: "systemAudioSource")
         camConfig.userContentController.add(self, name: "screenCaptureToggle")
         camConfig.userContentController.add(self, name: "copyText")
         camConfig.userContentController.add(self, name: "openPrivacySettings")
@@ -1877,6 +2411,17 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
             }
         } else if message.name == "separateMusicToggle" {
             toggleSeparateMusicApps()
+        } else if message.name == "systemAudioSource" {
+            if let src = message.body as? String, src == "loopback" || src == "screencapture" {
+                systemAudioSource = src
+                if captureHeadphones || screenVideoActive {
+                    startPreferredSystemAudioCapture(allowSystemPrompt: false)
+                }
+                updateAudioButtonTitle()
+                pushAudioStateToWebView()
+            } else {
+                toggleLoopbackSource()
+            }
         } else if message.name == "screenCaptureToggle" {
             toggleScreenCapture()
         } else if message.name == "focusWebView" {
