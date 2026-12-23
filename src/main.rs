@@ -2169,7 +2169,7 @@ fn client_rate_key(headers: &HeaderMap) -> String {
 }
 
 fn release_download_urls() -> serde_json::Value {
-    let version = env::var("FIELDLOG_RELEASE_VERSION").unwrap_or_else(|_| "v0.2.0".to_string());
+    let version = env::var("FIELDLOG_RELEASE_VERSION").unwrap_or_else(|_| "v0.3.0".to_string());
     serde_json::json!({
         "version": version,
         "arm64": format!("https://github.com/NoJuanNobody/fieldlog-node/releases/download/{}/FieldLog-{}-aarch64-apple-darwin.dmg", version, version),
@@ -3161,7 +3161,7 @@ async fn invite_claim(
         let _ = writeln!(f, "{}", record);
     }
 
-    let version = env::var("FIELDLOG_RELEASE_VERSION").unwrap_or_else(|_| "v0.2.0".to_string());
+    let version = env::var("FIELDLOG_RELEASE_VERSION").unwrap_or_else(|_| "v0.3.0".to_string());
     let download_url = format!(
         "https://github.com/NoJuanNobody/fieldlog-node/releases/download/{}/FieldLog-{}-{}.dmg",
         version, version, arch_target
