@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FieldLog Settings</title>
+<style>
+  body { font-family:-apple-system,system-ui,sans-serif; background:#0b100e; color:#e6f2ec; margin:0 auto; max-width:760px; padding:1.5rem 1rem 3rem; line-height:1.45; }
+  h1 { font-size:1.6rem; margin:.2rem 0; } .muted{color:#8b9e93;font-size:.92em}
+  .card{border:1px solid rgba(255,255,255,.12);border-radius:14px;padding:1rem 1.25rem;margin:1rem 0;background:rgba(255,255,255,.04)}
+  .card h2{font-size:1rem;margin:.1rem 0 .7rem}
+  label{display:grid;gap:4px;font-size:.9em;margin:.6rem 0}
+  select,input[type=text],input[type=password]{padding:.55rem .7rem;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:#0d1411;color:#e6f2ec;font-size:1em}
+  button{padding:.5rem 1rem;border-radius:8px;border:1px solid rgba(16,185,129,.5);background:rgba(16,185,129,.15);color:#6ee7b7;cursor:pointer;font-weight:600}
+  .row{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}.row>*{flex:1}.row button{flex:0}
+  .ok{color:#4ade80}.warn{color:#fbbf24}
+  input[type=range]{width:100%;accent-color:#10b981}
+  ul{margin:.3rem 0;padding-left:1.2rem} a{color:#6ee7b7}
+  .toggle{display:flex;justify-content:space-between;align-items:center;padding:.5rem 0}
+  input[type=checkbox]{accent-color:#10b981;width:18px;height:18px}
+</style>
+</head>
+<body>
+<p class="muted"><a href="/">← Field Log</a></p>
+<h1>Settings</h1>
+<p class="muted">Model, voice, and sources — everything that used to crowd the Sources tab.
+The quick popover on the main screen now only handles camera, mic, and screen.</p>
+
+<div class="card">
+  <h2>🧠 Brain — model</h2>
+  <p id="status" class="muted">loading…</p>
+  <label>Provider
+    <select id="provider">
+      <option value="ollama">Local · Ollama</option>
+      <option value="xai">Cloud · xAI Grok Voice</option>
+      <option value="openai">Cloud · OpenAI</option>
+      <option value="openrouter">Cloud · OpenRouter</option>
+      <option value="nanogpt">Cloud · NanoGPT</option>
+    </select>
+  </label>
+  <label>Filter models <input id="filter" type="text" placeholder="Search… (Enter = use as custom model ID)"></label>
+  <label>Model <select id="model"></select></label>
+  <div class="row">
+    <input id="key" type="password" placeholder="API key for this provider" autocomplete="off">
+    <button id="save-key">Save key</button>
+  </div>
+  <p id="key-status" class="muted"></p>
+</div>
+
+<div class="card">
+  <h2>Voice</h2>
+  <label>AI voice <select id="voice"></select></label>
+  <div class="toggle"><span>Fast voice</span><input id="fast" type="checkbox"></div>
+  <label>Voice boost <span id="boost-val" class="muted"></span>
+    <input id="boost" type="range" min="0.5" max="2.5" step="0.05"></label>
+  <p class="muted">Voice settings are shared with the main screen (same browser storage).</p>
+</div>
+
+<div class="card">
+  <h2>Audio &amp; video sources</h2>
+  <p class="muted">Pick the live camera/mic from the Sources button on the main screen.
+  Detected on this device:</p>
+  <div id="devices"><p class="muted">checking…</p></div>
+  <div class="row"><button id="grant">Allow camera/mic to see names</button>
+  <a href="/audio">Routing studio →</a></div>
+</div>
+
+<div class="card">
+  <h2>More</h2>
+  <p><a href="/telemetry">Telemetry</a> · <a href="/skydive">Skydive</a> ·
+     <a href="/dashboard">Dashboard</a> · <a href="/audio">Audio routing</a></p>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let cfg = {};
+const modelField = p => ({openai:'openai_model',nanogpt:'nanogpt_model',xai:'xai_model',ollama:'ollama_model'}[p]||'openrouter_model');
+const keyField = p => ({openai:'openai_api_key',nanogpt:'nanogpt_api_key',xai:'xai_api_key'}[p]||'openrouter_api_key');
+const esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+let allModels = [];
+
+async function save(patch){
+  const r = await fetch('/api/llm/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(patch)});
+  if(r.ok){ cfg = await r.json(); renderStatus(); }
+  return r.ok;
+}
+function renderStatus(){
+  const p = cfg.provider||'ollama';
+  $('provider').value = p;
+  $('status').innerHTML = `Active: <strong>${esc(cfg.active_provider||p)}</strong> · ${esc(cfg.active_model||'')}` +
+    (cfg.ollama_enabled ? ' · <span class="ok">Ollama on</span>' : '');
+  const keyOk = {openai:cfg.openai_configured,nanogpt:cfg.nanogpt_configured,xai:cfg.xai_configured,openrouter:cfg.openrouter_configured}[p];
+  $('key-status').innerHTML = p==='ollama' ? 'Local — no key needed.'
+    : keyOk ? '<span class="ok">🔑 key ready</span>' : '<span class="warn">key needed</span>';
+  $('key').style.display = p==='ollama' ? 'none' : '';
+  $('save-key').style.display = p==='ollama' ? 'none' : '';
+}
+function renderModels(){
+  const p = cfg.provider||'ollama', cur = cfg[modelField(p)]||'';
+  const q = $('filter').value.trim().toLowerCase();
+  let list = q ? allModels.filter(m=>m.id.toLowerCase().includes(q)||(m.name||'').toLowerCase().includes(q)) : allModels;
+  if(cur && !list.some(m=>m.id===cur)) list = [{id:cur,name:cur},...list];
+  $('model').innerHTML = list.slice(0,300).map(m=>
+    `<option value="${esc(m.id)}" ${m.id===cur?'selected':''}>${esc(m.name&&m.name!==m.id?m.id+' — '+m.name:m.id)}</option>`).join('');
+}
+async function loadModels(){
+  allModels = [];
+  try{
+    const r = await fetch('/api/llm/models?provider='+encodeURIComponent(cfg.provider||'ollama'));
+    if(r.ok){ const d = await r.json(); if(Array.isArray(d.models)) allModels = d.models; }
+  }catch(_){}
+  renderModels();
+}
+async function load(){
+  try{ const r = await fetch('/api/llm/config'); if(r.ok) cfg = await r.json(); }catch(_){}
+  renderStatus(); loadModels();
+}
+$('provider').addEventListener('change', async e=>{ await save({provider:e.target.value}); $('filter').value=''; loadModels(); });
+$('filter').addEventListener('input', renderModels);
+$('filter').addEventListener('keydown', async e=>{
+  if(e.key==='Enter' && e.target.value.trim()){
+    await save({[modelField(cfg.provider||'ollama')]: e.target.value.trim()});
+    e.target.value=''; renderModels();
+  }
+});
+$('model').addEventListener('change', e=>save({[modelField(cfg.provider||'ollama')]: e.target.value}));
+$('save-key').addEventListener('click', async ()=>{
+  const v = $('key').value.trim(); if(!v) return;
+  if(await save({[keyField(cfg.provider||'ollama')]: v})){ $('key').value=''; }
+});
+
+// Voice settings share localStorage with the main screen.
+const VOICES = ['coral','verse','ash','ballad','echo','sage','shimmer','alloy','fable','onyx','nova'];
+let mixer = {};
+try{ mixer = JSON.parse(localStorage.getItem('fieldlog_mixer_cfg')||'{}'); }catch(_){}
+const saveMixer = ()=>{ try{ localStorage.setItem('fieldlog_mixer_cfg', JSON.stringify(mixer)); }catch(_){} };
+$('voice').innerHTML = VOICES.map(v=>`<option ${mixer.voiceName===v?'selected':''}>${v}</option>`).join('');
+$('voice').addEventListener('change', e=>{ mixer.voiceName=e.target.value; saveMixer(); });
+$('fast').checked = mixer.fastRealtime !== false;
+$('fast').addEventListener('change', e=>{ mixer.fastRealtime=e.target.checked; saveMixer(); });
+const boost = $('boost'); boost.value = mixer.voiceBoost ?? mixer.micGain ?? 1.7;
+const showBoost = ()=> $('boost-val').textContent = Math.round(boost.value*100)+'%';
+showBoost();
+boost.addEventListener('input', ()=>{ mixer.voiceBoost=mixer.micGain=parseFloat(boost.value); showBoost(); saveMixer(); });
+
+// Detected devices (read-only here; live switching stays on the main screen).
+async function listDevices(){
+  if(!navigator.mediaDevices?.enumerateDevices){ $('devices').innerHTML='<p class="muted">Not supported in this browser.</p>'; return; }
+  const devs = await navigator.mediaDevices.enumerateDevices();
+  const group = (kind,title)=>{ const items=devs.filter(d=>d.kind===kind);
+    return `<p><strong>${title}</strong></p><ul>${items.length?items.map(d=>`<li>${esc(d.label||'(unnamed — allow access)')}</li>`).join(''):'<li class="muted">none</li>'}</ul>`; };
+  $('devices').innerHTML = group('videoinput','Cameras')+group('audioinput','Microphones')+group('audiooutput','Speakers');
+}
+$('grant').addEventListener('click', async ()=>{
+  try{ const s = await navigator.mediaDevices.getUserMedia({audio:true,video:true});
+       s.getTracks().forEach(t=>t.stop()); }catch(_){}
+  listDevices();
+});
+load(); listDevices();
+</script>
+</body>
+</html>

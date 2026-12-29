@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build, bundle, sign, and package FieldLog v0.2.0 DMG(s) for macOS.
+# Build, bundle, sign, and package FieldLog v0.3.0 DMG(s) for macOS.
 # Bundles `fieldlog-node` inside `FieldLog.app/Contents/MacOS/` so recipients need
 # zero Homebrew, zero Whisper download, and zero Terminal commands.
 #
@@ -10,7 +10,7 @@ set -euo pipefail
 #   NOTARY_KEYCHAIN_PROFILE="fieldlog-notary"
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${FIELDLOG_VERSION:-v0.2.0}"
+VERSION="${FIELDLOG_VERSION:-v0.3.0}"
 ARCH_RAW="$(uname -m)"
 case "$ARCH_RAW" in
   arm64)  DEFAULT_TARGET="aarch64-apple-darwin" ;;

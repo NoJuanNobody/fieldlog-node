@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FieldLog Telemetry (local)</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem; background: #0f1115; color: #e6e9ee; }
+  h1 { font-size: 1.4rem; } h2 { font-size: 1.05rem; margin-top: 2rem; }
+  .muted { color: #9aa4b2; } .cards { display: flex; gap: 1rem; flex-wrap: wrap; }
+  .card { background: #171b22; border: 1px solid #262c38; border-radius: 10px; padding: 1rem 1.25rem; min-width: 150px; }
+  .card .n { font-size: 1.6rem; font-weight: 650; }
+  table { border-collapse: collapse; font-size: .85rem; }
+  th, td { padding: .3rem .6rem; text-align: left; border-bottom: 1px solid #262c38; }
+  .heat td { width: 22px; height: 18px; padding: 0; border: 1px solid #0f1115; text-align: center; font-size: .65rem; }
+  button { background: #232a36; color: #e6e9ee; border: 1px solid #39424f; border-radius: 8px; padding: .5rem 1rem; cursor: pointer; }
+  button:hover { background: #2b3442; } a { color: #7cc4ff; }
+  code { background: #171b22; padding: .1rem .35rem; border-radius: 4px; }
+</style>
+</head>
+<body>
+<h1>FieldLog Telemetry <span class="muted">(local only — nothing leaves this node)</span></h1>
+<p class="muted">Command/route IDs, outcomes, and durations only. No PHI/PII, no user content,
+no arguments, paths, names, emails, or IPs are ever recorded. Retention is permanent;
+export/delete below are manual operator actions.</p>
+<p>Status: <strong id="status">loading…</strong>
+  <button id="toggle" type="button">Toggle</button>
+  <a href="/api/telemetry/export" download="fieldlog-telemetry.jsonl"><button type="button">Export JSONL</button></a>
+  <button id="purge" type="button">Delete all telemetry…</button>
+</p>
+<div class="cards" id="cards"></div>
+<h2>Usage heat map <span class="muted">(requests by weekday × hour, UTC)</span></h2>
+<table class="heat" id="heatmap"></table>
+<h2>Top commands</h2>
+<table id="commands"><thead><tr><th>Command</th><th>Count</th><th>Errors</th><th>Avg ms</th></tr></thead><tbody></tbody></table>
+<h2>Recent audits</h2>
+<table id="audits"><thead><tr><th>Time (UTC)</th><th>Command</th><th>Outcome</th><th>Status</th><th>Verified</th></tr></thead><tbody></tbody></table>
+<h2>Recent error logs</h2>
+<table id="logs"><thead><tr><th>Time (UTC)</th><th>Command</th><th>Level</th><th>Status</th></tr></thead><tbody></tbody></table>
+<script>
+const $ = (s) => document.querySelector(s);
+function td(text) { const el = document.createElement('td'); el.textContent = text; return el; }
+function fmtTime(ms) { return new Date(ms).toISOString().replace('T', ' ').slice(0, 19); }
+let enabled = false;
+async function load() {
+  const r = await fetch('/api/telemetry/summary');
+  if (!r.ok) { $('#status').textContent = 'unavailable (' + r.status + ')'; return; }
+  const s = await r.json();
+  enabled = s.enabled;
+  $('#status').textContent = s.enabled ? 'ON (local)' : 'OFF — opt in to start collecting';
+  if (s.env_override !== null && s.env_override !== undefined)
+    $('#status').textContent += ' · forced by FIELDLOG_TELEMETRY env';
+  $('#toggle').textContent = s.enabled ? 'Turn off' : 'Turn on (opt in)';
+  const cards = [
+    ['Requests', s.http_requests], ['Errors', s.errors],
+    ['Error rate', (s.error_rate * 100).toFixed(1) + '%'],
+    ['Avg ms', s.avg_duration_ms.toFixed(1)], ['p95 ms', s.p95_duration_ms],
+    ['Total events', s.total_events],
+  ];
+  $('#cards').replaceChildren(...cards.map(([label, n]) => {
+    const d = document.createElement('div'); d.className = 'card';
+    const num = document.createElement('div'); num.className = 'n'; num.textContent = n;
+    const lab = document.createElement('div'); lab.className = 'muted'; lab.textContent = label;
+    d.append(num, lab); return d;
+  }));
+  // Heat map
+  const days = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+  const max = Math.max(1, ...s.heatmap.flat());
+  const table = $('#heatmap'); table.replaceChildren();
+  const head = document.createElement('tr'); head.append(td(''));
+  for (let h = 0; h < 24; h++) head.append(td(String(h)));
+  table.append(head);
+  s.heatmap.forEach((row, d) => {
+    const tr = document.createElement('tr'); tr.append(td(days[d]));
+    row.forEach((count, h) => {
+      const cell = td(count || '');
+      const intensity = count / max;
+      cell.style.background = count ? `rgba(64,156,255,${0.15 + intensity * 0.85})` : '#171b22';
+      cell.title = `${days[d]} ${h}:00 UTC — ${count} requests`;
+      tr.append(cell);
+    });
+    table.append(tr);
+  });
+  const fill = (sel, rows) => $(sel + ' tbody').replaceChildren(...rows.map(cells => {
+    const tr = document.createElement('tr'); cells.forEach(c => tr.append(td(c))); return tr;
+  }));
+  fill('#commands', s.top_commands.map(c => [c.command, c.count, c.errors, c.avg_duration_ms.toFixed(1)]));
+  fill('#audits', s.recent_audits.map(e => [fmtTime(e.ts_unix_ms), e.command, e.outcome, e.status ?? '', e.verified ?? '']));
+  fill('#logs', s.recent_logs.map(e => [fmtTime(e.ts_unix_ms), e.command, e.level ?? '', e.status ?? '']));
+}
+$('#toggle').addEventListener('click', async () => {
+  await fetch('/api/telemetry/settings', { method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ enabled: !enabled }) });
+  load();
+});
+$('#purge').addEventListener('click', async () => {
+  if (!confirm('Permanently delete all local telemetry history? This cannot be undone.')) return;
+  await fetch('/api/telemetry/events', { method: 'DELETE' });
+  load();
+});
+load();
+</script>
+</body>
+</html>
