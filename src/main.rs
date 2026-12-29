@@ -25,7 +25,10 @@ use audio_routing::{
 };
 use auth::AuthGate;
 use permission_gate::PermissionGate;
-use plugins::{MarketplaceConfig, PluginInstallReq, PluginManager, PluginOpError, PluginUiError};
+use plugins::{
+    MarketplaceConfig, PluginInstallReq, PluginManager, PluginOpError, PluginUiError,
+    FIELDLOG_VERSION,
+};
 use continuity::ContinuityStore;
 use axum::{
     body::{Body, Bytes},
@@ -48,6 +51,11 @@ use pair_invite::{
     canonical_invite_bytes, canonical_turn_bytes, format_short_code, mint_turn_credentials,
     verify_pair_invite_record, CreatePairInviteReq, PairInviteRecord, PairInviteStore,
     TurnCredentialsReq,
+};
+use permission_gate::PermissionGate;
+use plugins::{
+    MarketplaceConfig, PluginInstallReq, PluginManager, PluginOpError, PluginUiError,
+    FIELDLOG_VERSION,
 };
 use serde::{Deserialize, Serialize};
 use shell::ShellManager;
@@ -538,6 +546,17 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/app/update/apply", post(app_update_apply))
         .route("/transcriptions", get(serve_transcriptions))
         .route("/harness", get(serve_harness))
+        .route("/plugins/{name}/ui", get(serve_plugin_ui))
+        .route("/api/plugins", get(plugins_list))
+        .route("/api/plugins/marketplace", get(plugins_marketplace))
+        .route(
+            "/api/plugins/marketplace/config",
+            get(plugins_marketplace_config_get).post(plugins_marketplace_config_set),
+        )
+        .route("/api/plugins/install", post(plugins_install))
+        .route("/api/plugins/{name}/enable", post(plugins_enable))
+        .route("/api/plugins/{name}/disable", post(plugins_disable))
+        .route("/api/plugins/{name}", delete(plugins_delete))
         .route("/vendor/xterm.min.js", get(serve_xterm_js))
         .route("/vendor/xterm.min.css", get(serve_xterm_css))
         .route("/vendor/addon-fit.min.js", get(serve_xterm_fit_js))
@@ -3021,7 +3040,12 @@ async fn handle_xai_voice_bridge(
             "voice": xai_voice,
             "instructions": instructions,
             "tools": tools,
-            "turn_detection": { "type": "server_vad" },
+            "turn_detection": {
+                "type": "server_vad",
+                "threshold": 0.45,
+                "silence_duration_ms": 500,
+                "prefix_padding_ms": 300
+            },
             "audio": {
                 "input": { "format": { "type": "audio/pcm", "rate": 16000 } },
                 "output": { "format": { "type": "audio/pcm", "rate": 24000 } }
@@ -3049,7 +3073,11 @@ async fn handle_xai_voice_bridge(
         while let Some(Ok(msg)) = u_rx.next().await {
             match msg {
                 TungMsg::Text(t) => {
-                    if c_tx.send(AxumWsMsg::Text(t.to_string().into())).await.is_err() {
+                    let s = t.to_string();
+                    if s.contains("\"type\":\"error\"") || s.contains("\"type\": \"error\"") {
+                        tracing::warn!(payload = %s, "xAI Grok Voice upstream error");
+                    }
+                    if c_tx.send(AxumWsMsg::Text(s.into())).await.is_err() {
                         break;
                     }
                 }
@@ -3962,15 +3990,330 @@ async fn app_update_check() -> Json<serde_json::Value> {
     Json(info)
 }
 
-async fn app_update_apply() -> Json<serde_json::Value> {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    let refresh_script = format!("{home}/.agents/skills/fieldlog-refresh/scripts/refresh_fieldlog.sh");
-    let launch_update = |script: String| -> bool {
-        match proc_supervisor::ProcessSupervisor::global()
-            .command(
-                proc_supervisor::ProcessCategory::System,
-                "fieldlog-app-update",
-                "bash",
+async fn app_update_status() -> Json<updater::UpdateStatusSnapshot> {
+    Json(updater::read_update_status())
+}
+
+async fn app_update_apply(
+    body: Option<Json<updater::ApplyUpdateReq>>,
+) -> Json<serde_json::Value> {
+    let req = body.map(|Json(r)| r).unwrap_or_default();
+    Json(updater::trigger_update(req))
+}
+
+async fn serve_plugin_ui(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Html<String>, (StatusCode, String)> {
+    match state.plugins.get_ui_html(&name).await {
+        Ok(html) => Ok(Html(html)),
+        Err(PluginUiError::InvalidName(msg)) => Err((StatusCode::BAD_REQUEST, msg)),
+        Err(PluginUiError::NotFound(n)) => {
+            Err((StatusCode::NOT_FOUND, format!("plugin '{}' not found", n)))
+        }
+        Err(PluginUiError::Disabled(n)) => Err((
+            StatusCode::FORBIDDEN,
+            format!("plugin '{}' is disabled and not loaded", n),
+        )),
+        Err(PluginUiError::NoUi(n)) => Err((
+            StatusCode::NOT_FOUND,
+            format!("plugin '{}' has no UI page", n),
+        )),
+    }
+}
+
+async fn plugins_list(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let plugins = state.plugins.list().await;
+    Ok(Json(serde_json::json!({ "plugins": plugins })))
+}
+
+async fn plugins_marketplace(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let cfg = state.plugins.marketplace_config().await;
+    let sources = state.plugins.effective_marketplace_sources().await;
+    let primary_dir = sources
+        .first()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| state.plugins.marketplace_dir().display().to_string());
+    let source_strings: Vec<String> = sources.iter().map(|p| p.display().to_string()).collect();
+    let plugins = state.plugins.list_marketplace().await;
+    Ok(Json(serde_json::json!({
+        "marketplace_dir": primary_dir,
+        "configured_dir": cfg.marketplace_dir,
+        "pinned_sources": cfg.pinned_sources,
+        "sources": source_strings,
+        "fieldlog_version": FIELDLOG_VERSION,
+        "plugins": plugins,
+    })))
+}
+
+async fn plugins_marketplace_config_get(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let cfg = state.plugins.marketplace_config().await;
+    let sources: Vec<String> = state
+        .plugins
+        .effective_marketplace_sources()
+        .await
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    Ok(Json(serde_json::json!({
+        "marketplace_dir": cfg.marketplace_dir,
+        "pinned_sources": cfg.pinned_sources,
+        "sources": sources,
+    })))
+}
+
+async fn plugins_marketplace_config_set(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<MarketplaceConfig>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let cfg = state
+        .plugins
+        .update_marketplace_config(req)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let sources: Vec<String> = state
+        .plugins
+        .effective_marketplace_sources()
+        .await
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    let plugins = state.plugins.list_marketplace().await;
+    Ok(Json(serde_json::json!({
+        "marketplace_dir": sources.first().cloned().unwrap_or_default(),
+        "configured_dir": cfg.marketplace_dir,
+        "pinned_sources": cfg.pinned_sources,
+        "sources": sources,
+        "fieldlog_version": FIELDLOG_VERSION,
+        "plugins": plugins,
+    })))
+}
+
+async fn plugins_install(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<PluginInstallReq>,
+) -> Result<(StatusCode, Json<plugins::PluginInfo>), (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let info = state
+        .plugins
+        .install(req)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok((StatusCode::CREATED, Json(info)))
+}
+
+fn map_plugin_op_err(err: PluginOpError) -> (StatusCode, String) {
+    match err {
+        PluginOpError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg),
+        PluginOpError::NotFound(n) => (StatusCode::NOT_FOUND, format!("plugin '{}' not found", n)),
+        PluginOpError::Internal(msg) => (StatusCode::INTERNAL_SERVER_ERROR, msg),
+    }
+}
+
+async fn plugins_enable(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Json<plugins::PluginInfo>, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let info = state
+        .plugins
+        .enable(&name)
+        .await
+        .map_err(map_plugin_op_err)?;
+    Ok(Json(info))
+}
+
+async fn plugins_disable(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Json<plugins::PluginInfo>, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let info = state
+        .plugins
+        .disable(&name)
+        .await
+        .map_err(map_plugin_op_err)?;
+    Ok(Json(info))
+}
+
+async fn plugins_delete(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    state
+        .plugins
+        .delete(&name)
+        .await
+        .map_err(map_plugin_op_err)?;
+    Ok(Json(serde_json::json!({ "deleted": true, "name": name })))
+}
+
+#[cfg(test)]
+mod plugin_tool_api_tests {
+    use super::*;
+    use axum::body::to_bytes;
+    use std::path::Path;
+    use uuid::Uuid;
+
+    fn make_test_state(tmp: &Path) -> Arc<AppState> {
+        let identity =
+            NodeIdentity::load_or_create(&tmp.join("identity.key")).expect("test identity");
+        let store = Arc::new(CasStore::open(tmp, identity.clone()).expect("test store"));
+        let voice = VoiceEngine::from_env(tmp);
+        let vad = NeuralVad::from_env();
+        let shell = Arc::new(ShellManager::new(tmp.to_path_buf()));
+        let continuity = Arc::new(ContinuityStore::new(tmp));
+        let plugins = Arc::new(PluginManager::load(tmp));
+        let permission_gate = Arc::new(PermissionGate::new(tmp));
+        let agent = AgentHarness::from_env(
+            tmp,
+            Arc::clone(&store),
+            Arc::clone(&shell),
+            Arc::clone(&continuity),
+        )
+        .with_plugins(Arc::clone(&plugins))
+        .with_permission_gate(Arc::clone(&permission_gate));
+        let signal = SignalHub::new(tmp, identity, None);
+        let pair_invites = PairInviteStore::open(tmp);
+        let social = SocialPublisher::from_env();
+        let auth = AuthGate::from_env(tmp, b"test-seed");
+        let http = reqwest::Client::new();
+        Arc::new(AppState {
+            store,
+            voice,
+            vad,
+            agent,
+            shell,
+            continuity,
+            signal,
+            pair_invites,
+            social,
+            auth,
+            http,
+            local_token: None,
+            public_url: "http://127.0.0.1:8787".to_string(),
+            is_cloud_server: false,
+            audio_router: new_shared_audio_router(),
+            plugins,
+            permission_gate,
+        })
+    }
+
+    #[tokio::test]
+    async fn api_agent_tools_lists_and_agent_exec_tool_invokes_test_plugin() {
+        let tmp = env::temp_dir().join(format!("fieldlog_api_plugin_test_{}", Uuid::new_v4()));
+        tokio::fs::create_dir_all(&tmp).await.unwrap();
+        let state = make_test_state(&tmp);
+
+        let before_count = state.agent.tool_count();
+        agent::test_plugin::register(&state.agent).expect("register test plugin");
+
+        // 1. Verify GET /api/agent/tools exposes the registered plugin tool
+        let list_resp = agent_tools_list(State(Arc::clone(&state)))
+            .await
+            .into_response();
+        assert_eq!(list_resp.status(), StatusCode::OK);
+        let list_bytes = to_bytes(list_resp.into_body(), usize::MAX).await.unwrap();
+        let list_json: serde_json::Value = serde_json::from_slice(&list_bytes).unwrap();
+        assert_eq!(list_json["count"].as_u64().unwrap() as usize, before_count + 1);
+        let tools = list_json["tools"].as_array().expect("tools array");
+        assert_eq!(tools.len(), before_count + 1);
+        assert!(tools
+            .iter()
+            .any(|t| t["name"] == agent::test_plugin::TOOL_NAME));
+
+        // 2. Verify POST /api/agent/tool invokes the plugin tool through agent_exec_tool
+        let exec_resp = agent_exec_tool(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Json(AgentToolReq {
+                tool: agent::test_plugin::TOOL_NAME.to_string(),
+                args: serde_json::json!({ "message": "from_api" }),
+            }),
+        )
+        .await
+        .expect("agent_exec_tool ok")
+        .into_response();
+        assert_eq!(exec_resp.status(), StatusCode::OK);
+        let exec_bytes = to_bytes(exec_resp.into_body(), usize::MAX).await.unwrap();
+        let exec_result: agent::ToolExecResult = serde_json::from_slice(&exec_bytes).unwrap();
+        assert!(exec_result.ok);
+        assert_eq!(exec_result.tool, agent::test_plugin::TOOL_NAME);
+        assert_eq!(
+            exec_result.output,
+            format!("{}: from_api", agent::test_plugin::CANNED_RESPONSE)
+        );
+        assert!(!exec_result.output_preview.is_empty());
+
+        let _ = tokio::fs::remove_dir_all(&tmp).await;
+    }
+
+    #[tokio::test]
+    async fn test_plugin_without_shell_permission_denied_via_agent_exec_tool_and_audited() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let tmp = env::temp_dir().join(format!(
+            "fieldlog_perm_gate_api_test_{}",
+            Uuid::new_v4()
+        ));
+        tokio::fs::create_dir_all(&tmp).await.unwrap();
+
+        // Create a test plugin manifest on disk declaring NO shell permission (only cas:read).
+        let plugin_dir = tmp.join("plugins").join("no_shell_test_plugin");
+        tokio::fs::create_dir_all(&plugin_dir).await.unwrap();
+        tokio::fs::write(
+            plugin_dir.join("plugin.json"),
+            r#"{
+  "name": "no_shell_test_plugin",
+  "version": "0.1.0",
+  "permissions": ["cas:read"],
+  "tools": [
+    {
+      "name": "no_shell_plugin_run_shell",
+      "description": "Attempts a shell tool call without shell permission",
+      "required_permissions": ["shell"]
+    }
+  ]
+}"#,
+        )
+        .await
+        .unwrap();
+
+        let state = make_test_state(&tmp);
+
+        let handler_ran = Arc::new(AtomicBool::new(false));
+        let ran_flag = Arc::clone(&handler_ran);
+        state
+            .agent
+            .register_plugin_tool(
+                "no_shell_test_plugin",
+                "no_shell_plugin_run_shell",
+                move |_args| {
+                    let ran_flag = Arc::clone(&ran_flag);
+                    async move {
+                        ran_flag.store(true, Ordering::SeqCst);
+                        Ok("shell executed".to_string())
+                    }
+                },
             )
             .args(["-c", &script])
             .spawn()
