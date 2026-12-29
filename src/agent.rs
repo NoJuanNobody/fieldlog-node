@@ -1073,7 +1073,7 @@ impl AgentHarness {
                 "messages": messages,
                 "tools": tools,
                 "tool_choice": "auto",
-                "max_tokens": 900
+                "max_tokens": 1600
             });
 
             let mut req = self.http.post(&endpoint).json(&payload);
@@ -1165,6 +1165,11 @@ impl AgentHarness {
                     .unwrap_or("")
                     .trim()
                     .to_string();
+                if final_reply.is_empty() {
+                    if let Some(rc) = msg["reasoning_content"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        final_reply = rc.chars().take(600).collect();
+                    }
+                }
                 break;
             }
 

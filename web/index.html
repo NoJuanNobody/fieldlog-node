@@ -4424,17 +4424,23 @@
     async function scoreNeuralVad(float16k) {
       if (vadInFlight) return lastVadProb;
       vadInFlight = true;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 3000);
       try {
         const res = await fetch('/api/voice/vad', {
           method: 'POST',
-          body: float16k.buffer.slice(float16k.byteOffset, float16k.byteOffset + float16k.byteLength)
+          body: float16k.buffer.slice(float16k.byteOffset, float16k.byteOffset + float16k.byteLength),
+          signal: ctrl.signal
         });
         if (res.ok) {
           const data = await res.json();
-          lastVadProb = data.prob || 0;
+          lastVadProb = (typeof data.prob === 'number' && !Number.isNaN(data.prob)) ? data.prob : 0;
         }
-      } catch (_) {}
-      vadInFlight = false;
+      } catch (_) {
+      } finally {
+        clearTimeout(timer);
+        vadInFlight = false;
+      }
       return lastVadProb;
     }
 
@@ -4471,19 +4477,23 @@
     let vadWorkletLoadedCtx = null;
     let vadWorkletNode = null;
     let lastNativeMicRms = 0;
+    let nativeMicPackets = 0;
+    let nativeMicForceWebFallback = false;
 
     function hasNativeMicBridge() {
-      return Boolean(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nativeMicToggle);
+      return !nativeMicForceWebFallback && Boolean(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nativeMicToggle);
     }
 
     async function attachNeuralMicTap(audioOnlyStream, onVadFrame, capturePcm = false) {
       vadPcmBuffer = [];
       lastNativeMicRms = 0;
+      nativeMicPackets = 0;
 
       // Native macOS FieldLog.app path: AVAudioEngine 16kHz Float32 bridge (immune to WebKit GPU VPIO zero-buffer bug)
       if (hasNativeMicBridge()) {
         window.__fieldlogPushNativeMic = (b64) => {
           if (!voiceSessionActive) return;
+          nativeMicPackets += 1;
           try {
             const bin = atob(b64);
             const bytes = new Uint8Array(bin.length);
@@ -4663,6 +4673,7 @@
         let consecutiveListenFrames = 0;
         let zeroRmsSince = performance.now();
         let attemptedMicRecovery = false;
+        let attemptedNativeBounce = false;
         const SILENCE_MS = 700;
         const MAX_TURN_MS = 25000;
         const MIN_CONSECUTIVE_SPEECH_FRAMES = 2;
@@ -4706,6 +4717,23 @@
           }
           if (rms > 0.0002) {
             zeroRmsSince = performance.now();
+          } else if (hasNativeMicBridge() && nativeMicPackets === 0 && !attemptedNativeBounce && performance.now() - zeroRmsSince > 2200) {
+            attemptedNativeBounce = true;
+            zeroRmsSince = performance.now();
+            showAgentHud('Resetting CoreAudio mic bridge…', false, 2400);
+            try { window.webkit.messageHandlers.nativeMicToggle.postMessage(false); } catch (_) {}
+            setTimeout(() => {
+              if (voiceSessionActive && voiceState === 'listening' && hasNativeMicBridge()) {
+                try { window.webkit.messageHandlers.nativeMicToggle.postMessage(true); } catch (_) {}
+              }
+            }, 150);
+          } else if (hasNativeMicBridge() && nativeMicPackets === 0 && attemptedNativeBounce && !attemptedMicRecovery && performance.now() - zeroRmsSince > 2400) {
+            attemptedMicRecovery = true;
+            nativeMicForceWebFallback = true;
+            try { window.webkit.messageHandlers.nativeMicToggle.postMessage(false); } catch (_) {}
+            showAgentHud('Native mic stalled — switching to WebAudio mic', false, 3000);
+            if (voiceSessionActive && voiceState === 'listening') startVoiceListenTurn();
+            return;
           } else if (!attemptedMicRecovery && !hasNativeMicBridge() && performance.now() - zeroRmsSince > 2200) {
             attemptedMicRecovery = true;
             // Pure digital silence detected: try switching to built-in mic automatically

@@ -52,11 +52,6 @@ use pair_invite::{
     verify_pair_invite_record, CreatePairInviteReq, PairInviteRecord, PairInviteStore,
     TurnCredentialsReq,
 };
-use permission_gate::PermissionGate;
-use plugins::{
-    MarketplaceConfig, PluginInstallReq, PluginManager, PluginOpError, PluginUiError,
-    FIELDLOG_VERSION,
-};
 use serde::{Deserialize, Serialize};
 use shell::ShellManager;
 use signal::{SignalEnvelope, SignalHub};
@@ -1234,9 +1229,11 @@ async fn set_llm_config(
         req.provider.clone(),
         req.openai_model.clone(),
         req.openrouter_model.clone(),
+        req.nanogpt_model.clone(),
         req.ollama_model.clone(),
         req.openai_api_key.clone(),
         req.openrouter_api_key.clone(),
+        req.nanogpt_api_key.clone(),
     );
     let status = state
         .agent
@@ -1885,7 +1882,9 @@ fn sync_voice_llm(state: &AppState) {
         Some(st.provider),
         Some(st.openai_model),
         Some(st.openrouter_model),
+        Some(st.nanogpt_model),
         Some(st.ollama_model),
+        None,
         None,
         None,
     );
@@ -1920,7 +1919,7 @@ async fn agent_tools_list(State(state): State<Arc<AppState>>) -> impl IntoRespon
         "count": state.agent.tool_count(),
         "deepseek_configured": state.agent.deepseek_configured(),
         "agy_available": state.agent.agy_available(),
-        "tools": AgentHarness::realtime_tool_definitions(),
+        "tools": state.agent.realtime_tools(),
     }))
 }
 
@@ -4197,6 +4196,8 @@ mod plugin_tool_api_tests {
         let social = SocialPublisher::from_env();
         let auth = AuthGate::from_env(tmp, b"test-seed");
         let http = reqwest::Client::new();
+        let telemetry = Arc::new(telemetry::Telemetry::open(tmp));
+        let skydive = Arc::new(skydive::service::SkydiveService::open(tmp, false));
         Arc::new(AppState {
             store,
             voice,
@@ -4215,6 +4216,8 @@ mod plugin_tool_api_tests {
             audio_router: new_shared_audio_router(),
             plugins,
             permission_gate,
+            telemetry,
+            skydive,
         })
     }
 
@@ -4315,37 +4318,268 @@ mod plugin_tool_api_tests {
                     }
                 },
             )
-            .args(["-c", &script])
-            .spawn()
-        {
-            Ok((id, mut child)) => {
-                tokio::spawn(async move {
-                    let code = child.wait().await.ok().and_then(|s| s.code());
-                    proc_supervisor::ProcessSupervisor::global()
-                        .mark_exited(&id, code)
-                        .await;
-                });
-                true
-            }
-            Err(_) => false,
-        }
-    };
-    let launched = if std::path::Path::new(&refresh_script).is_file() {
-        launch_update(format!(
-            "sleep 0.5 && bash '{refresh_script}' --all >/tmp/fieldlog-update.log 2>&1 &"
-        ))
-    } else {
-        launch_update(
-            "sleep 0.5 && curl -fsSL https://raw.githubusercontent.com/NoJuanNobody/fieldlog-node/main/install.sh | bash >/tmp/fieldlog-update.log 2>&1 &"
-                .to_string(),
+            .expect("register no-shell test plugin tool");
+
+        // Invoke through /api/agent/tool (agent_exec_tool)
+        let exec_resp = agent_exec_tool(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Json(AgentToolReq {
+                tool: "no_shell_plugin_run_shell".to_string(),
+                args: serde_json::json!({ "command": "whoami" }),
+            }),
         )
-    };
-    Json(serde_json::json!({
-        "started": launched,
-        "message": if launched {
-            "FieldLog update & restart initiated. The app will reopen in the top-right corner shortly."
-        } else {
-            "Could not launch background updater script."
-        }
-    }))
+        .await
+        .expect("agent_exec_tool should return structured error, not HTTP 500 or panic")
+        .into_response();
+        assert_eq!(exec_resp.status(), StatusCode::OK);
+
+        let exec_bytes = to_bytes(exec_resp.into_body(), usize::MAX).await.unwrap();
+        let exec_result: agent::ToolExecResult = serde_json::from_slice(&exec_bytes).unwrap();
+        assert!(!exec_result.ok, "shell tool call must be denied");
+        assert!(
+            !handler_ran.load(Ordering::SeqCst),
+            "denied plugin tool handler must never run"
+        );
+
+        // Agent receives a structured JSON error it can read cleanly.
+        let err_json: serde_json::Value =
+            serde_json::from_str(&exec_result.output).expect("structured JSON error");
+        assert_eq!(err_json["error"], "permission_denied");
+        assert_eq!(err_json["code"], "permission_denied");
+        assert_eq!(err_json["plugin"], "no_shell_test_plugin");
+        assert_eq!(err_json["tool"], "no_shell_plugin_run_shell");
+        assert_eq!(err_json["required_permission"], "shell");
+        assert_eq!(
+            err_json["declared_permissions"],
+            serde_json::json!(["cas:read"])
+        );
+
+        // Verify JSONL audit log entry was written to disk.
+        let audit_entries = state.permission_gate.read_audit_entries();
+        assert_eq!(audit_entries.len(), 1);
+        assert_eq!(audit_entries[0].decision, "denied");
+        assert_eq!(audit_entries[0].plugin, "no_shell_test_plugin");
+        assert_eq!(
+            audit_entries[0].tool.as_deref(),
+            Some("no_shell_plugin_run_shell")
+        );
+        assert_eq!(audit_entries[0].required_permission, "shell");
+
+        let _ = tokio::fs::remove_dir_all(&tmp).await;
+    }
+
+    #[tokio::test]
+    async fn plugin_routes_ui_state_persistence_and_panel_tools() {
+        let tmp = env::temp_dir().join(format!("fieldlog_plugin_p45_test_{}", Uuid::new_v4()));
+        tokio::fs::create_dir_all(&tmp).await.unwrap();
+        let state = make_test_state(&tmp);
+
+        // 1. Initially empty plugin list
+        let list0 = plugins_list(State(Arc::clone(&state)), HeaderMap::new())
+            .await
+            .expect("list ok")
+            .0;
+        assert_eq!(list0["plugins"].as_array().unwrap().len(), 0);
+
+        // 2. Install plugin with HTML UI
+        let (status, Json(installed)) = plugins_install(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Json(PluginInstallReq {
+                name: Some("weather-hud".to_string()),
+                version: Some("1.2.0".to_string()),
+                description: Some("Live weather HUD".to_string()),
+                author: Some("FieldLog".to_string()),
+                icon: None,
+                capabilities: Some(vec!["ui".to_string()]),
+                ui_entry: None,
+                ui_html: Some("<!doctype html><html><body><h1>Weather HUD</h1></body></html>".to_string()),
+                source_path: None,
+                enabled: Some(true),
+                ..Default::default()
+            }),
+        )
+        .await
+        .expect("install ok");
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(installed.name, "weather-hud");
+        assert!(installed.enabled);
+        assert!(installed.loaded);
+        assert!(installed.has_ui);
+
+        // 3. Serve plugin HTML UI at /plugins/{name}/ui
+        let Html(html) = serve_plugin_ui(
+            State(Arc::clone(&state)),
+            AxumPath("weather-hud".to_string()),
+        )
+        .await
+        .expect("serve ui ok");
+        assert!(html.contains("Weather HUD"));
+
+        // 4. Agent tools include plugin_open_panel and plugin_close_panel and execute cleanly
+        let list_resp = agent_tools_list(State(Arc::clone(&state)))
+            .await
+            .into_response();
+        let list_bytes = to_bytes(list_resp.into_body(), usize::MAX).await.unwrap();
+        let list_json: serde_json::Value = serde_json::from_slice(&list_bytes).unwrap();
+        let tools = list_json["tools"].as_array().unwrap();
+        assert!(tools.iter().any(|t| t["name"] == "plugin_open_panel"));
+        assert!(tools.iter().any(|t| t["name"] == "plugin_close_panel"));
+
+        let open_res = state
+            .agent
+            .execute_single_tool("plugin_open_panel", &serde_json::json!({ "name": "weather-hud" }))
+            .await;
+        assert!(open_res.ok, "plugin_open_panel failed: {}", open_res.output);
+        assert!(open_res.output.contains("/plugins/weather-hud/ui"));
+
+        let close_res = state
+            .agent
+            .execute_single_tool("plugin_close_panel", &serde_json::json!({ "name": "weather-hud" }))
+            .await;
+        assert!(close_res.ok, "plugin_close_panel failed: {}", close_res.output);
+
+        // 5. Disable plugin -> persists in data/plugins/state.json, UI returns 403, open_panel fails
+        let Json(disabled) = plugins_disable(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            AxumPath("weather-hud".to_string()),
+        )
+        .await
+        .expect("disable ok");
+        assert!(!disabled.enabled);
+        assert!(!disabled.loaded);
+
+        let ui_err = serve_plugin_ui(
+            State(Arc::clone(&state)),
+            AxumPath("weather-hud".to_string()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(ui_err.0, StatusCode::FORBIDDEN);
+
+        let open_disabled = state
+            .agent
+            .execute_single_tool("plugin_open_panel", &serde_json::json!({ "name": "weather-hud" }))
+            .await;
+        assert!(!open_disabled.ok);
+
+        // 6. Reload fresh PluginManager from same data dir -> disabled plugin is NOT loaded
+        let reloaded = PluginManager::load(&tmp);
+        let reloaded_list = reloaded.list().await;
+        assert_eq!(reloaded_list.len(), 1);
+        assert!(!reloaded_list[0].enabled);
+        assert!(!reloaded_list[0].loaded);
+
+        // 7. Re-enable plugin -> loads again and serves HTML
+        let Json(reenabled) = plugins_enable(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            AxumPath("weather-hud".to_string()),
+        )
+        .await
+        .expect("enable ok");
+        assert!(reenabled.enabled);
+        assert!(reenabled.loaded);
+        assert!(serve_plugin_ui(
+            State(Arc::clone(&state)),
+            AxumPath("weather-hud".to_string()),
+        )
+        .await
+        .is_ok());
+
+        // 8. Delete plugin -> removed from list and disk
+        let Json(deleted) = plugins_delete(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            AxumPath("weather-hud".to_string()),
+        )
+        .await
+        .expect("delete ok");
+        assert_eq!(deleted["deleted"], true);
+        let list_after = plugins_list(State(Arc::clone(&state)), HeaderMap::new())
+            .await
+            .expect("list ok")
+            .0;
+        assert_eq!(list_after["plugins"].as_array().unwrap().len(), 0);
+
+        let _ = tokio::fs::remove_dir_all(&tmp).await;
+    }
+
+    #[tokio::test]
+    async fn marketplace_route_lists_and_installs_disabled_by_default() {
+        let tmp = env::temp_dir().join(format!("fieldlog_plugin_p6_test_{}", Uuid::new_v4()));
+        let mp_plugin_dir = tmp.join("marketplace").join("compass-overlay");
+        tokio::fs::create_dir_all(&mp_plugin_dir).await.unwrap();
+        tokio::fs::write(
+            mp_plugin_dir.join("plugin.toml"),
+            r#"
+name = "compass-overlay"
+version = "0.9.1"
+author = "FieldLog"
+permissions = ["cas:read", "ui"]
+"#,
+        )
+        .await
+        .unwrap();
+        tokio::fs::write(
+            mp_plugin_dir.join("description.md"),
+            "Heading and bearing compass overlay for field captures.",
+        )
+        .await
+        .unwrap();
+        tokio::fs::write(
+            mp_plugin_dir.join("ui.html"),
+            "<!doctype html><html><body><h1>Compass</h1></body></html>",
+        )
+        .await
+        .unwrap();
+
+        let state = make_test_state(&tmp);
+
+        // 1. GET /api/plugins/marketplace lists the local marketplace plugin
+        let mp_json = plugins_marketplace(State(Arc::clone(&state)), HeaderMap::new())
+            .await
+            .expect("marketplace ok")
+            .0;
+        let items = mp_json["plugins"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"], "compass-overlay");
+        assert_eq!(items[0]["name"], "compass-overlay");
+        assert_eq!(items[0]["version"], "0.9.1");
+        assert_eq!(items[0]["permissions_summary"], "cas:read, ui");
+        assert_eq!(
+            items[0]["description"],
+            "Heading and bearing compass overlay for field captures."
+        );
+        assert_eq!(items[0]["installed"], false);
+
+        // 2. POST /api/plugins/install installs from marketplace disabled by default
+        let (status, Json(installed)) = plugins_install(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Json(PluginInstallReq {
+                marketplace_id: Some("compass-overlay".to_string()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .expect("marketplace install ok");
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(installed.name, "compass-overlay");
+        assert!(!installed.enabled);
+        assert!(!installed.loaded);
+        assert!(tmp.join("plugins/compass-overlay/plugin.json").is_file());
+
+        // 3. GET /api/plugins/marketplace now shows installed=true, enabled=false
+        let mp_after = plugins_marketplace(State(Arc::clone(&state)), HeaderMap::new())
+            .await
+            .expect("marketplace ok")
+            .0;
+        assert_eq!(mp_after["plugins"][0]["installed"], true);
+        assert_eq!(mp_after["plugins"][0]["enabled"], false);
+
+        let _ = tokio::fs::remove_dir_all(&tmp).await;
+    }
 }
