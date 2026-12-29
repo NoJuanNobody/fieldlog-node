@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPO="${FIELDLOG_REPO:-NoJuanNobody/fieldlog-node}"
-FALLBACK_VERSION="v0.2.0"
+FALLBACK_VERSION="v0.3.0"
 INSTALL_BIN_DIR="$HOME/.local/bin"
 CONFIG_DIR="$HOME/.config/fieldlog"
 ENV_FILE="$CONFIG_DIR/env"
@@ -87,6 +87,8 @@ if curl -fsSL "$DOWNLOAD_URL" -o "$TMP_DIR/$TARBALL"; then
   done
 
   install -m 755 "$TMP_DIR/fieldlog-node" "$INSTALL_BIN_DIR/fieldlog-node"
+  xattr -dr com.apple.quarantine "$INSTALL_BIN_DIR/fieldlog-node" 2>/dev/null || true
+  codesign --force --sign - "$INSTALL_BIN_DIR/fieldlog-node" >/dev/null 2>&1 || true
 
   if [[ -d "$TMP_DIR/FieldLog.app" ]]; then
     # Remove older app bundles from both /Applications and ~/Applications to prevent duplicates
@@ -101,7 +103,6 @@ if curl -fsSL "$DOWNLOAD_URL" -o "$TMP_DIR/$TARBALL"; then
       cp -R "$TMP_DIR/FieldLog.app" "$APP_DST"
     fi
     xattr -dr com.apple.quarantine "$APP_DST" 2>/dev/null || true
-    xattr -dr com.apple.quarantine "$INSTALL_BIN_DIR/fieldlog-node" 2>/dev/null || true
     codesign --force --deep --sign - "$APP_DST" >/dev/null 2>&1 || true
     info "Installed desktop app to $APP_DST (replaced any older installs)"
   fi
@@ -198,4 +199,8 @@ echo "  Config:  $ENV_FILE"
 echo "  Web UI:  http://localhost:8787"
 echo ""
 info "Launching FieldLog..."
-open -na "$APP_DST" 2>/dev/null || open "$APP_DST" 2>/dev/null || "$INSTALL_BIN_DIR/fieldlog-node" &
+if [[ -d "$APP_DST" ]]; then
+  open -na "$APP_DST" || open "$APP_DST" || true
+else
+  nohup "$INSTALL_BIN_DIR/fieldlog-node" >/tmp/fieldlog-node.log 2>&1 &
+fi

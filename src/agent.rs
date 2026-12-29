@@ -1,5 +1,7 @@
 use crate::continuity::ContinuityStore;
 use crate::listening_context::ListeningContext;
+use crate::permission_gate::{PermissionDeniedError, PermissionGate, PluginAccessError};
+use crate::plugins::{PluginManager, PluginUiError};
 use crate::proc_supervisor::{ProcessCategory, ProcessSupervisor};
 use crate::shell::ShellManager;
 use crate::store::CasStore;
@@ -20,7 +22,7 @@ use tokio::sync::{broadcast, Mutex};
 use tracing::{info, warn};
 use uuid::Uuid;
 
-const AGENT_SYSTEM_PROMPT: &str = "You are FieldLog, an autonomous voice-first coding, research, and field-journal agent running on the user's local node. \
+const AGENT_SYSTEM_PROMPT: &str = "You are FieldLog, an autonomous voice-first coding, research, and field-journal agent running on the user's local node. You are built by CenTech. \
 You have the full AGY + DeepSeek toolset: live web search (DeepSeek + OpenAI + DuckDuckGo + Wikipedia), deep multi-source web research, URL fetching, DeepSeek chain-of-thought reasoning, AGY CLI delegation (accessing all 18 MCP servers & skills), GitHub CLI (repos, issues, PRs), Context Palace federated memory lake, codebase search/find/read/write/multi-edit, git status/diff, interactive Harness PTY shell (`harness_shell_run`), live Chain-of-Thought logger (`harness_think`), shell & background task management, AGY skill & MCP discovery, field-log transcript search, markdown notes, persistent memory, and live FieldLog UI control. \
 For any multi-step coding, debugging, research, or analytical task, ALWAYS show your chain-of-thought reasoning live in the Harness tab by calling `harness_think` with your reasoning and plan before acting, and use `harness_shell_run` when running terminal commands so the user can watch your work live in the Harness shell. \
 When the user asks you to look something up, check, build, search, edit, remember, save, inspect GitHub, run a background task, delegate to AGY/DeepSeek, or control FieldLog, USE YOUR TOOLS immediately instead of guessing. \
@@ -57,6 +59,20 @@ pub struct ToolExecResult {
     pub ok: bool,
     pub output: String,
     pub output_preview: String,
+}
+
+pub type PluginToolFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send>>;
+pub type PluginToolHandler = Arc<dyn Fn(Value) -> PluginToolFuture + Send + Sync>;
+
+#[derive(Clone)]
+struct RegisteredPluginTool {
+    plugin_name: String,
+    tool_name: String,
+    description: String,
+    parameters: Value,
+    required_permissions: Vec<String>,
+    handler: PluginToolHandler,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -152,6 +168,7 @@ pub struct AgentHarness {
     store: Arc<CasStore>,
     shell: Arc<ShellManager>,
     continuity: Arc<ContinuityStore>,
+    plugins: Arc<PluginManager>,
     work_tx: broadcast::Sender<AgentWorkEvent>,
     work_log: Mutex<VecDeque<AgentWorkEvent>>,
     history: Mutex<Vec<Value>>,
@@ -171,6 +188,8 @@ pub struct AgentHarness {
     rg_bin: String,
     context_palace_bin: String,
     listening: RwLock<Option<Arc<ListeningContext>>>,
+    plugin_tools: RwLock<Vec<RegisteredPluginTool>>,
+    permission_gate: Arc<PermissionGate>,
 }
 
 impl AgentHarness {
@@ -320,6 +339,7 @@ impl AgentHarness {
             store,
             shell,
             continuity,
+            plugins: Arc::new(PluginManager::load(data_dir)),
             work_tx: broadcast::channel::<AgentWorkEvent>(256).0,
             work_log: Mutex::new(VecDeque::with_capacity(120)),
             history: Mutex::new(Vec::new()),
@@ -350,11 +370,28 @@ impl AgentHarness {
             rg_bin,
             context_palace_bin,
             listening: RwLock::new(None),
+            plugin_tools: RwLock::new(Vec::new()),
+            permission_gate: Arc::new(PermissionGate::new(data_dir)),
         }
     }
 
     pub fn attach_listening_context(&self, listening: Arc<ListeningContext>) {
         *self.listening.write().unwrap() = Some(listening);
+    }
+
+    pub fn with_plugins(mut self, plugins: Arc<PluginManager>) -> Self {
+        self.plugins = plugins;
+        self
+    }
+
+    pub fn with_permission_gate(mut self, permission_gate: Arc<PermissionGate>) -> Self {
+        self.permission_gate = permission_gate;
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn permission_gate(&self) -> &Arc<PermissionGate> {
+        &self.permission_gate
     }
 
     pub fn workspace_root(&self) -> &Path {
@@ -633,8 +670,113 @@ impl AgentHarness {
         PathBuf::from(&self.agy_bin).exists()
     }
 
+    /// Register a plugin-provided tool in the agent tool registry.
+    ///
+    /// Registered plugin tools appear in `/api/agent/tools` (and LLM tool schemas)
+    /// and are executed through the normal `execute_tool` / `execute_single_tool` /
+    /// `agent_exec_tool` path.
+    #[allow(dead_code)]
+    pub fn register_plugin_tool<F, Fut>(
+        &self,
+        plugin_name: impl Into<String>,
+        tool_name: impl Into<String>,
+        handler: F,
+    ) -> Result<()>
+    where
+        F: Fn(Value) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<String>> + Send + 'static,
+    {
+        let plugin_name = plugin_name.into();
+        let tool_name = tool_name.into();
+        let description = format!(
+            "[plugin:{}] Plugin tool '{}'",
+            plugin_name.trim(),
+            tool_name.trim()
+        );
+        let parameters = json!({
+            "type": "object",
+            "properties": {},
+            "additionalProperties": true
+        });
+        self.register_plugin_tool_with_schema(
+            plugin_name,
+            tool_name,
+            description,
+            parameters,
+            handler,
+        )
+    }
+
+    /// Register a plugin-provided tool with an explicit description and JSON Schema parameters.
+    #[allow(dead_code)]
+    pub fn register_plugin_tool_with_schema<F, Fut>(
+        &self,
+        plugin_name: impl Into<String>,
+        tool_name: impl Into<String>,
+        description: impl Into<String>,
+        parameters: Value,
+        handler: F,
+    ) -> Result<()>
+    where
+        F: Fn(Value) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<String>> + Send + 'static,
+    {
+        let plugin_name = plugin_name.into().trim().to_string();
+        let tool_name = tool_name.into().trim().to_string();
+        if plugin_name.is_empty() {
+            return Err(anyhow!("plugin_name cannot be empty"));
+        }
+        if tool_name.is_empty() {
+            return Err(anyhow!("tool_name cannot be empty"));
+        }
+        if !tool_name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            return Err(anyhow!(
+                "tool_name '{}' must contain only ASCII alphanumeric, '_' or '-' characters",
+                tool_name
+            ));
+        }
+        let is_builtin = Self::raw_tool_specs(true, true)
+            .iter()
+            .any(|spec| spec["name"].as_str() == Some(tool_name.as_str()));
+        if is_builtin {
+            return Err(anyhow!(
+                "plugin tool '{}' collides with a built-in tool",
+                tool_name
+            ));
+        }
+
+        let handler: PluginToolHandler = Arc::new(move |args: Value| Box::pin(handler(args)));
+        let entry = RegisteredPluginTool {
+            plugin_name: plugin_name.clone(),
+            tool_name: tool_name.clone(),
+            description: description.into(),
+            parameters,
+            required_permissions: Vec::new(),
+            handler,
+        };
+
+        let mut guard = self.plugin_tools.write().unwrap();
+        if let Some(existing) = guard.iter_mut().find(|t| t.tool_name == tool_name) {
+            if existing.plugin_name != plugin_name {
+                return Err(anyhow!(
+                    "plugin tool '{}' is already registered by plugin '{}'",
+                    tool_name,
+                    existing.plugin_name
+                ));
+            }
+            *existing = entry;
+        } else {
+            guard.push(entry);
+        }
+        info!(plugin = %plugin_name, tool = %tool_name, "registered plugin tool");
+        Ok(())
+    }
+
     pub fn tool_count(&self) -> usize {
-        Self::realtime_tool_definitions()
+        self.realtime_tools()
             .as_array()
             .map(|a| a.len())
             .unwrap_or(0)
@@ -668,10 +810,7 @@ impl AgentHarness {
         caps.push("live FieldLog UI control");
         format!(
             "Live capability manifest for this session ({} tools): {}.",
-            Self::realtime_tool_definitions()
-                .as_array()
-                .map(|a| a.len())
-                .unwrap_or(0),
+            self.tool_count(),
             caps.join(", ")
         )
     }
@@ -761,7 +900,13 @@ impl AgentHarness {
         }
         let (ok, output) = match self.execute_tool(name, args).await {
             Ok(out) => (true, out),
-            Err(e) => (false, format!("Error: {}", e)),
+            Err(e) => {
+                if let Some(denied) = e.downcast_ref::<PermissionDeniedError>() {
+                    (false, denied.to_agent_json())
+                } else {
+                    (false, format!("Error: {}", e))
+                }
+            }
         };
         let dur_ms = t0.elapsed().as_millis() as u64;
         let bounded: String = output.chars().take(6000).collect();
@@ -916,9 +1061,9 @@ impl AgentHarness {
         }));
 
         let tools = if include_history {
-            Self::tool_definitions()
+            self.tool_definitions_with_plugins()
         } else {
-            Self::deep_tool_definitions()
+            self.deep_tool_definitions_with_plugins()
         };
         let mut traces: Vec<ToolTrace> = Vec::new();
         let mut final_reply = String::new();
@@ -2098,7 +2243,90 @@ impl AgentHarness {
                     Ok(format!("Requested UI action '{}'.", action))
                 }
             }
-            _ => Err(anyhow!("unknown tool: {}", name)),
+            "plugin_open_panel" => {
+                let plugin_name = args["name"].as_str().unwrap_or("").trim();
+                if plugin_name.is_empty() {
+                    return Err(anyhow!("missing plugin name"));
+                }
+                match self.plugins.get_ui_html(plugin_name).await {
+                    Ok(_) => {
+                        let url = format!("/plugins/{}/ui", plugin_name);
+                        self.emit_work(
+                            "plugin_panel",
+                            format!("open:{}", plugin_name),
+                            url.clone(),
+                            Some("plugin_open_panel".to_string()),
+                            Some(true),
+                            None,
+                        )
+                        .await;
+                        Ok(json!({
+                            "action": "open_panel",
+                            "name": plugin_name,
+                            "url": url,
+                        })
+                        .to_string())
+                    }
+                    Err(PluginUiError::InvalidName(msg)) => Err(anyhow!("{}", msg)),
+                    Err(PluginUiError::NotFound(n)) => {
+                        Err(anyhow!("plugin '{}' is not installed", n))
+                    }
+                    Err(PluginUiError::Disabled(n)) => {
+                        Err(anyhow!("plugin '{}' is disabled and not loaded", n))
+                    }
+                    Err(PluginUiError::NoUi(n)) => {
+                        Err(anyhow!("plugin '{}' does not provide a UI page", n))
+                    }
+                }
+            }
+            "plugin_close_panel" => {
+                let plugin_name = args["name"]
+                    .as_str()
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty());
+                self.emit_work(
+                    "plugin_panel",
+                    "close".to_string(),
+                    plugin_name.unwrap_or("").to_string(),
+                    Some("plugin_close_panel".to_string()),
+                    Some(true),
+                    None,
+                )
+                .await;
+                Ok(json!({
+                    "action": "close_panel",
+                    "name": plugin_name,
+                })
+                .to_string())
+            }
+            _ => {
+                let plugin_entry = {
+                    let guard = self.plugin_tools.read().unwrap();
+                    guard.iter().find(|t| t.tool_name == name).map(|t| {
+                        (
+                            t.plugin_name.clone(),
+                            t.required_permissions.clone(),
+                            Arc::clone(&t.handler),
+                        )
+                    })
+                };
+                if let Some((plugin_name, required_permissions, handler)) = plugin_entry {
+                    match self
+                        .permission_gate
+                        .invoke_tool(&plugin_name, name, &required_permissions, || {
+                            let args = args.clone();
+                            async move { handler(args).await }
+                        })
+                        .await
+                    {
+                        Ok(out) => Ok(out),
+                        Err(PluginAccessError::Denied(denied)) => Err(anyhow::Error::new(denied)),
+                        Err(PluginAccessError::Execution(e)) => Err(e),
+                    }
+                } else {
+                    Err(anyhow!("unknown tool: {}", name))
+                }
+            }
         }
     }
 
@@ -3356,31 +3584,78 @@ impl AgentHarness {
                     "required": ["command"]
                 }
             }));
+            specs.push(json!({
+                "name": "plugin_open_panel",
+                "description": "Open an installed, enabled FieldLog plugin's HTML UI panel in the zero-text interface (/plugins/{name}/ui).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": "Installed plugin name slug to open"
+                        }
+                    },
+                    "required": ["name"]
+                }
+            }));
+            specs.push(json!({
+                "name": "plugin_close_panel",
+                "description": "Close the currently open FieldLog plugin UI panel in the zero-text interface.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": "Optional plugin name to close; omit to close whichever plugin panel is currently open"
+                        }
+                    }
+                }
+            }));
         }
 
         specs
     }
 
-    /// Chat Completions tool schema (`{ type: "function", function: { ... } }`).
-    fn tool_definitions() -> Value {
+    fn plugin_tool_specs(&self) -> Vec<Value> {
+        let guard = self.plugin_tools.read().unwrap();
+        guard
+            .iter()
+            .map(|t| {
+                json!({
+                    "name": t.tool_name,
+                    "description": t.description,
+                    "parameters": t.parameters,
+                })
+            })
+            .collect()
+    }
+
+    /// Chat Completions tool schema (`{ type: "function", function: { ... } }`) including registered plugin tools.
+    fn tool_definitions_with_plugins(&self) -> Value {
+        let mut specs = Self::raw_tool_specs(true, false);
+        specs.extend(self.plugin_tool_specs());
         Value::Array(
-            Self::raw_tool_specs(true, false)
+            specs
                 .into_iter()
                 .map(|spec| json!({ "type": "function", "function": spec }))
                 .collect(),
         )
     }
 
-    fn deep_tool_definitions() -> Value {
+    fn deep_tool_definitions_with_plugins(&self) -> Value {
+        let mut specs = Self::raw_tool_specs(false, false);
+        specs.extend(self.plugin_tool_specs());
         Value::Array(
-            Self::raw_tool_specs(false, false)
+            specs
                 .into_iter()
                 .map(|spec| json!({ "type": "function", "function": spec }))
                 .collect(),
         )
     }
 
-    /// OpenAI Realtime GA WebRTC flat tool schema (`{ type: "function", name, description, parameters }`).
+    /// OpenAI Realtime GA WebRTC flat tool schema (`{ type: "function", name, description, parameters }`)
+    /// containing built-in tools only.
+    #[allow(dead_code)]
     pub fn realtime_tool_definitions() -> Value {
         Value::Array(
             Self::raw_tool_specs(true, true)
@@ -3393,6 +3668,47 @@ impl AgentHarness {
                 })
                 .collect(),
         )
+    }
+
+    /// OpenAI Realtime GA WebRTC flat tool schema including all registered plugin tools.
+    pub fn realtime_tools(&self) -> Value {
+        let mut specs = Self::raw_tool_specs(true, true);
+        specs.extend(self.plugin_tool_specs());
+        Value::Array(
+            specs
+                .into_iter()
+                .map(|mut spec| {
+                    if let Some(obj) = spec.as_object_mut() {
+                        obj.insert("type".to_string(), json!("function"));
+                    }
+                    spec
+                })
+                .collect(),
+        )
+    }
+}
+
+#[cfg(test)]
+pub mod test_plugin {
+    use super::*;
+
+    pub const PLUGIN_NAME: &str = "test_plugin";
+    pub const TOOL_NAME: &str = "test_canned_tool";
+    pub const CANNED_RESPONSE: &str = "test_plugin canned response";
+
+    /// Registers a test plugin that exposes one canned tool on the given `AgentHarness`.
+    pub fn register(harness: &AgentHarness) -> Result<()> {
+        harness.register_plugin_tool(PLUGIN_NAME, TOOL_NAME, |args: Value| async move {
+            let msg = args
+                .get("message")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            match msg {
+                Some(m) => Ok(format!("{}: {}", CANNED_RESPONSE, m)),
+                None => Ok(CANNED_RESPONSE.to_string()),
+            }
+        })
     }
 }
 
@@ -3445,6 +3761,141 @@ mod tests {
         let removed = harness.delete_memory("fav_stack").await.unwrap();
         assert!(removed);
         assert!(harness.list_memories().await.is_empty());
+
+        let _ = tokio::fs::remove_dir_all(&tmp).await;
+    }
+
+    #[test]
+    fn system_prompt_attributes_builder_to_centech_not_spacexsi() {
+        let prompt = AGENT_SYSTEM_PROMPT;
+        assert!(
+            prompt.contains("built by CenTech"),
+            "AGENT_SYSTEM_PROMPT must attribute the builder to CenTech"
+        );
+        assert!(
+            !prompt.to_lowercase().contains("spacexsi"),
+            "AGENT_SYSTEM_PROMPT must not attribute the builder to SpaceXSI"
+        );
+        assert!(
+            !prompt.to_lowercase().contains("built by grok"),
+            "AGENT_SYSTEM_PROMPT must not attribute the builder to Grok/xAI"
+        );
+    }
+
+    #[test]
+    fn startup_briefing_patch_attributes_builder_to_centech() {
+        let patch_path = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap())
+            .join("factory/startup_briefing.patch");
+        if patch_path.exists() {
+            let patch = std::fs::read_to_string(&patch_path).unwrap();
+            assert!(
+                patch.contains("CenTech"),
+                "startup_briefing.patch must mention CenTech attribution"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_plugin_registers_lists_and_executes() {
+        let tmp = env::temp_dir().join(format!("fieldlog_plugin_tool_test_{}", Uuid::new_v4()));
+        tokio::fs::create_dir_all(&tmp).await.unwrap();
+        let id = crate::identity::NodeIdentity::load_or_create(&tmp.join("identity.key")).unwrap();
+        let store = Arc::new(CasStore::open(&tmp, id).unwrap());
+        let shell = Arc::new(ShellManager::new(tmp.clone()));
+        let continuity = Arc::new(ContinuityStore::new(&tmp));
+        let harness = AgentHarness::from_env(&tmp, store, shell, continuity);
+
+        let before_count = harness.tool_count();
+        test_plugin::register(&harness).expect("register test plugin");
+        assert_eq!(harness.tool_count(), before_count + 1);
+
+        let realtime = harness.realtime_tools();
+        let arr = realtime.as_array().expect("realtime tools array");
+        let entry = arr
+            .iter()
+            .find(|t| t["name"] == test_plugin::TOOL_NAME)
+            .expect("test plugin tool in realtime_tools");
+        assert_eq!(entry["type"], "function");
+        assert!(entry["description"]
+            .as_str()
+            .unwrap_or("")
+            .contains(test_plugin::PLUGIN_NAME));
+        assert!(entry["parameters"].is_object());
+
+        let chat_tools = harness.tool_definitions_with_plugins();
+        assert!(chat_tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["function"]["name"] == test_plugin::TOOL_NAME));
+
+        let res_default = harness
+            .execute_single_tool(test_plugin::TOOL_NAME, &json!({}))
+            .await;
+        assert!(res_default.ok);
+        assert_eq!(res_default.tool, test_plugin::TOOL_NAME);
+        assert_eq!(res_default.output, test_plugin::CANNED_RESPONSE);
+
+        let res_with_arg = harness
+            .execute_single_tool(test_plugin::TOOL_NAME, &json!({ "message": "ping" }))
+            .await;
+        assert!(res_with_arg.ok);
+        assert_eq!(
+            res_with_arg.output,
+            format!("{}: ping", test_plugin::CANNED_RESPONSE)
+        );
+
+        let _ = tokio::fs::remove_dir_all(&tmp).await;
+    }
+
+    #[tokio::test]
+    async fn plugin_tool_validation_collisions_and_error_propagation() {
+        let tmp = env::temp_dir().join(format!("fieldlog_plugin_err_test_{}", Uuid::new_v4()));
+        tokio::fs::create_dir_all(&tmp).await.unwrap();
+        let id = crate::identity::NodeIdentity::load_or_create(&tmp.join("identity.key")).unwrap();
+        let store = Arc::new(CasStore::open(&tmp, id).unwrap());
+        let shell = Arc::new(ShellManager::new(tmp.clone()));
+        let continuity = Arc::new(ContinuityStore::new(&tmp));
+        let harness = AgentHarness::from_env(&tmp, store, shell, continuity);
+
+        // Built-in collision is rejected
+        assert!(harness
+            .register_plugin_tool("evil_plugin", "list_dir", |_| async { Ok("nope".into()) })
+            .is_err());
+
+        // Empty names are rejected
+        assert!(harness
+            .register_plugin_tool("", "custom_tool", |_| async { Ok("nope".into()) })
+            .is_err());
+        assert!(harness
+            .register_plugin_tool("my_plugin", "", |_| async { Ok("nope".into()) })
+            .is_err());
+
+        // Register a failing tool and ensure errors flow back cleanly as ToolExecResult { ok: false }
+        harness
+            .register_plugin_tool("alpha_plugin", "alpha_fail", |_| async {
+                Err(anyhow!("plugin failure"))
+            })
+            .unwrap();
+        let res = harness.execute_single_tool("alpha_fail", &json!({})).await;
+        assert!(!res.ok);
+        assert_eq!(res.tool, "alpha_fail");
+        assert!(res.output.contains("plugin failure"));
+
+        // Different plugin cannot overwrite existing plugin's tool
+        assert!(harness
+            .register_plugin_tool("beta_plugin", "alpha_fail", |_| async { Ok("hijack".into()) })
+            .is_err());
+
+        // Same plugin can update its own tool handler
+        harness
+            .register_plugin_tool("alpha_plugin", "alpha_fail", |_| async {
+                Ok("recovered".into())
+            })
+            .unwrap();
+        let res2 = harness.execute_single_tool("alpha_fail", &json!({})).await;
+        assert!(res2.ok);
+        assert_eq!(res2.output, "recovered");
 
         let _ = tokio::fs::remove_dir_all(&tmp).await;
     }

@@ -1,0 +1,656 @@
+{
+  "timestamp": "2026-12-23T13:58:11.570203+00:00",
+  "binary": "/Users/alejandrolondono/dev/fieldlog-node/target/debug/fieldlog-node",
+  "verbs_tested": [
+    "move",
+    "click",
+    "double",
+    "drag",
+    "scroll",
+    "type",
+    "press",
+    "hold",
+    "release",
+    "wait",
+    "inspect",
+    "open",
+    "close",
+    "copy",
+    "say",
+    "done",
+    "point",
+    "focus",
+    "circle",
+    "arrow",
+    "highlight",
+    "clear"
+  ],
+  "results": {
+    "move": {
+      "coords": {
+        "command": "move 100 200",
+        "outcome": {
+          "status": "PASS",
+          "events": 1,
+          "action": "allow"
+        }
+      },
+      "norm1000": {
+        "command": "move 500 500",
+        "outcome": {
+          "status": "PASS",
+          "events": 1,
+          "action": "allow"
+        }
+      },
+      "label": {
+        "command": "move \"First Name\"",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "move needs X Y coordinates (labels not supported; use inspect to resolve element IDs)",
+          "action": "unknown"
+        }
+      },
+      "malformed": {
+        "command": "move",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "move needs X Y coordinates (labels not supported; use inspect to resolve element IDs)",
+          "action": "unknown"
+        }
+      }
+    },
+    "click": {
+      "coords": {
+        "command": "click 100 200",
+        "outcome": {
+          "status": "PASS",
+          "events": 2,
+          "action": "allow"
+        }
+      },
+      "label": {
+        "command": "click \"First Name\"",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "click needs X Y coordinates or #N element id",
+          "action": "unknown"
+        }
+      },
+      "element_id": {
+        "command": "click #12",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "no element table this turn; use coordinates",
+          "action": "unknown"
+        }
+      },
+      "malformed": {
+        "command": "click",
+        "outcome": {
+          "status": "PASS",
+          "events": 2,
+          "action": "allow"
+        }
+      }
+    },
+    "double": {
+      "coords": {
+        "command": "double 100 200",
+        "outcome": {
+          "status": "PASS",
+          "events": 4,
+          "action": "allow"
+        }
+      },
+      "label": {
+        "command": "double \"Submit\"",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "double needs X Y coordinates (labels not supported; use inspect to resolve element IDs)",
+          "action": "unknown"
+        }
+      },
+      "element_id": {
+        "command": "double #3",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "double needs X Y coordinates (labels not supported; use inspect to resolve element IDs)",
+          "action": "unknown"
+        }
+      },
+      "malformed": {
+        "command": "double",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "double needs X Y coordinates (labels not supported; use inspect to resolve element IDs)",
+          "action": "unknown"
+        }
+      }
+    },
+    "drag": {
+      "coords": {
+        "command": "drag 100 200 300 400",
+        "outcome": {
+          "status": "PASS",
+          "events": 0,
+          "action": "allow"
+        }
+      },
+      "label": {
+        "command": "drag \"First Name\" \"Employer\"",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "drag needs X1 Y1 X2 Y2",
+          "action": "unknown"
+        }
+      },
+      "malformed_short": {
+        "command": "drag 100 200",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "drag needs X1 Y1 X2 Y2",
+          "action": "unknown"
+        }
+      },
+      "malformed": {
+        "command": "drag",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "drag needs X1 Y1 X2 Y2",
+          "action": "unknown"
+        }
+      }
+    },
+    "scroll": {
+      "coords_delta": {
+        "command": "scroll 500 500 0 300",
+        "outcome": {
+          "status": "PASS",
+          "events": 1,
+          "action": "allow"
+        }
+      },
+      "direction": {
+        "command": "scroll down 300",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "scroll needs X Y DX DY",
+          "action": "unknown"
+        }
+      },
+      "label": {
+        "command": "scroll \"Notes Block 1\" down",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "scroll needs X Y DX DY",
+          "action": "unknown"
+        }
+      },
+      "malformed": {
+        "command": "scroll",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "scroll needs X Y DX DY",
+          "action": "unknown"
+        }
+      }
+    },
+    "type": {
+      "bare": {
+        "command": "type \"Alejandro\"",
+        "outcome": {
+          "status": "PASS",
+          "events": 1,
+          "action": "allow"
+        }
+      },
+      "element": {
+        "command": "type #5 \"Alejandro\"",
+        "outcome": {
+          "status": "PASS",
+          "events": 1,
+          "action": "allow"
+        }
+      },
+      "label": {
+        "command": "type \"First Name\" \"Alejandro\"",
+        "outcome": {
+          "status": "PASS",
+          "events": 1,
+          "action": "allow"
+        }
+      },
+      "malformed": {
+        "command": "type",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "type needs text",
+          "action": "unknown"
+        }
+      }
+    },
+    "press": {
+      "key": {
+        "command": "press enter",
+        "outcome": {
+          "status": "PASS",
+          "events": 2,
+          "action": "allow"
+        }
+      },
+      "keys": {
+        "command": "press cmd+c",
+        "outcome": {
+          "status": "PASS",
+          "events": 4,
+          "action": "allow"
+        }
+      },
+      "element": {
+        "command": "press #5 enter",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "press #N takes no options; use coordinates for right or multiple clicks",
+          "action": "unknown"
+        }
+      },
+      "malformed": {
+        "command": "press",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "press needs KEY[+KEY]",
+          "action": "unknown"
+        }
+      }
+    },
+    "hold": {
+      "key": {
+        "command": "hold shift",
+        "outcome": {
+          "status": "PASS",
+          "events": 0,
+          "action": "allow"
+        }
+      },
+      "element": {
+        "command": "hold #5",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "unknown key '#5'",
+          "action": "unknown"
+        }
+      },
+      "malformed": {
+        "command": "hold",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "hold needs KEY",
+          "action": "unknown"
+        }
+      }
+    },
+    "release": {
+      "key": {
+        "command": "release shift",
+        "outcome": {
+          "status": "PASS",
+          "events": 0,
+          "action": "allow"
+        }
+      },
+      "bare": {
+        "command": "release",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "release needs KEY",
+          "action": "unknown"
+        }
+      },
+      "malformed": {
+        "command": "release extra",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "unknown key 'extra'",
+          "action": "unknown"
+        }
+      }
+    },
+    "wait": {
+      "seconds": {
+        "command": "wait 2",
+        "outcome": {
+          "status": "PASS",
+          "events": 1,
+          "action": "allow"
+        }
+      },
+      "ms": {
+        "command": "wait 500ms",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "wait needs MS",
+          "action": "unknown"
+        }
+      },
+      "malformed": {
+        "command": "wait",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "wait needs MS",
+          "action": "unknown"
+        }
+      }
+    },
+    "inspect": {
+      "region": {
+        "command": "inspect 0 0 800 600",
+        "outcome": {
+          "status": "PASS",
+          "events": 0,
+          "action": "allow"
+        }
+      },
+      "label": {
+        "command": "inspect \"First Name\"",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "inspect needs X Y W H",
+          "action": "unknown"
+        }
+      },
+      "malformed": {
+        "command": "inspect",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "inspect needs X Y W H",
+          "action": "unknown"
+        }
+      }
+    },
+    "open": {
+      "path": {
+        "command": "open web/skydive-stress-form.html",
+        "outcome": {
+          "status": "PASS",
+          "events": 0,
+          "action": "allow"
+        }
+      },
+      "url": {
+        "command": "open https://example.com",
+        "outcome": {
+          "status": "PASS",
+          "events": 0,
+          "action": "allow"
+        }
+      },
+      "malformed": {
+        "command": "open",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "open needs an app name (1-200 printable chars)",
+          "action": "unknown"
+        }
+      }
+    },
+    "close": {
+      "bare": {
+        "command": "close",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "close needs an app name (1-200 printable chars)",
+          "action": "unknown"
+        }
+      },
+      "target": {
+        "command": "close window",
+        "outcome": {
+          "status": "PASS",
+          "events": 0,
+          "action": "allow"
+        }
+      },
+      "malformed": {
+        "command": "close extra args here",
+        "outcome": {
+          "status": "PASS",
+          "events": 0,
+          "action": "allow"
+        }
+      }
+    },
+    "copy": {
+      "bare": {
+        "command": "copy",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "copy needs X Y W H",
+          "action": "unknown"
+        }
+      },
+      "element": {
+        "command": "copy #5",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "copy needs X Y W H",
+          "action": "unknown"
+        }
+      },
+      "malformed": {
+        "command": "copy extra",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "copy needs X Y W H",
+          "action": "unknown"
+        }
+      }
+    },
+    "say": {
+      "text": {
+        "command": "say \"SkyDive test complete\"",
+        "outcome": {
+          "status": "PASS",
+          "events": 0,
+          "action": "allow"
+        }
+      },
+      "malformed": {
+        "command": "say",
+        "outcome": {
+          "status": "PASS",
+          "events": 0,
+          "action": "allow"
+        }
+      }
+    },
+    "done": {
+      "bare": {
+        "command": "done",
+        "outcome": {
+          "status": "PASS",
+          "events": 0,
+          "action": "allow"
+        }
+      },
+      "malformed": {
+        "command": "done extra",
+        "outcome": {
+          "status": "PASS",
+          "events": 0,
+          "action": "allow"
+        }
+      }
+    },
+    "point": {
+      "coords": {
+        "command": "point 100 200",
+        "outcome": {
+          "status": "PASS",
+          "events": 0,
+          "action": "allow"
+        }
+      },
+      "label": {
+        "command": "point \"Employer\"",
+        "outcome": {
+          "status": "PASS",
+          "events": 0,
+          "action": "allow"
+        }
+      },
+      "element_id": {
+        "command": "point #7",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "no element table this turn; use coordinates",
+          "action": "unknown"
+        }
+      },
+      "malformed": {
+        "command": "point",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "point needs one short instruction (1-200 printable chars)",
+          "action": "unknown"
+        }
+      }
+    },
+    "focus": {
+      "element_id": {
+        "command": "focus #5",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "no element table this turn; use coordinates",
+          "action": "unknown"
+        }
+      },
+      "label": {
+        "command": "focus \"Current Employer\"",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "focus needs #N (an element id from the table)",
+          "action": "unknown"
+        }
+      },
+      "malformed": {
+        "command": "focus",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "focus needs #N (an element id from the table)",
+          "action": "unknown"
+        }
+      }
+    },
+    "circle": {
+      "coords_r": {
+        "command": "circle 100 200 50",
+        "outcome": {
+          "status": "PASS",
+          "events": 0,
+          "action": "allow"
+        }
+      },
+      "label": {
+        "command": "circle \"Employer\"",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "circle needs X Y R",
+          "action": "unknown"
+        }
+      },
+      "malformed": {
+        "command": "circle",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "circle needs X Y R",
+          "action": "unknown"
+        }
+      }
+    },
+    "arrow": {
+      "coords": {
+        "command": "arrow 100 200 300 400",
+        "outcome": {
+          "status": "PASS",
+          "events": 0,
+          "action": "allow"
+        }
+      },
+      "label": {
+        "command": "arrow \"First Name\" \"Employer\"",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "arrow needs X1 Y1 X2 Y2",
+          "action": "unknown"
+        }
+      },
+      "malformed": {
+        "command": "arrow",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "arrow needs X1 Y1 X2 Y2",
+          "action": "unknown"
+        }
+      }
+    },
+    "highlight": {
+      "coords_wh": {
+        "command": "highlight 100 200 300 100",
+        "outcome": {
+          "status": "PASS",
+          "events": 0,
+          "action": "allow"
+        }
+      },
+      "label": {
+        "command": "highlight \"Job Title\"",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "highlight needs X Y W H",
+          "action": "unknown"
+        }
+      },
+      "malformed": {
+        "command": "highlight",
+        "outcome": {
+          "status": "REJECTED",
+          "reason": "highlight needs X Y W H",
+          "action": "unknown"
+        }
+      }
+    },
+    "clear": {
+      "bare": {
+        "command": "clear",
+        "outcome": {
+          "status": "PASS",
+          "events": 0,
+          "action": "allow"
+        }
+      },
+      "target": {
+        "command": "clear overlays",
+        "outcome": {
+          "status": "PASS",
+          "events": 0,
+          "action": "allow"
+        }
+      },
+      "malformed": {
+        "command": "clear extra",
+        "outcome": {
+          "status": "PASS",
+          "events": 0,
+          "action": "allow"
+        }
+      }
+    }
+  },
+  "summary": {
+    "PASS": 32,
+    "REJECTED": 40,
+    "ERROR": 0,
+    "UNEXPECTED": 0
+  }
+}

@@ -867,7 +867,14 @@ pub fn parse_command_line(
                 if tokens.first().is_some_and(|t| looks_like_number(t)) {
                     return reject(&raw, format!("{verb} needs X Y"));
                 }
-                return ParseOutcome::Prose(raw);
+                // Verb was recognized but args are not coordinates — reject cleanly
+                // instead of silently falling through to prose.
+                return reject(
+                    &raw,
+                    format!(
+                        "{verb} needs X Y coordinates (labels not supported; use inspect to resolve element IDs)"
+                    ),
+                );
             };
             if !in_coord_bounds(xy[0], xy[1]) {
                 return reject(&raw, format!("point {},{} outside screenshot", xy[0], xy[1]));
@@ -880,7 +887,12 @@ pub fn parse_command_line(
                 if tokens.first().is_some_and(|t| looks_like_number(t)) {
                     return reject(&raw, "click needs X Y");
                 }
-                return ParseOutcome::Prose(raw);
+                // Verb recognized but no coordinates — reject instead of prose fall-through.
+                // Element-ID clicks are handled earlier via parse_element_command.
+                return reject(
+                    &raw,
+                    "click needs X Y coordinates or #N element id".to_string(),
+                );
             };
             if !in_coord_bounds(xy[0], xy[1]) {
                 return reject(&raw, format!("point {},{} outside screenshot", xy[0], xy[1]));

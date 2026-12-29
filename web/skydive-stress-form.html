@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SkyDive Stress Form — Mega Form Test</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0d1117; color: #e6edf3; padding: 24px; }
+  h1 { color: #58a6ff; margin-bottom: 8px; }
+  .subtitle { color: #8b949e; margin-bottom: 24px; font-size: 14px; }
+  .section { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 20px; margin-bottom: 20px; }
+  .section h2 { color: #f78166; margin-bottom: 16px; font-size: 18px; border-bottom: 1px solid #30363d; padding-bottom: 8px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+  label { display: block; font-size: 12px; color: #8b949e; margin-bottom: 4px; text-transform: uppercase; letter-spacing: 0.5px; }
+  input, select, textarea { width: 100%; padding: 8px 10px; background: #0d1117; border: 1px solid #30363d; border-radius: 6px; color: #e6edf3; font-size: 14px; }
+  input:focus, select:focus, textarea:focus { outline: 2px solid #58a6ff; border-color: transparent; }
+  textarea { min-height: 80px; resize: vertical; }
+  .checkbox-row, .radio-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+  .checkbox-row input, .radio-row input { width: auto; }
+  .wide { grid-column: 1 / -1; }
+  .btn-row { display: flex; gap: 12px; margin-top: 24px; }
+  button { padding: 10px 24px; border-radius: 6px; border: none; font-size: 14px; cursor: pointer; }
+  .btn-primary { background: #238636; color: #fff; }
+  .btn-secondary { background: #21262d; color: #c9d1d9; border: 1px solid #30363d; }
+  .btn-danger { background: #da3633; color: #fff; }
+  #status { margin-top: 16px; padding: 12px; background: #21262d; border-radius: 6px; font-family: monospace; font-size: 13px; color: #7ee787; min-height: 40px; }
+  .drag-handle { cursor: grab; background: #21262d; padding: 6px 12px; border-radius: 4px; font-size: 12px; color: #8b949e; display: inline-block; margin-bottom: 12px; }
+  .nested-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  @media (max-width: 900px) { .nested-grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+
+<h1>🚀 SkyDive Stress Form</h1>
+<p class="subtitle">Mega-form for testing OpenSkyDive voice-and-screen control. Hundreds of fields, drag regions, nested grids, and action buttons.</p>
+
+<div class="section" id="section-personal">
+  <h2>1. Personal Information</h2>
+  <div class="grid">
+    <div><label>First Name</label><input type="text" name="first_name" placeholder="Alejandro"></div>
+    <div><label>Last Name</label><input type="text" name="last_name" placeholder="Londono"></div>
+    <div><label>Middle Initial</label><input type="text" name="middle_initial" placeholder="J"></div>
+    <div><label>Date of Birth</label><input type="date" name="dob"></div>
+    <div><label>Email</label><input type="email" name="email" placeholder="alej@example.com"></div>
+    <div><label>Phone</label><input type="tel" name="phone" placeholder="+1 555-0100"></div>
+    <div><label>SSN (last 4)</label><input type="text" name="ssn4" placeholder="1234"></div>
+    <div><label>Preferred Name</label><input type="text" name="preferred_name"></div>
+    <div><label>Pronouns</label>
+      <select name="pronouns">
+        <option value="">Select...</option>
+        <option>he/him</option><option>she/her</option><option>they/them</option><option>other</option>
+      </select>
+    </div>
+    <div><label>Nationality</label><input type="text" name="nationality"></div>
+  </div>
+</div>
+
+<div class="section" id="section-address">
+  <h2>2. Address & Location</h2>
+  <div class="grid">
+    <div class="wide"><label>Street Address Line 1</label><input type="text" name="addr1" placeholder="123 Main St"></div>
+    <div class="wide"><label>Street Address Line 2</label><input type="text" name="addr2" placeholder="Apt 4B"></div>
+    <div><label>City</label><input type="text" name="city"></div>
+    <div><label>State</label><input type="text" name="state"></div>
+    <div><label>ZIP Code</label><input type="text" name="zip"></div>
+    <div><label>Country</label>
+      <select name="country">
+        <option>United States</option><option>Canada</option><option>Mexico</option>
+        <option>United Kingdom</option><option>Germany</option><option>Japan</option>
+        <option>Australia</option><option>Brazil</option><option>India</option><option>Other</option>
+      </select>
+    </div>
+    <div><label>Latitude</label><input type="number" name="lat" step="0.0001"></div>
+    <div><label>Longitude</label><input type="number" name="lon" step="0.0001"></div>
+    <div><label>Timezone</label>
+      <select name="timezone">
+        <option>America/New_York</option><option>America/Chicago</option><option>America/Denver</option>
+        <option>America/Los_Angeles</option><option>Europe/London</option><option>Asia/Tokyo</option>
+      </select>
+    </div>
+  </div>
+</div>
+
+<div class="section" id="section-employment">
+  <h2>3. Employment History</h2>
+  <div class="grid">
+    <div><label>Current Employer</label><input type="text" name="employer"></div>
+    <div><label>Job Title</label><input type="text" name="job_title"></div>
+    <div><label>Start Date</label><input type="date" name="emp_start"></div>
+    <div><label>End Date</label><input type="date" name="emp_end"></div>
+    <div><label>Salary</label><input type="number" name="salary"></div>
+    <div><label>Department</label>
+      <select name="department">
+        <option>Engineering</option><option>Design</option><option>Product</option>
+        <option>Marketing</option><option>Sales</option><option>HR</option><option>Finance</option>
+      </select>
+    </div>
+    <div class="wide"><label>Responsibilities</label><textarea name="responsibilities" placeholder="Describe your day-to-day responsibilities..."></textarea></div>
+    <div class="wide"><label>Achievements</label><textarea name="achievements" placeholder="Key accomplishments..."></textarea></div>
+  </div>
+  <div class="nested-grid" style="margin-top:14px">
+    <div><label>Reference 1 Name</label><input type="text" name="ref1_name"></div>
+    <div><label>Reference 1 Phone</label><input type="text" name="ref1_phone"></div>
+    <div><label>Reference 1 Email</label><input type="text" name="ref1_email"></div>
+    <div><label>Reference 2 Name</label><input type="text" name="ref2_name"></div>
+    <div><label>Reference 2 Phone</label><input type="text" name="ref2_phone"></div>
+    <div><label>Reference 2 Email</label><input type="text" name="ref2_email"></div>
+  </div>
+</div>
+
+<div class="section" id="section-education">
+  <h2>4. Education</h2>
+  <div class="grid">
+    <div><label>Institution</label><input type="text" name="school"></div>
+    <div><label>Degree</label>
+      <select name="degree">
+        <option>High School</option><option>Associate</option><option>Bachelor</option>
+        <option>Master</option><option>Doctorate</option><option>Certificate</option>
+      </select>
+    </div>
+    <div><label>Major</label><input type="text" name="major"></div>
+    <div><label>Graduation Year</label><input type="number" name="grad_year" min="1950" max="2030"></div>
+    <div><label>GPA</label><input type="number" name="gpa" step="0.01" min="0" max="4"></div>
+    <div><label>Honors</label><input type="text" name="honors"></div>
+  </div>
+</div>
+
+<div class="section" id="section-preferences">
+  <h2>5. Preferences & Settings</h2>
+  <div class="grid">
+    <div class="checkbox-row"><input type="checkbox" name="newsletter" id="c1"><label for="c1">Subscribe to newsletter</label></div>
+    <div class="checkbox-row"><input type="checkbox" name="marketing" id="c2"><label for="c2">Receive marketing emails</label></div>
+    <div class="checkbox-row"><input type="checkbox" name="sms" id="c3"><label for="c3">SMS notifications</label></div>
+    <div class="checkbox-row"><input type="checkbox" name="dark_mode" id="c4" checked><label for="c4">Dark mode</label></div>
+    <div class="checkbox-row"><input type="checkbox" name="beta" id="c5"><label for="c5">Join beta program</label></div>
+    <div class="checkbox-row"><input type="checkbox" name="analytics" id="c6" checked><label for="c6">Share analytics</label></div>
+  </div>
+  <div class="radio-row" style="margin-top:12px"><span style="font-size:12px;color:#8b949e;text-transform:uppercase">Contact method:</span>
+    <label class="radio-row"><input type="radio" name="contact" value="email"> Email</label>
+    <label class="radio-row"><input type="radio" name="contact" value="phone"> Phone</label>
+    <label class="radio-row"><input type="radio" name="contact" value="sms"> SMS</label>
+  </div>
+  <div class="grid" style="margin-top:14px">
+    <div><label>Theme Color</label>
+      <select name="theme">
+        <option>Blue</option><option>Green</option><option>Purple</option><option>Red</option><option>Orange</option>
+      </select>
+    </div>
+    <div><label>Font Size</label>
+      <select name="font_size">
+        <option>Small</option><option>Medium</option><option>Large</option><option>Extra Large</option>
+      </select>
+    </div>
+    <div><label>Language</label>
+      <select name="language">
+        <option>English</option><option>Spanish</option><option>French</option><option>German</option><option>Japanese</option><option>Portuguese</option>
+      </select>
+    </div>
+  </div>
+</div>
+
+<div class="section" id="section-feedback">
+  <h2>6. Feedback & Comments</h2>
+  <div class="grid">
+    <div class="wide"><label>Overall Experience</label><textarea name="feedback_overall" placeholder="Tell us about your experience..."></textarea></div>
+    <div class="wide"><label>Feature Requests</label><textarea name="feature_requests" placeholder="What features would you like?"></textarea></div>
+    <div class="wide"><label>Bug Reports</label><textarea name="bug_reports" placeholder="Describe any bugs you encountered..."></textarea></div>
+    <div><label>Rating (1-10)</label><input type="range" name="rating" min="1" max="10" value="5"></div>
+    <div><label>Would Recommend</label>
+      <select name="recommend">
+        <option>Yes</option><option>No</option><option>Maybe</option>
+      </select>
+    </div>
+  </div>
+</div>
+
+<div class="section" id="section-misc">
+  <h2>7. Miscellaneous Fields (Bulk)</h2>
+  <div class="grid">
+    <div><label>Field A</label><input type="text" name="field_a"></div>
+    <div><label>Field B</label><input type="text" name="field_b"></div>
+    <div><label>Field C</label><input type="text" name="field_c"></div>
+    <div><label>Field D</label><input type="text" name="field_d"></div>
+    <div><label>Field E</label><input type="text" name="field_e"></div>
+    <div><label>Field F</label><input type="text" name="field_f"></div>
+    <div><label>Field G</label><input type="text" name="field_g"></div>
+    <div><label>Field H</label><input type="text" name="field_h"></div>
+    <div><label>Field I</label><input type="text" name="field_i"></div>
+    <div><label>Field J</label><input type="text" name="field_j"></div>
+    <div><label>Field K</label><input type="number" name="field_k"></div>
+    <div><label>Field L</label><input type="number" name="field_l"></div>
+    <div><label>Field M</label><input type="date" name="field_m"></div>
+    <div><label>Field N</label><input type="date" name="field_n"></div>
+    <div><label>Field O</label>
+      <select name="field_o"><option>Alpha</option><option>Beta</option><option>Gamma</option></select>
+    </div>
+    <div><label>Field P</label>
+      <select name="field_p"><option>One</option><option>Two</option><option>Three</option></select>
+    </div>
+    <div class="checkbox-row"><input type="checkbox" name="field_q" id="cq"><label for="cq">Field Q</label></div>
+    <div class="checkbox-row"><input type="checkbox" name="field_r" id="cr"><label for="cr">Field R</label></div>
+    <div class="radio-row"><input type="radio" name="field_s" value="x"><label>Field S: X</label></div>
+    <div class="radio-row"><input type="radio" name="field_s" value="y"><label>Field S: Y</label></div>
+  </div>
+</div>
+
+<div class="section" id="section-notes">
+  <h2>8. Long-Form Notes</h2>
+  <div class="grid">
+    <div class="wide"><label>Notes Block 1</label><textarea name="notes1" rows="6" placeholder="Large text area for scrolling and typing tests..."></textarea></div>
+    <div class="wide"><label>Notes Block 2</label><textarea name="notes2" rows="6" placeholder="Another large text area..."></textarea></div>
+    <div class="wide"><label>Notes Block 3</label><textarea name="notes3" rows="6" placeholder="Third large text area for multi-field navigation..."></textarea></div>
+  </div>
+</div>
+
+<div class="btn-row">
+  <button class="btn-primary" onclick="submitForm()">Submit Form</button>
+  <button class="btn-secondary" onclick="resetForm()">Reset All</button>
+  <button class="btn-danger" onclick="clearStatus()">Clear Status</button>
+  <button class="btn-secondary" onclick="fillRandom()">Auto-Fill Random</button>
+</div>
+
+<div id="status">Ready. SkyDive can target any field by label or AX element ID.</div>
+
+<script>
+function submitForm() {
+  const data = new FormData(document.forms[0] || document.querySelector('form'));
+  document.getElementById('status').textContent = 'Form submitted with ' + data.entries().length + ' fields at ' + new Date().toLocaleTimeString();
+}
+function resetForm() { document.querySelectorAll('input, select, textarea').forEach(el => { if (el.type !== 'checkbox' && el.type !== 'radio') el.value = ''; }); document.getElementById('status').textContent = 'Form reset.'; }
+function clearStatus() { document.getElementById('status').textContent = ''; }
+function fillRandom() {
+  document.querySelectorAll('input[type=text], input[type=email], input[type=tel], textarea').forEach(el => {
+    if (!el.value) el.value = 'Test-' + Math.floor(Math.random() * 10000);
+  });
+  document.getElementById('status').textContent = 'Random data filled.';
+}
+</script>
+</body>
+</html>
