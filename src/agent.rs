@@ -1,3 +1,4 @@
+use crate::agy_watchdog;
 use crate::continuity::ContinuityStore;
 use crate::permission_gate::{PermissionDeniedError, PermissionGate, PluginAccessError};
 use crate::plugins::{PluginManager, PluginUiError};
@@ -616,7 +617,7 @@ impl AgentHarness {
                         if let Ok(body) = resp.json::<Value>().await {
                             for m in body["data"].as_array().cloned().unwrap_or_default() {
                                 if let Some(id) = m["id"].as_str() {
-                                    if id.starts_with("grok-") && !id.contains("imagine") {
+                                    if id.starts_with("grok-") && !id.contains("imagine") && !id.contains("multi-agent") {
                                         out.push(json!({ "id": id, "name": id }));
                                     }
                                 }
@@ -1008,7 +1009,9 @@ impl AgentHarness {
                 "xai" => (
                     "https://api.x.ai/v1/chat/completions".to_string(),
                     llm_snap.xai_key.clone(),
-                    if llm_snap.xai_model == "grok-voice-latest" {
+                    if llm_snap.xai_model == "grok-voice-latest"
+                        || llm_snap.xai_model.contains("multi-agent")
+                    {
                         "grok-4.20-0309-non-reasoning".to_string()
                     } else {
                         llm_snap.xai_model.clone()
@@ -2025,7 +2028,7 @@ impl AgentHarness {
                         "--output-format",
                         "text",
                         "--print-timeout",
-                        "0",
+                        "120",
                         "--mode",
                         safe_mode,
                     ])
@@ -2046,12 +2049,14 @@ impl AgentHarness {
                     child,
                 };
                 self.bg_tasks.lock().await.insert(task_id.clone(), entry);
+                let baseline = agy_watchdog::verify_file_changes(&cwd.display().to_string());
                 Ok(json!({
                     "status": "started_in_background",
                     "task_id": task_id,
                     "pid": pid,
                     "mode": safe_mode,
                     "cwd": cwd.display().to_string(),
+                    "baseline_files": baseline.to_json_field(),
                     "log_path": log_path.display().to_string(),
                     "note": "Antigravity (agy) was launched in the background so voice stays instant and unblocked. Briefly confirm to the user that it has started, and use background_task(action='logs', task_id=...) later to inspect its output."
                 })

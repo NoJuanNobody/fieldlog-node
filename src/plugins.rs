@@ -1,16 +1,63 @@
+//! FieldLog Plugin Manager & Local-First Marketplace (Phases 0–6, GitHub issue #31).
+//!
+//! ## Phase 6 Open Decisions — Local-First v1 Defaults & TODOs
+//!
+//! 1. **Hot-reload**:
+//!    - *v1 default*: Explicit reload on lifecycle mutations (install / enable / disable / delete)
+//!      and on-demand catalog scan (`GET /api/plugins/marketplace` + UI refresh button). No
+//!      background filesystem watcher is spawned in v1 to avoid FSEvents churn and partial-write
+//!      races while editing plugins locally.
+//!    - `TODO(phase-6/hot-reload)`: Add an optional debounced filesystem watcher (e.g. `notify`)
+//!      on `data/plugins/` and configured marketplace directories for live hot-reload.
+//!
+//! 2. **Centralized vs P2P backend**:
+//!    - *v1 default*: Pure local-first directory + persisted pinned list of local plugin source
+//!      directories (`data/plugins/marketplace.json`), with zero network calls or central registry
+//!      dependency. Supports `FIELDLOG_MARKETPLACE_DIR`, `<data_dir>/marketplace`, bundled
+//!      `./marketplace`, and any user-pinned local/shared folders.
+//!    - `TODO(phase-6/p2p-backend)`: Extend `MarketplaceConfig::pinned_sources` to support TinCan
+//!      mesh paths (`tincan://peer/plugins`) and peer-replicated catalog manifests once P2P blob
+//!      sync lands, keeping local directories as the offline-first fallback.
+//!
+//! 3. **Compatibility versioning**:
+//!    - *v1 default*: Optional `min_fieldlog_version` / `max_fieldlog_version` fields in
+//!      `plugin.toml` / `plugin.json`, compared against `FIELDLOG_VERSION` (`CARGO_PKG_VERSION`)
+//!      using lightweight `major.minor.patch` comparison. Missing bounds default to compatible;
+//!      incompatible listings remain visible with `compatible: false` and a non-blocking warning
+//!      note.
+//!    - `TODO(phase-6/compat-versioning)`: Enforce strict semver range constraints (e.g.
+//!      `semver::VersionReq`) and a dedicated `plugin_api_version` ABI gate once the plugin SDK
+//!      stabilizes.
+
 use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use tokio::sync::RwLock;
 use tracing::{info, warn};
+
+/// Current FieldLog node version used for lightweight plugin compatibility checks.
+pub const FIELDLOG_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Persisted enable/disable state stored at `data/plugins/state.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PluginStateFile {
     #[serde(default)]
     pub enabled: BTreeMap<String, bool>,
+}
+
+/// Persisted local-first marketplace configuration stored at `data/plugins/marketplace.json`.
+///
+/// TODO(phase-6/p2p-backend): Support TinCan mesh / shared-folder URIs in `pinned_sources`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct MarketplaceConfig {
+    /// Optional primary local marketplace directory override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marketplace_dir: Option<String>,
+    /// Pinned list of additional local plugin source directories (shared folder / TinCan mesh mount later).
+    #[serde(default)]
+    pub pinned_sources: Vec<String>,
 }
 
 /// Plugin manifest stored at `data/plugins/<name>/plugin.json` (or `plugin.toml` / `manifest.json`).
@@ -31,6 +78,13 @@ pub struct PluginManifest {
     pub permissions: Vec<String>,
     #[serde(default)]
     pub capabilities: Vec<String>,
+    /// Optional minimum compatible FieldLog version (e.g. `"0.2.0"`).
+    /// TODO(phase-6/compat-versioning): Upgrade to full semver::VersionReq + plugin_api_version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_fieldlog_version: Option<String>,
+    /// Optional maximum compatible FieldLog version (e.g. `"0.9.9"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_fieldlog_version: Option<String>,
 }
 
 fn default_version() -> String {
@@ -59,7 +113,7 @@ pub struct PluginInfo {
     pub installed_at: String,
 }
 
-/// Public listing of a plugin discovered in the local marketplace directory.
+/// Public listing of a plugin discovered in the local marketplace directory or pinned sources.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MarketplacePlugin {
     pub id: String,
@@ -78,7 +132,15 @@ pub struct MarketplacePlugin {
     pub has_ui: bool,
     pub installed: bool,
     pub enabled: bool,
+    pub source_dir: String,
     pub source_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_fieldlog_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_fieldlog_version: Option<String>,
+    pub compatible: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compatibility_note: Option<String>,
 }
 
 /// Request payload for `POST /api/plugins/install`.
@@ -126,14 +188,74 @@ struct PluginRecord {
 }
 
 /// Manages installed FieldLog plugins, persisted enable/disable state in `data/plugins/state.json`,
-/// local marketplace discovery (`FIELDLOG_MARKETPLACE_DIR` or `<data_dir>/marketplace`),
-/// and embedded HTML UI pages served at `/plugins/{name}/ui`.
+/// local marketplace discovery (`FIELDLOG_MARKETPLACE_DIR`, `data/plugins/marketplace.json`,
+/// `<data_dir>/marketplace`, or bundled `./marketplace`), and embedded HTML UI pages served at
+/// `/plugins/{name}/ui`.
 pub struct PluginManager {
+    data_dir: PathBuf,
     plugins_dir: PathBuf,
     marketplace_dir: PathBuf,
+    explicit_marketplace_dir: bool,
     state_path: PathBuf,
+    marketplace_config_path: PathBuf,
     records: RwLock<HashMap<String, PluginRecord>>,
     state_file: RwLock<PluginStateFile>,
+    marketplace_config: RwLock<MarketplaceConfig>,
+}
+
+/// Parse a lightweight `major.minor.patch` semver triple (ignoring any `-pre` or `+build` suffix).
+pub fn parse_semver_triple(raw: &str) -> Option<(u64, u64, u64)> {
+    let clean = raw
+        .trim()
+        .trim_start_matches('v')
+        .split(['-', '+'])
+        .next()?;
+    let mut parts = clean.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    Some((major, minor, patch))
+}
+
+/// Evaluate plugin compatibility against the running FieldLog version.
+/// Missing bounds default to compatible (local-first v1 policy).
+///
+/// TODO(phase-6/compat-versioning): Replace with full semver range + `plugin_api_version` check.
+pub fn check_compatibility(
+    min_version: Option<&str>,
+    max_version: Option<&str>,
+    current_version: &str,
+) -> (bool, Option<String>) {
+    let Some(cur) = parse_semver_triple(current_version) else {
+        return (true, None);
+    };
+    if let Some(min_raw) = min_version.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(min_v) = parse_semver_triple(min_raw) {
+            if cur < min_v {
+                return (
+                    false,
+                    Some(format!(
+                        "Requires FieldLog >= {} (running {})",
+                        min_raw, current_version
+                    )),
+                );
+            }
+        }
+    }
+    if let Some(max_raw) = max_version.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(max_v) = parse_semver_triple(max_raw) {
+            if cur > max_v {
+                return (
+                    false,
+                    Some(format!(
+                        "Tested up to FieldLog <= {} (running {})",
+                        max_raw, current_version
+                    )),
+                );
+            }
+        }
+    }
+    (true, None)
 }
 
 /// Resolve the local marketplace directory from `FIELDLOG_MARKETPLACE_DIR` or `<data_dir>/marketplace`.
@@ -156,19 +278,33 @@ impl PluginManager {
     /// listing in `/api/plugins`, but are NOT loaded.
     pub fn load(data_dir: &Path) -> Self {
         let marketplace_dir = resolve_marketplace_dir(data_dir);
-        Self::load_with_marketplace(data_dir, marketplace_dir)
+        Self::load_internal(data_dir, marketplace_dir, false)
     }
 
     /// Initialize the plugin manager with an explicit marketplace directory.
     pub fn load_with_marketplace(data_dir: &Path, marketplace_dir: PathBuf) -> Self {
+        Self::load_internal(data_dir, marketplace_dir, true)
+    }
+
+    fn load_internal(
+        data_dir: &Path,
+        marketplace_dir: PathBuf,
+        explicit_marketplace_dir: bool,
+    ) -> Self {
         let plugins_dir = data_dir.join("plugins");
         let state_path = plugins_dir.join("state.json");
+        let marketplace_config_path = plugins_dir.join("marketplace.json");
+        let initial_mp_cfg = Self::read_marketplace_config_file_sync(&marketplace_config_path);
         let manager = Self {
+            data_dir: data_dir.to_path_buf(),
             plugins_dir,
             marketplace_dir,
+            explicit_marketplace_dir,
             state_path,
+            marketplace_config_path,
             records: RwLock::new(HashMap::new()),
             state_file: RwLock::new(PluginStateFile::default()),
+            marketplace_config: RwLock::new(initial_mp_cfg),
         };
         if let Err(err) = manager.reload_sync() {
             warn!(error = %err, "failed to load plugins at startup");
@@ -188,6 +324,105 @@ impl PluginManager {
     #[allow(dead_code)]
     pub fn state_path(&self) -> &Path {
         &self.state_path
+    }
+
+    fn read_marketplace_config_file_sync(path: &Path) -> MarketplaceConfig {
+        match std::fs::read_to_string(path) {
+            Ok(raw) => serde_json::from_str::<MarketplaceConfig>(&raw).unwrap_or_default(),
+            Err(_) => MarketplaceConfig::default(),
+        }
+    }
+
+    fn write_marketplace_config_sync(&self, cfg: &MarketplaceConfig) -> Result<()> {
+        std::fs::create_dir_all(&self.plugins_dir)
+            .with_context(|| format!("create {}", self.plugins_dir.display()))?;
+        let json = serde_json::to_string_pretty(cfg)?;
+        let tmp = self.plugins_dir.join(".marketplace.json.tmp");
+        std::fs::write(&tmp, &json)
+            .with_context(|| format!("write {}", tmp.display()))?;
+        std::fs::rename(&tmp, &self.marketplace_config_path)
+            .with_context(|| format!("persist {}", self.marketplace_config_path.display()))?;
+        Ok(())
+    }
+
+    /// Return the persisted local-first marketplace configuration.
+    pub async fn marketplace_config(&self) -> MarketplaceConfig {
+        self.marketplace_config.read().await.clone()
+    }
+
+    /// Update and persist the configurable local marketplace directory and pinned sources list.
+    pub async fn update_marketplace_config(
+        &self,
+        mut cfg: MarketplaceConfig,
+    ) -> Result<MarketplaceConfig> {
+        cfg.marketplace_dir = cfg
+            .marketplace_dir
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let mut deduped = Vec::new();
+        for raw in cfg.pinned_sources {
+            let trimmed = raw.trim().to_string();
+            if !trimmed.is_empty() && !deduped.iter().any(|s| s == &trimmed) {
+                deduped.push(trimmed);
+            }
+        }
+        cfg.pinned_sources = deduped;
+
+        {
+            let mut guard = self.marketplace_config.write().await;
+            self.write_marketplace_config_sync(&cfg)?;
+            *guard = cfg.clone();
+        }
+        info!(
+            marketplace_dir = ?cfg.marketplace_dir,
+            pinned_count = cfg.pinned_sources.len(),
+            "updated marketplace config"
+        );
+        Ok(cfg)
+    }
+
+    /// Resolve the ordered, deduplicated list of local marketplace directories to scan.
+    ///
+    /// Order:
+    /// 1. Primary directory: explicit test override > `FIELDLOG_MARKETPLACE_DIR` > persisted
+    ///    `marketplace.json` `marketplace_dir` > `<data_dir>/marketplace` (if present) >
+    ///    bundled `./marketplace` (if present) > `<data_dir>/marketplace`.
+    /// 2. Any pinned local source directories from `data/plugins/marketplace.json`.
+    pub async fn effective_marketplace_sources(&self) -> Vec<PathBuf> {
+        let cfg = self.marketplace_config.read().await.clone();
+        let mut sources = Vec::new();
+
+        let primary = if self.explicit_marketplace_dir {
+            self.marketplace_dir.clone()
+        } else if let Some(env_dir) = std::env::var("FIELDLOG_MARKETPLACE_DIR")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            PathBuf::from(env_dir)
+        } else if let Some(ref configured_dir) = cfg.marketplace_dir {
+            PathBuf::from(configured_dir)
+        } else {
+            let data_mp = self.data_dir.join("marketplace");
+            let bundled_mp = PathBuf::from("marketplace");
+            if data_mp.is_dir() {
+                data_mp
+            } else if bundled_mp.is_dir() {
+                bundled_mp
+            } else {
+                data_mp
+            }
+        };
+
+        sources.push(primary);
+        for pinned in &cfg.pinned_sources {
+            let p = PathBuf::from(pinned);
+            if !sources.iter().any(|existing| existing == &p) {
+                sources.push(p);
+            }
+        }
+        sources
     }
 
     /// Validate a plugin name slug: `[a-zA-Z0-9_-]{1,64}`, no path separators or traversal.
@@ -283,6 +518,8 @@ impl PluginManager {
             icon: None,
             permissions: Vec::new(),
             capabilities: Vec::new(),
+            min_fieldlog_version: None,
+            max_fieldlog_version: None,
         })
     }
 
@@ -420,82 +657,104 @@ impl PluginManager {
         out
     }
 
-    /// Discover available plugins in `self.marketplace_dir`.
+    /// Discover available plugins across the configured local marketplace directory and any pinned
+    /// local plugin source directories.
+    ///
     /// Each immediate subdirectory containing a `plugin.toml`, `plugin.json`, or `manifest.json`
-    /// manifest is returned, enriched with optional `description.md` and current install status.
+    /// manifest is returned, enriched with optional `description.md`, compatibility status, and
+    /// current install status. First source wins if two sources contain the same folder slug.
     pub async fn list_marketplace(&self) -> Vec<MarketplacePlugin> {
+        let sources = self.effective_marketplace_sources().await;
         let installed_guard = self.records.read().await;
         let mut out = Vec::new();
+        let mut seen_ids: HashSet<String> = HashSet::new();
 
-        if !self.marketplace_dir.is_dir() {
-            return out;
-        }
-
-        let Ok(entries) = std::fs::read_dir(&self.marketplace_dir) else {
-            return out;
-        };
-
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_dir() {
+        for source_dir in sources {
+            if !source_dir.is_dir() {
                 continue;
             }
-            let Some(raw_folder) = path.file_name().and_then(|s| s.to_str()) else {
+            let Ok(entries) = std::fs::read_dir(&source_dir) else {
                 continue;
             };
-            if raw_folder.starts_with('.') {
-                continue;
+
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                let Some(raw_folder) = path.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if raw_folder.starts_with('.') {
+                    continue;
+                }
+                let Ok(folder_id) = Self::validate_name(raw_folder) else {
+                    continue;
+                };
+                if !seen_ids.insert(folder_id.clone()) {
+                    continue;
+                }
+                let Some(manifest) = Self::try_read_manifest_from_dir(&path, &folder_id) else {
+                    seen_ids.remove(&folder_id);
+                    continue;
+                };
+
+                let description_md = std::fs::read_to_string(path.join("description.md"))
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+
+                let description = description_md
+                    .clone()
+                    .or_else(|| {
+                        let trimmed = manifest.description.trim();
+                        if trimmed.is_empty() {
+                            None
+                        } else {
+                            Some(trimmed.to_string())
+                        }
+                    })
+                    .unwrap_or_default();
+
+                let permissions = Self::collect_permissions(&manifest);
+                let permissions_summary = Self::format_permissions_summary(&permissions);
+                let has_ui = Self::resolve_ui_entry_rel(&path, &manifest).is_some();
+
+                let (compatible, compatibility_note) = check_compatibility(
+                    manifest.min_fieldlog_version.as_deref(),
+                    manifest.max_fieldlog_version.as_deref(),
+                    FIELDLOG_VERSION,
+                );
+
+                let install_slug =
+                    Self::validate_name(&manifest.name).unwrap_or_else(|_| folder_id.clone());
+                let installed_rec = installed_guard
+                    .get(&install_slug)
+                    .or_else(|| installed_guard.get(&folder_id));
+                let installed = installed_rec.is_some();
+                let enabled = installed_rec.map(|r| r.info.enabled).unwrap_or(false);
+
+                out.push(MarketplacePlugin {
+                    id: folder_id,
+                    name: manifest.name,
+                    version: manifest.version,
+                    description,
+                    description_md,
+                    author: manifest.author,
+                    icon: manifest.icon,
+                    permissions,
+                    permissions_summary,
+                    has_ui,
+                    installed,
+                    enabled,
+                    source_dir: source_dir.display().to_string(),
+                    source_path: path.display().to_string(),
+                    min_fieldlog_version: manifest.min_fieldlog_version,
+                    max_fieldlog_version: manifest.max_fieldlog_version,
+                    compatible,
+                    compatibility_note,
+                });
             }
-            let Ok(folder_id) = Self::validate_name(raw_folder) else {
-                continue;
-            };
-            let Some(manifest) = Self::try_read_manifest_from_dir(&path, &folder_id) else {
-                continue;
-            };
-
-            let description_md = std::fs::read_to_string(path.join("description.md"))
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-
-            let description = description_md
-                .clone()
-                .or_else(|| {
-                    let trimmed = manifest.description.trim();
-                    if trimmed.is_empty() {
-                        None
-                    } else {
-                        Some(trimmed.to_string())
-                    }
-                })
-                .unwrap_or_default();
-
-            let permissions = Self::collect_permissions(&manifest);
-            let permissions_summary = Self::format_permissions_summary(&permissions);
-            let has_ui = Self::resolve_ui_entry_rel(&path, &manifest).is_some();
-
-            let install_slug = Self::validate_name(&manifest.name).unwrap_or_else(|_| folder_id.clone());
-            let installed_rec = installed_guard
-                .get(&install_slug)
-                .or_else(|| installed_guard.get(&folder_id));
-            let installed = installed_rec.is_some();
-            let enabled = installed_rec.map(|r| r.info.enabled).unwrap_or(false);
-
-            out.push(MarketplacePlugin {
-                id: folder_id,
-                name: manifest.name,
-                version: manifest.version,
-                description,
-                description_md,
-                author: manifest.author,
-                icon: manifest.icon,
-                permissions,
-                permissions_summary,
-                has_ui,
-                installed,
-                enabled,
-                source_path: path.display().to_string(),
-            });
         }
 
         out.sort_by(|a, b| a.id.cmp(&b.id));
@@ -545,17 +804,25 @@ impl PluginManager {
             .map(str::trim)
             .filter(|s| !s.is_empty());
 
+        let effective_sources = self.effective_marketplace_sources().await;
         let (resolved_source_path, from_marketplace): (Option<PathBuf>, bool) =
             if let Some(mp_id) = marketplace_id {
                 let clean_id = Self::validate_name(mp_id)?;
-                let mp_path = self.marketplace_dir.join(&clean_id);
-                if !mp_path.is_dir() {
+                let found = effective_sources
+                    .iter()
+                    .map(|dir| dir.join(&clean_id))
+                    .find(|cand| cand.is_dir());
+                let Some(mp_path) = found else {
+                    let searched: Vec<String> = effective_sources
+                        .iter()
+                        .map(|d| d.display().to_string())
+                        .collect();
                     return Err(anyhow!(
-                        "marketplace plugin '{}' not found in {}",
+                        "marketplace plugin '{}' not found in [{}]",
                         clean_id,
-                        self.marketplace_dir.display()
+                        searched.join(", ")
                     ));
-                }
+                };
                 if Self::try_read_manifest_from_dir(&mp_path, &clean_id).is_none() {
                     return Err(anyhow!(
                         "marketplace plugin '{}' is missing plugin.toml or plugin.json",
@@ -570,7 +837,7 @@ impl PluginManager {
                 .filter(|s| !s.is_empty())
             {
                 let p = PathBuf::from(src);
-                let in_mp = p.starts_with(&self.marketplace_dir);
+                let in_mp = effective_sources.iter().any(|dir| p.starts_with(dir));
                 (Some(p), in_mp)
             } else {
                 (None, false)
@@ -789,6 +1056,8 @@ fn parse_plugin_toml(raw: &str, fallback_name: &str) -> Result<PluginManifest> {
     let mut icon: Option<String> = None;
     let mut permissions: Vec<String> = Vec::new();
     let mut capabilities: Vec<String> = Vec::new();
+    let mut min_fieldlog_version: Option<String> = None;
+    let mut max_fieldlog_version: Option<String> = None;
 
     let mut current_section: Option<String> = None;
     let mut pending_array_key: Option<String> = None;
@@ -869,6 +1138,20 @@ fn parse_plugin_toml(raw: &str, fallback_name: &str) -> Result<PluginManifest> {
                     }
                 }
             }
+            "min_fieldlog_version" => {
+                if let Some(s) = extract_toml_quoted_strings(val).into_iter().next() {
+                    if !s.trim().is_empty() {
+                        min_fieldlog_version = Some(s);
+                    }
+                }
+            }
+            "max_fieldlog_version" => {
+                if let Some(s) = extract_toml_quoted_strings(val).into_iter().next() {
+                    if !s.trim().is_empty() {
+                        max_fieldlog_version = Some(s);
+                    }
+                }
+            }
             "permissions" | "capabilities" => {
                 if val.contains('[') && !val.contains(']') {
                     pending_array_key = Some(key.to_string());
@@ -895,6 +1178,8 @@ fn parse_plugin_toml(raw: &str, fallback_name: &str) -> Result<PluginManifest> {
         icon,
         permissions,
         capabilities,
+        min_fieldlog_version,
+        max_fieldlog_version,
     })
 }
 

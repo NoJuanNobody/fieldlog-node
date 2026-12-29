@@ -4606,7 +4606,7 @@
         try { voiceMicStream.getTracks().forEach((t) => t.stop()); } catch (_) {}
         voiceMicStream = null;
       }
-      let audioConstraint = { echoCancellation: false, noiseSuppression: true, autoGainControl: true };
+      let audioConstraint = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
       try {
         const devices = await navigator.mediaDevices.enumerateDevices();
         const isBuiltIn = (d) => /macbook|built-in|internal/i.test(d.label || '');
@@ -5608,13 +5608,29 @@
       let xaiAssistantTranscript = '';
       let xaiTurnTools = [];
       let xaiPendingCalls = 0;
+      let xaiPlaybackEndTime = 0;
+      let xaiClearedForTurn = false;
+      const XAI_REVERB_TAIL_SEC = 0.65;
+
+      const isXaiSpeakerMode = () => window.__fieldlogOutputIsSpeaker !== false;
+      const isXaiEchoGated = () => {
+        if (!isXaiSpeakerMode()) return false;
+        if (voiceState === 'speaking' || xaiScheduledSources.length > 0) return true;
+        if (audioCtx && xaiPlaybackEndTime > 0 && audioCtx.currentTime < xaiPlaybackEndTime + XAI_REVERB_TAIL_SEC) {
+          return true;
+        }
+        return false;
+      };
 
       const sendPcm16ToXai = (float16k) => {
         if (!xaiWs || xaiWs !== ws || ws.readyState !== WebSocket.OPEN) return;
+        const gated = isXaiEchoGated();
         const i16 = new Int16Array(float16k.length);
-        for (let i = 0; i < float16k.length; i++) {
-          const s = Math.max(-1, Math.min(1, float16k[i]));
-          i16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+        if (!gated) {
+          for (let i = 0; i < float16k.length; i++) {
+            const s = Math.max(-1, Math.min(1, float16k[i]));
+            i16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+          }
         }
         const bytes = new Uint8Array(i16.buffer);
         let bin = '';
@@ -5639,11 +5655,24 @@
         const startAt = Math.max(audioCtx.currentTime + 0.015, xaiNextPlayTime);
         src.start(startAt);
         xaiNextPlayTime = startAt + buf.duration;
+        xaiPlaybackEndTime = Math.max(xaiPlaybackEndTime, xaiNextPlayTime);
+        if (isXaiSpeakerMode() && !xaiClearedForTurn && ws.readyState === WebSocket.OPEN) {
+          xaiClearedForTurn = true;
+          ws.send(JSON.stringify({ type: 'input_audio_buffer.clear' }));
+        }
         xaiScheduledSources.push(src);
         src.onended = () => {
           xaiScheduledSources = xaiScheduledSources.filter((x) => x !== src);
           if (xaiWs === ws && xaiScheduledSources.length === 0 && xaiPendingCalls === 0 && voiceState === 'speaking') {
+            xaiClearedForTurn = false;
             setVoiceUI('listening');
+            if (isXaiSpeakerMode()) {
+              setTimeout(() => {
+                if (xaiWs === ws && ws.readyState === WebSocket.OPEN && xaiScheduledSources.length === 0) {
+                  ws.send(JSON.stringify({ type: 'input_audio_buffer.clear' }));
+                }
+              }, Math.round(XAI_REVERB_TAIL_SEC * 1000));
+            }
           }
         };
       };
@@ -5689,8 +5718,10 @@
         try { msg = JSON.parse(ev.data); } catch (_) { return; }
         const t = msg.type || '';
         if (t === 'input_audio_buffer.speech_started') {
+          if (isXaiEchoGated()) return;
+          const wasSpeaking = voiceState === 'speaking' || xaiScheduledSources.length > 0;
           clearXaiPlayback();
-          if (ws.readyState === WebSocket.OPEN) {
+          if (wasSpeaking && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'response.cancel' }));
           }
           setVoiceUI('listening');

@@ -1,6 +1,7 @@
 import Cocoa
 import WebKit
 import AVFoundation
+import CoreAudio
 import CoreMedia
 import CoreImage
 import ScreenCaptureKit
@@ -28,6 +29,68 @@ final class NativeMicCapture {
         } else {
             try? line.write(toFile: logFile, atomically: true, encoding: .utf8)
         }
+    }
+
+    static func isBuiltInSpeakerOutput() -> Bool {
+        var devID = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let st = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &devID)
+        guard st == noErr, devID != AudioDeviceID(kAudioObjectUnknown) else { return true }
+
+        // Check device name first for headphones / AirPods / external headsets
+        var nameRef: CFString? = nil
+        var nameSize = UInt32(MemoryLayout<CFString?>.size)
+        var nameAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioObjectPropertyName,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var devName = ""
+        if AudioObjectGetPropertyData(devID, &nameAddr, 0, nil, &nameSize, &nameRef) == noErr, let cf = nameRef {
+            devName = (cf as String).lowercased()
+            let headphoneHints = ["headphone", "airpod", "earpod", "headset", "beats", "bose", "sony", "buds", "iem", "sennheiser", "jabra", "shure"]
+            if headphoneHints.contains(where: { devName.contains($0) }) {
+                return false
+            }
+        }
+
+        // Check transport type (Bluetooth / USB / DisplayPort / HDMI -> not built-in speakers)
+        var transport: UInt32 = 0
+        var tSize = UInt32(MemoryLayout<UInt32>.size)
+        var tAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        if AudioObjectGetPropertyData(devID, &tAddr, 0, nil, &tSize, &transport) == noErr {
+            if transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE {
+                return false
+            }
+            if transport == kAudioDeviceTransportTypeBuiltIn {
+                // Distinguish internal speakers ('ispk') vs 3.5mm headphones ('hdpn')
+                var dataSrc: UInt32 = 0
+                var dsSize = UInt32(MemoryLayout<UInt32>.size)
+                var dsAddr = AudioObjectPropertyAddress(
+                    mSelector: kAudioDevicePropertyDataSource,
+                    mScope: kAudioDevicePropertyScopeOutput,
+                    mElement: kAudioObjectPropertyElementMain
+                )
+                if AudioObjectGetPropertyData(devID, &dsAddr, 0, nil, &dsSize, &dataSrc) == noErr {
+                    // 'hdpn' = 0x6864706E
+                    if dataSrc == 0x6864706E { return false }
+                    // 'ispk' = 0x6973706B
+                    if dataSrc == 0x6973706B { return true }
+                }
+                return !devName.contains("headphone")
+            }
+        }
+        // Default safe: treat external/unknown speakers as speaker-like unless clearly headphones
+        return devName.contains("speaker") || devName.contains("macbook") || devName.contains("built-in") || devName.contains("imac") || devName.contains("studio display")
     }
 
     func start() {
@@ -1871,6 +1934,11 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         } else if message.name == "nativeMicToggle" {
             let enable = (message.body as? Bool) ?? false
             if enable {
+                let isSpeaker = NativeMicCapture.isBuiltInSpeakerOutput()
+                cameraWebView?.evaluateJavaScript(
+                    "window.__fieldlogOutputIsSpeaker = \(isSpeaker ? "true" : "false");",
+                    completionHandler: nil
+                )
                 nativeMicCapture.start()
             } else {
                 nativeMicCapture.stop()
