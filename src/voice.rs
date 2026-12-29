@@ -132,6 +132,8 @@ struct VoiceLlmState {
     openai_model: String,
     openrouter_key: Option<String>,
     openrouter_model: String,
+    nanogpt_key: Option<String>,
+    nanogpt_model: String,
     ollama_model: String,
 }
 
@@ -140,6 +142,7 @@ pub struct VoiceEngine {
     history: Mutex<VecDeque<ChatMessage>>,
     transcripts_path: PathBuf,
     llm: RwLock<VoiceLlmState>,
+    nanogpt_base_url: String,
     openai_tts_voice: String,
     whisper_vm_url: Option<String>,
     whisper_vm_token: Option<String>,
@@ -193,11 +196,21 @@ impl VoiceEngine {
             .filter(|s| !s.is_empty());
         let mut openrouter_model = env::var("OPENROUTER_MODEL")
             .unwrap_or_else(|_| "openai/gpt-4o-mini".to_string());
+        let nanogpt_key = env::var("NANOGPT_API_KEY")
+            .or_else(|_| env::var("NANO_GPT_API_KEY"))
+            .ok()
+            .filter(|s| !s.is_empty());
+        let nanogpt_base_url = env::var("NANOGPT_BASE_URL")
+            .unwrap_or_else(|_| "https://nano-gpt.com/api/v1".to_string());
+        let mut nanogpt_model = env::var("NANOGPT_MODEL")
+            .unwrap_or_else(|_| "gpt-4o-mini".to_string());
         let mut provider = env::var("FIELDLOG_AGENT_PROVIDER").unwrap_or_else(|_| {
             if prefer_cloud && openai_key.is_some() {
                 "openai".to_string()
             } else if prefer_cloud && openrouter_key.is_some() {
                 "openrouter".to_string()
+            } else if prefer_cloud && nanogpt_key.is_some() {
+                "nanogpt".to_string()
             } else {
                 "ollama".to_string()
             }
@@ -214,6 +227,9 @@ impl VoiceEngine {
                 }
                 if let Some(m) = v["openrouter_model"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
                     openrouter_model = m.to_string();
+                }
+                if let Some(m) = v["nanogpt_model"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    nanogpt_model = m.to_string();
                 }
                 if let Some(m) = v["ollama_model"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
                     ollama_model = m.to_string();
@@ -298,8 +314,11 @@ impl VoiceEngine {
                 openai_model,
                 openrouter_key,
                 openrouter_model,
+                nanogpt_key,
+                nanogpt_model,
                 ollama_model,
             }),
+            nanogpt_base_url,
             openai_tts_voice,
             whisper_vm_url,
             whisper_vm_token,
@@ -465,19 +484,30 @@ impl VoiceEngine {
         }
     }
 
+    fn active_nanogpt_key(&self) -> Option<String> {
+        let g = self.llm.read().unwrap();
+        if g.provider.eq_ignore_ascii_case("nanogpt") {
+            g.nanogpt_key.clone()
+        } else {
+            None
+        }
+    }
+
     pub fn update_llm_config(
         &self,
         provider: Option<String>,
         openai_model: Option<String>,
         openrouter_model: Option<String>,
+        nanogpt_model: Option<String>,
         ollama_model: Option<String>,
         openai_api_key: Option<String>,
         openrouter_api_key: Option<String>,
+        nanogpt_api_key: Option<String>,
     ) {
         let mut g = self.llm.write().unwrap();
         if let Some(p) = provider {
             let norm = p.trim().to_ascii_lowercase();
-            if matches!(norm.as_str(), "ollama" | "openai" | "openrouter" | "deepseek") {
+            if matches!(norm.as_str(), "ollama" | "openai" | "openrouter" | "nanogpt" | "deepseek") {
                 g.provider = norm;
             }
         }
@@ -487,6 +517,9 @@ impl VoiceEngine {
         if let Some(m) = openrouter_model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
             g.openrouter_model = m;
         }
+        if let Some(m) = nanogpt_model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            g.nanogpt_model = m;
+        }
         if let Some(m) = ollama_model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
             g.ollama_model = m;
         }
@@ -495,6 +528,9 @@ impl VoiceEngine {
         }
         if let Some(k) = openrouter_api_key.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
             g.openrouter_key = Some(k);
+        }
+        if let Some(k) = nanogpt_api_key.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            g.nanogpt_key = Some(k);
         }
     }
 
@@ -1448,6 +1484,14 @@ impl VoiceEngine {
                     self.call_ollama(&messages).await?
                 }
             }
+        } else if self.active_nanogpt_key().is_some() {
+            match self.call_nanogpt(&messages).await {
+                Ok(r) => r,
+                Err(e) => {
+                    warn!(error = %e, "NanoGPT failed, falling back to local Ollama");
+                    self.call_ollama(&messages).await?
+                }
+            }
         } else {
             self.call_ollama(&messages).await?
         };
@@ -1552,6 +1596,55 @@ impl VoiceEngine {
             .next()
             .map(|c| c.message.content.trim().to_string())
             .ok_or_else(|| anyhow!("OpenRouter returned empty choices"))
+    }
+
+    async fn call_nanogpt(&self, messages: &[ChatMessage]) -> Result<String> {
+        let key = self
+            .active_nanogpt_key()
+            .ok_or_else(|| anyhow!("NANOGPT_API_KEY not set or NanoGPT provider not active"))?;
+        let nanogpt_model = self.llm.read().unwrap().nanogpt_model.clone();
+        let url = format!("{}/chat/completions", self.nanogpt_base_url.trim_end_matches('/'));
+
+        #[derive(Serialize)]
+        struct NgReq<'a> {
+            model: &'a str,
+            messages: &'a [ChatMessage],
+        }
+        #[derive(Deserialize)]
+        struct NgChoice {
+            message: ChatMessage,
+        }
+        #[derive(Deserialize)]
+        struct NgResp {
+            choices: Vec<NgChoice>,
+        }
+
+        let resp = self
+            .http
+            .post(&url)
+            .bearer_auth(&key)
+            .json(&NgReq {
+                model: &nanogpt_model,
+                messages,
+            })
+            .send()
+            .await
+            .context("failed connecting to NanoGPT")?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let err_text = resp.text().await.unwrap_or_default();
+            if Self::is_out_of_credits_response(status, &err_text) {
+                self.trip_out_of_credits("nanogpt", &err_text);
+            }
+            return Err(anyhow!("NanoGPT returned HTTP {}: {}", status, err_text));
+        }
+        let body: NgResp = resp.json().await?;
+        body.choices
+            .into_iter()
+            .next()
+            .map(|c| c.message.content.trim().to_string())
+            .ok_or_else(|| anyhow!("NanoGPT returned empty choices"))
     }
 
     /// Pre-warm the persistent Kokoro-82M ONNX TTS worker in the background so the first voice turn has zero cold-start.

@@ -5,9 +5,11 @@ mod continuity;
 mod identity;
 mod listening_context;
 mod pair_invite;
+mod proc_supervisor;
 mod permission_gate;
 mod plugins;
-mod proc_supervisor;
+mod updater;
+mod agy_watchdog;
 mod shell;
 mod signal;
 mod skydive;
@@ -23,6 +25,11 @@ use audio_routing::{
     SUPPORTED_CHANNELS, SUPPORTED_SAMPLE_RATES,
 };
 use auth::AuthGate;
+use permission_gate::PermissionGate;
+use plugins::{
+    MarketplaceConfig, PluginInstallReq, PluginManager, PluginOpError, PluginUiError,
+    FIELDLOG_VERSION,
+};
 use continuity::ContinuityStore;
 use axum::{
     body::{Body, Bytes},
@@ -49,8 +56,6 @@ use pair_invite::{
     verify_pair_invite_record, CreatePairInviteReq, PairInviteRecord, PairInviteStore,
     TurnCredentialsReq,
 };
-use permission_gate::PermissionGate;
-use plugins::{PluginInstallReq, PluginManager, PluginOpError, PluginUiError};
 use serde::{Deserialize, Serialize};
 use shell::ShellManager;
 use signal::{SignalEnvelope, SignalHub};
@@ -408,7 +413,6 @@ async fn main() -> anyhow::Result<()> {
     let shell = Arc::new(ShellManager::new(workspace_root));
     let continuity = Arc::new(ContinuityStore::new(&data_dir));
     let plugins = Arc::new(PluginManager::load(&data_dir));
-    let plugins_loaded = plugins.list().await.iter().filter(|p| p.loaded).count();
     let permission_gate = Arc::new(PermissionGate::new(&data_dir));
     let agent = AgentHarness::from_env(
         &data_dir,
@@ -434,7 +438,6 @@ async fn main() -> anyhow::Result<()> {
         neural_vad = vad.is_enabled(),
         agent_harness = agent.is_enabled(),
         allowlist_auth = auth.is_enabled(),
-        plugins_loaded = plugins_loaded,
         "FieldLog IoT node starting"
     );
 
@@ -476,10 +479,10 @@ async fn main() -> anyhow::Result<()> {
         is_cloud_server,
         audio_router: new_shared_audio_router(),
         listening,
-        telemetry,
-        skydive,
         plugins,
         permission_gate,
+        telemetry,
+        skydive,
     });
 
     // Bridge plugin_panel agent events to local_events_sse so server-side agent tool calls
@@ -583,6 +586,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/plugins/{name}/ui", get(serve_plugin_ui))
         .route("/api/plugins", get(plugins_list))
         .route("/api/plugins/marketplace", get(plugins_marketplace))
+        .route(
+            "/api/plugins/marketplace/config",
+            get(plugins_marketplace_config_get).post(plugins_marketplace_config_set),
+        )
         .route("/api/plugins/install", post(plugins_install))
         .route("/api/plugins/{name}/enable", post(plugins_enable))
         .route("/api/plugins/{name}/disable", post(plugins_disable))
@@ -1272,9 +1279,11 @@ async fn set_llm_config(
         req.provider.clone(),
         req.openai_model.clone(),
         req.openrouter_model.clone(),
+        req.nanogpt_model.clone(),
         req.ollama_model.clone(),
         req.openai_api_key.clone(),
         req.openrouter_api_key.clone(),
+        req.nanogpt_api_key.clone(),
     );
     let status = state
         .agent
@@ -1923,7 +1932,9 @@ fn sync_voice_llm(state: &AppState) {
         Some(st.provider),
         Some(st.openai_model),
         Some(st.openrouter_model),
+        Some(st.nanogpt_model),
         Some(st.ollama_model),
+        None,
         None,
         None,
     );
@@ -3133,7 +3144,12 @@ async fn handle_xai_voice_bridge(
             "voice": xai_voice,
             "instructions": instructions,
             "tools": tools,
-            "turn_detection": { "type": "server_vad" },
+            "turn_detection": {
+                "type": "server_vad",
+                "threshold": 0.45,
+                "silence_duration_ms": 500,
+                "prefix_padding_ms": 300
+            },
             "audio": {
                 "input": { "format": { "type": "audio/pcm", "rate": 16000 } },
                 "output": { "format": { "type": "audio/pcm", "rate": 24000 } }
@@ -3161,7 +3177,11 @@ async fn handle_xai_voice_bridge(
         while let Some(Ok(msg)) = u_rx.next().await {
             match msg {
                 TungMsg::Text(t) => {
-                    if c_tx.send(AxumWsMsg::Text(t.to_string().into())).await.is_err() {
+                    let s = t.to_string();
+                    if s.contains("\"type\":\"error\"") || s.contains("\"type\": \"error\"") {
+                        tracing::warn!(payload = %s, "xAI Grok Voice upstream error");
+                    }
+                    if c_tx.send(AxumWsMsg::Text(s.into())).await.is_err() {
                         break;
                     }
                 }
@@ -4106,49 +4126,15 @@ async fn app_update_check() -> Json<serde_json::Value> {
     Json(info)
 }
 
-async fn app_update_apply() -> Json<serde_json::Value> {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    let refresh_script = format!("{home}/.agents/skills/fieldlog-refresh/scripts/refresh_fieldlog.sh");
-    let launch_update = |script: String| -> bool {
-        match proc_supervisor::ProcessSupervisor::global()
-            .command(
-                proc_supervisor::ProcessCategory::System,
-                "fieldlog-app-update",
-                "bash",
-            )
-            .args(["-c", &script])
-            .spawn()
-        {
-            Ok((id, mut child)) => {
-                tokio::spawn(async move {
-                    let code = child.wait().await.ok().and_then(|s| s.code());
-                    proc_supervisor::ProcessSupervisor::global()
-                        .mark_exited(&id, code)
-                        .await;
-                });
-                true
-            }
-            Err(_) => false,
-        }
-    };
-    let launched = if std::path::Path::new(&refresh_script).is_file() {
-        launch_update(format!(
-            "sleep 0.5 && bash '{refresh_script}' --all >/tmp/fieldlog-update.log 2>&1 &"
-        ))
-    } else {
-        launch_update(
-            "sleep 0.5 && curl -fsSL https://raw.githubusercontent.com/NoJuanNobody/fieldlog-node/main/install.sh | bash >/tmp/fieldlog-update.log 2>&1 &"
-                .to_string(),
-        )
-    };
-    Json(serde_json::json!({
-        "started": launched,
-        "message": if launched {
-            "FieldLog update & restart initiated. The app will reopen in the top-right corner shortly."
-        } else {
-            "Could not launch background updater script."
-        }
-    }))
+async fn app_update_status() -> Json<updater::UpdateStatusSnapshot> {
+    Json(updater::read_update_status())
+}
+
+async fn app_update_apply(
+    body: Option<Json<updater::ApplyUpdateReq>>,
+) -> Json<serde_json::Value> {
+    let req = body.map(|Json(r)| r).unwrap_or_default();
+    Json(updater::trigger_update(req))
 }
 
 async fn serve_plugin_ui(
@@ -4186,9 +4172,69 @@ async fn plugins_marketplace(
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     state.auth.require_auth(&headers)?;
+    let cfg = state.plugins.marketplace_config().await;
+    let sources = state.plugins.effective_marketplace_sources().await;
+    let primary_dir = sources
+        .first()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| state.plugins.marketplace_dir().display().to_string());
+    let source_strings: Vec<String> = sources.iter().map(|p| p.display().to_string()).collect();
     let plugins = state.plugins.list_marketplace().await;
     Ok(Json(serde_json::json!({
-        "marketplace_dir": state.plugins.marketplace_dir().display().to_string(),
+        "marketplace_dir": primary_dir,
+        "configured_dir": cfg.marketplace_dir,
+        "pinned_sources": cfg.pinned_sources,
+        "sources": source_strings,
+        "fieldlog_version": FIELDLOG_VERSION,
+        "plugins": plugins,
+    })))
+}
+
+async fn plugins_marketplace_config_get(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let cfg = state.plugins.marketplace_config().await;
+    let sources: Vec<String> = state
+        .plugins
+        .effective_marketplace_sources()
+        .await
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    Ok(Json(serde_json::json!({
+        "marketplace_dir": cfg.marketplace_dir,
+        "pinned_sources": cfg.pinned_sources,
+        "sources": sources,
+    })))
+}
+
+async fn plugins_marketplace_config_set(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<MarketplaceConfig>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let cfg = state
+        .plugins
+        .update_marketplace_config(req)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let sources: Vec<String> = state
+        .plugins
+        .effective_marketplace_sources()
+        .await
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    let plugins = state.plugins.list_marketplace().await;
+    Ok(Json(serde_json::json!({
+        "marketplace_dir": sources.first().cloned().unwrap_or_default(),
+        "configured_dir": cfg.marketplace_dir,
+        "pinned_sources": cfg.pinned_sources,
+        "sources": sources,
+        "fieldlog_version": FIELDLOG_VERSION,
         "plugins": plugins,
     })))
 }
@@ -4290,6 +4336,8 @@ mod plugin_tool_api_tests {
         let social = SocialPublisher::from_env();
         let auth = AuthGate::from_env(tmp, b"test-seed");
         let http = reqwest::Client::new();
+        let telemetry = Arc::new(telemetry::Telemetry::open(tmp));
+        let skydive = Arc::new(skydive::service::SkydiveService::open(tmp, false));
         Arc::new(AppState {
             store,
             voice,
@@ -4307,8 +4355,8 @@ mod plugin_tool_api_tests {
             is_cloud_server: false,
             audio_router: new_shared_audio_router(),
             listening,
-            telemetry: Arc::new(telemetry::Telemetry::open(tmp)),
-            skydive: Arc::new(skydive::service::SkydiveService::open(tmp, false)),
+            telemetry,
+            skydive,
             plugins,
             permission_gate,
         })
@@ -4323,6 +4371,7 @@ mod plugin_tool_api_tests {
         let before_count = state.agent.tool_count();
         agent::test_plugin::register(&state.agent).expect("register test plugin");
 
+        // 1. Verify GET /api/agent/tools exposes the registered plugin tool
         let list_resp = agent_tools_list(State(Arc::clone(&state)))
             .await
             .into_response();
@@ -4336,6 +4385,7 @@ mod plugin_tool_api_tests {
             .iter()
             .any(|t| t["name"] == agent::test_plugin::TOOL_NAME));
 
+        // 2. Verify POST /api/agent/tool invokes the plugin tool through agent_exec_tool
         let exec_resp = agent_exec_tool(
             State(Arc::clone(&state)),
             HeaderMap::new(),
@@ -4371,6 +4421,7 @@ mod plugin_tool_api_tests {
         ));
         tokio::fs::create_dir_all(&tmp).await.unwrap();
 
+        // Create a test plugin manifest on disk declaring NO shell permission (only cas:read).
         let plugin_dir = tmp.join("plugins").join("no_shell_test_plugin");
         tokio::fs::create_dir_all(&plugin_dir).await.unwrap();
         tokio::fs::write(
@@ -4410,6 +4461,7 @@ mod plugin_tool_api_tests {
             )
             .expect("register no-shell test plugin tool");
 
+        // Invoke through /api/agent/tool (agent_exec_tool)
         let exec_resp = agent_exec_tool(
             State(Arc::clone(&state)),
             HeaderMap::new(),
@@ -4431,6 +4483,7 @@ mod plugin_tool_api_tests {
             "denied plugin tool handler must never run"
         );
 
+        // Agent receives a structured JSON error it can read cleanly.
         let err_json: serde_json::Value =
             serde_json::from_str(&exec_result.output).expect("structured JSON error");
         assert_eq!(err_json["error"], "permission_denied");
@@ -4443,6 +4496,7 @@ mod plugin_tool_api_tests {
             serde_json::json!(["cas:read"])
         );
 
+        // Verify JSONL audit log entry was written to disk.
         let audit_entries = state.permission_gate.read_audit_entries();
         assert_eq!(audit_entries.len(), 1);
         assert_eq!(audit_entries[0].decision, "denied");
@@ -4462,12 +4516,14 @@ mod plugin_tool_api_tests {
         tokio::fs::create_dir_all(&tmp).await.unwrap();
         let state = make_test_state(&tmp);
 
+        // 1. Initially empty plugin list
         let list0 = plugins_list(State(Arc::clone(&state)), HeaderMap::new())
             .await
             .expect("list ok")
             .0;
         assert_eq!(list0["plugins"].as_array().unwrap().len(), 0);
 
+        // 2. Install plugin with HTML UI
         let (status, Json(installed)) = plugins_install(
             State(Arc::clone(&state)),
             HeaderMap::new(),
@@ -4493,6 +4549,7 @@ mod plugin_tool_api_tests {
         assert!(installed.loaded);
         assert!(installed.has_ui);
 
+        // 3. Serve plugin HTML UI at /plugins/{name}/ui
         let Html(html) = serve_plugin_ui(
             State(Arc::clone(&state)),
             AxumPath("weather-hud".to_string()),
@@ -4501,6 +4558,7 @@ mod plugin_tool_api_tests {
         .expect("serve ui ok");
         assert!(html.contains("Weather HUD"));
 
+        // 4. Agent tools include plugin_open_panel and plugin_close_panel and execute cleanly
         let list_resp = agent_tools_list(State(Arc::clone(&state)))
             .await
             .into_response();
@@ -4523,6 +4581,7 @@ mod plugin_tool_api_tests {
             .await;
         assert!(close_res.ok, "plugin_close_panel failed: {}", close_res.output);
 
+        // 5. Disable plugin -> persists in data/plugins/state.json, UI returns 403, open_panel fails
         let Json(disabled) = plugins_disable(
             State(Arc::clone(&state)),
             HeaderMap::new(),
@@ -4547,12 +4606,14 @@ mod plugin_tool_api_tests {
             .await;
         assert!(!open_disabled.ok);
 
+        // 6. Reload fresh PluginManager from same data dir -> disabled plugin is NOT loaded
         let reloaded = PluginManager::load(&tmp);
         let reloaded_list = reloaded.list().await;
         assert_eq!(reloaded_list.len(), 1);
         assert!(!reloaded_list[0].enabled);
         assert!(!reloaded_list[0].loaded);
 
+        // 7. Re-enable plugin -> loads again and serves HTML
         let Json(reenabled) = plugins_enable(
             State(Arc::clone(&state)),
             HeaderMap::new(),
@@ -4569,6 +4630,7 @@ mod plugin_tool_api_tests {
         .await
         .is_ok());
 
+        // 8. Delete plugin -> removed from list and disk
         let Json(deleted) = plugins_delete(
             State(Arc::clone(&state)),
             HeaderMap::new(),
@@ -4617,6 +4679,7 @@ permissions = ["cas:read", "ui"]
 
         let state = make_test_state(&tmp);
 
+        // 1. GET /api/plugins/marketplace lists the local marketplace plugin
         let mp_json = plugins_marketplace(State(Arc::clone(&state)), HeaderMap::new())
             .await
             .expect("marketplace ok")
@@ -4633,6 +4696,7 @@ permissions = ["cas:read", "ui"]
         );
         assert_eq!(items[0]["installed"], false);
 
+        // 2. POST /api/plugins/install installs from marketplace disabled by default
         let (status, Json(installed)) = plugins_install(
             State(Arc::clone(&state)),
             HeaderMap::new(),
@@ -4649,6 +4713,7 @@ permissions = ["cas:read", "ui"]
         assert!(!installed.loaded);
         assert!(tmp.join("plugins/compass-overlay/plugin.json").is_file());
 
+        // 3. GET /api/plugins/marketplace now shows installed=true, enabled=false
         let mp_after = plugins_marketplace(State(Arc::clone(&state)), HeaderMap::new())
             .await
             .expect("marketplace ok")

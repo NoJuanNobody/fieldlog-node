@@ -1,9 +1,9 @@
 import Cocoa
 import WebKit
 import AVFoundation
+import CoreAudio
 import CoreMedia
 import CoreImage
-import CoreAudio
 import AudioToolbox
 import ScreenCaptureKit
 import Network
@@ -17,6 +17,9 @@ final class NativeMicCapture {
     private var active = false
     private var accum: [Float] = []
     private var agcGain: Float = 1.0
+    private var tapBuffersReceived: UInt64 = 0
+    private var configObserver: NSObjectProtocol?
+    private var watchdogWork: DispatchWorkItem?
     var onMicPacket: ((String) -> Void)?
 
     private func logApp(_ msg: String) {
@@ -32,69 +35,183 @@ final class NativeMicCapture {
         }
     }
 
+    static func isBuiltInSpeakerOutput() -> Bool {
+        var devID = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let st = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &devID)
+        guard st == noErr, devID != AudioDeviceID(kAudioObjectUnknown) else { return true }
+
+        // Check device name first for headphones / AirPods / external headsets
+        var nameRef: CFString? = nil
+        var nameSize = UInt32(MemoryLayout<CFString?>.size)
+        var nameAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioObjectPropertyName,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var devName = ""
+        if AudioObjectGetPropertyData(devID, &nameAddr, 0, nil, &nameSize, &nameRef) == noErr, let cf = nameRef {
+            devName = (cf as String).lowercased()
+            let headphoneHints = ["headphone", "airpod", "earpod", "headset", "beats", "bose", "sony", "buds", "iem", "sennheiser", "jabra", "shure"]
+            if headphoneHints.contains(where: { devName.contains($0) }) {
+                return false
+            }
+        }
+
+        // Check transport type (Bluetooth / USB / DisplayPort / HDMI -> not built-in speakers)
+        var transport: UInt32 = 0
+        var tSize = UInt32(MemoryLayout<UInt32>.size)
+        var tAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        if AudioObjectGetPropertyData(devID, &tAddr, 0, nil, &tSize, &transport) == noErr {
+            if transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE {
+                return false
+            }
+            if transport == kAudioDeviceTransportTypeBuiltIn {
+                // Distinguish internal speakers ('ispk') vs 3.5mm headphones ('hdpn')
+                var dataSrc: UInt32 = 0
+                var dsSize = UInt32(MemoryLayout<UInt32>.size)
+                var dsAddr = AudioObjectPropertyAddress(
+                    mSelector: kAudioDevicePropertyDataSource,
+                    mScope: kAudioDevicePropertyScopeOutput,
+                    mElement: kAudioObjectPropertyElementMain
+                )
+                if AudioObjectGetPropertyData(devID, &dsAddr, 0, nil, &dsSize, &dataSrc) == noErr {
+                    // 'hdpn' = 0x6864706E
+                    if dataSrc == 0x6864706E { return false }
+                    // 'ispk' = 0x6973706B
+                    if dataSrc == 0x6973706B { return true }
+                }
+                return !devName.contains("headphone")
+            }
+        }
+        // Default safe: treat external/unknown speakers as speaker-like unless clearly headphones
+        return devName.contains("speaker") || devName.contains("macbook") || devName.contains("built-in") || devName.contains("imac") || devName.contains("studio display")
+    }
+
+    private func tearDownEngineLocked() {
+        watchdogWork?.cancel()
+        watchdogWork = nil
+        if let obs = configObserver {
+            NotificationCenter.default.removeObserver(obs)
+            configObserver = nil
+        }
+        if let eng = self.engine {
+            eng.inputNode.removeTap(onBus: 0)
+            eng.stop()
+        }
+        self.engine = nil
+    }
+
+    private func startEngineLocked(reason: String) {
+        tearDownEngineLocked()
+        let eng = AVAudioEngine()
+        let input = eng.inputNode
+        let fmt = input.outputFormat(forBus: 0)
+        guard fmt.sampleRate > 0 && fmt.channelCount > 0 else {
+            self.logApp("invalid input format (\(reason)) sr=\(fmt.sampleRate) ch=\(fmt.channelCount)")
+            return
+        }
+        let inRate = fmt.sampleRate
+        let chCount = Int(fmt.channelCount)
+        let ratio = inRate / 16000.0
+        self.accum.removeAll(keepingCapacity: true)
+        self.agcGain = 1.0
+        self.tapBuffersReceived = 0
+        input.installTap(onBus: 0, bufferSize: 2048, format: fmt) { [weak self] buffer, _ in
+            guard let self = self, let chData = buffer.floatChannelData else { return }
+            let frameCount = Int(buffer.frameLength)
+            guard frameCount > 0 else { return }
+            self.tapBuffersReceived &+= 1
+            let outLen = Int(Double(frameCount) / ratio)
+            guard outLen > 0 else { return }
+            // Scan all input channels and select the channel with highest peak energy
+            // (prevents silence on multi-channel virtual/aggregate devices where ch0 is empty)
+            var bestCh = 0
+            var rawPeak: Float = 0.0
+            let scanCh = max(1, min(chCount, Int(buffer.format.channelCount)))
+            for c in 0..<scanCh {
+                let ptr = chData[c]
+                var chPeak: Float = 0.0
+                for i in 0..<frameCount {
+                    let a = abs(ptr[i])
+                    if a > chPeak { chPeak = a }
+                }
+                if chPeak > rawPeak {
+                    rawPeak = chPeak
+                    bestCh = c
+                }
+            }
+            let src = chData[bestCh]
+            if rawPeak > 0.0002 {
+                let desired = min(120.0, max(1.0, 0.28 / rawPeak))
+                // Fast attack if clipping risk, smooth ramp-up for quiet mics
+                let alpha: Float = desired < self.agcGain ? 0.5 : 0.25
+                self.agcGain = self.agcGain + alpha * (desired - self.agcGain)
+            }
+            let g = self.agcGain
+            self.accum.reserveCapacity(self.accum.count + outLen)
+            for i in 0..<outLen {
+                let idx = min(frameCount - 1, Int(Double(i) * ratio))
+                let s = src[idx] * g
+                self.accum.append(max(-0.98, min(0.98, s)))
+            }
+            while self.accum.count >= 1536 {
+                let chunk = Array(self.accum.prefix(1536))
+                self.accum.removeFirst(1536)
+                let data = chunk.withUnsafeBufferPointer { ptr in
+                    Data(buffer: ptr)
+                }
+                let b64 = data.base64EncodedString()
+                DispatchQueue.main.async { [weak self] in
+                    self?.onMicPacket?(b64)
+                }
+            }
+        }
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: eng,
+            queue: nil
+        ) { [weak self] _ in
+            self?.queue.async { [weak self] in
+                guard let self = self, self.active else { return }
+                self.logApp("audio configuration changed — restarting capture")
+                self.startEngineLocked(reason: "route-change")
+            }
+        }
+        do {
+            eng.prepare()
+            try eng.start()
+            self.engine = eng
+            self.active = true
+            self.logApp("started (\(reason)) sr=\(inRate) ch=\(chCount)")
+            // Watchdog: if AVAudioEngine delivers 0 buffers in 1.8s (e.g. stalled virtual/3ch device), restart once
+            let wd = DispatchWorkItem { [weak self] in
+                guard let self = self, self.active, self.tapBuffersReceived == 0 else { return }
+                self.logApp("watchdog: 0 audio buffers after 1.8s (sr=\(inRate) ch=\(chCount)); restarting engine")
+                self.startEngineLocked(reason: "watchdog-restart")
+            }
+            self.watchdogWork = wd
+            self.queue.asyncAfter(deadline: .now() + 1.8, execute: wd)
+        } catch {
+            input.removeTap(onBus: 0)
+            self.logApp("start failed (\(reason)): \(error.localizedDescription)")
+        }
+    }
+
     func start() {
         queue.async { [weak self] in
             guard let self = self else { return }
             if self.active { return }
-            let eng = AVAudioEngine()
-            let input = eng.inputNode
-            let fmt = input.outputFormat(forBus: 0)
-            guard fmt.sampleRate > 0 && fmt.channelCount > 0 else {
-                self.logApp("invalid input format sr=\(fmt.sampleRate) ch=\(fmt.channelCount)")
-                return
-            }
-            let inRate = fmt.sampleRate
-            let ratio = inRate / 16000.0
-            self.accum.removeAll(keepingCapacity: true)
-            self.agcGain = 1.0
-            input.installTap(onBus: 0, bufferSize: 2048, format: fmt) { [weak self] buffer, _ in
-                guard let self = self, let chData = buffer.floatChannelData else { return }
-                let frameCount = Int(buffer.frameLength)
-                guard frameCount > 0 else { return }
-                let ch0 = chData[0]
-                let outLen = Int(Double(frameCount) / ratio)
-                guard outLen > 0 else { return }
-                // Measure raw peak for adaptive AGC (handles quiet Bluetooth HFP 16kHz mics)
-                var rawPeak: Float = 0.0
-                for i in 0..<frameCount {
-                    let a = abs(ch0[i])
-                    if a > rawPeak { rawPeak = a }
-                }
-                if rawPeak > 0.0002 {
-                    let desired = min(120.0, max(1.0, 0.28 / rawPeak))
-                    // Fast attack if clipping risk, smooth ramp-up for quiet mics
-                    let alpha: Float = desired < self.agcGain ? 0.5 : 0.25
-                    self.agcGain = self.agcGain + alpha * (desired - self.agcGain)
-                }
-                let g = self.agcGain
-                self.accum.reserveCapacity(self.accum.count + outLen)
-                for i in 0..<outLen {
-                    let idx = min(frameCount - 1, Int(Double(i) * ratio))
-                    let s = ch0[idx] * g
-                    self.accum.append(max(-0.98, min(0.98, s)))
-                }
-                while self.accum.count >= 1536 {
-                    let chunk = Array(self.accum.prefix(1536))
-                    self.accum.removeFirst(1536)
-                    let data = chunk.withUnsafeBufferPointer { ptr in
-                        Data(buffer: ptr)
-                    }
-                    let b64 = data.base64EncodedString()
-                    DispatchQueue.main.async { [weak self] in
-                        self?.onMicPacket?(b64)
-                    }
-                }
-            }
-            do {
-                eng.prepare()
-                try eng.start()
-                self.engine = eng
-                self.active = true
-                self.logApp("started sr=\(inRate) ch=\(fmt.channelCount)")
-            } catch {
-                input.removeTap(onBus: 0)
-                self.logApp("start failed: \(error.localizedDescription)")
-            }
+            self.startEngineLocked(reason: "start")
         }
     }
 
@@ -102,11 +219,7 @@ final class NativeMicCapture {
         queue.async { [weak self] in
             guard let self = self, self.active else { return }
             self.active = false
-            if let eng = self.engine {
-                eng.inputNode.removeTap(onBus: 0)
-                eng.stop()
-            }
-            self.engine = nil
+            self.tearDownEngineLocked()
             self.accum.removeAll(keepingCapacity: false)
             self.logApp("stopped")
         }
@@ -2405,6 +2518,11 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         } else if message.name == "nativeMicToggle" {
             let enable = (message.body as? Bool) ?? false
             if enable {
+                let isSpeaker = NativeMicCapture.isBuiltInSpeakerOutput()
+                cameraWebView?.evaluateJavaScript(
+                    "window.__fieldlogOutputIsSpeaker = \(isSpeaker ? "true" : "false"); window.__fieldlogOutputIsOpenSpeaker = \(isSpeaker ? "true" : "false");",
+                    completionHandler: nil
+                )
                 nativeMicCapture.start()
             } else {
                 nativeMicCapture.stop()
