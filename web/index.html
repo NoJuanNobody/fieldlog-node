@@ -796,6 +796,7 @@
     #dock-hotspot.revealed #dock #btn-vault { transition-delay: 0.04s, 0.04s, 0s, 0s, 0s; }
     #dock-hotspot.revealed #dock #btn-record { transition-delay: 0.01s, 0.01s, 0s, 0s, 0s; }
     #dock-hotspot.revealed #dock #btn-voice { transition-delay: 0.07s, 0.07s, 0s, 0s, 0s; }
+    #dock-hotspot.revealed #dock #btn-plugins { transition-delay: 0.10s, 0.10s, 0s, 0s, 0s; }
 
     #dock-hotspot.revealed #dock .icon-btn:hover {
       transform: translateY(-4px) scale(1.08);
@@ -895,6 +896,268 @@
 
     #vault-overlay.open {
       display: flex;
+    }
+
+    /* Fourth surface: Plugins drawer (zero-text aesthetic) */
+    #plugins-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(7, 9, 8, 0.92);
+      backdrop-filter: blur(28px);
+      -webkit-backdrop-filter: blur(28px);
+      z-index: 42;
+      display: none;
+      flex-direction: column;
+      padding: max(24px, env(safe-area-inset-top)) 24px 28px;
+      color: #e6f2ec;
+    }
+
+    #plugins-overlay.open {
+      display: flex;
+    }
+
+    #plugins-list {
+      flex: 1;
+      overflow-y: auto;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 14px;
+      align-content: start;
+      padding-bottom: 24px;
+    }
+
+    .plugin-card {
+      background: linear-gradient(145deg, rgba(22, 30, 27, 0.92), rgba(12, 16, 14, 0.94));
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 16px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      transition: border-color 0.2s ease, transform 0.2s ease;
+    }
+
+    .plugin-card.enabled {
+      border-color: rgba(52, 211, 153, 0.38);
+    }
+
+    .plugin-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .plugin-card-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+    }
+
+    .plugin-status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.24);
+      flex-shrink: 0;
+    }
+
+    .plugin-card.enabled .plugin-status-dot {
+      background: #34d399;
+      box-shadow: 0 0 8px rgba(52, 211, 153, 0.7);
+    }
+
+    .plugin-card-ver {
+      font: 500 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: rgba(230, 242, 236, 0.55);
+    }
+
+    .plugin-card-desc {
+      font-size: 12.5px;
+      line-height: 1.45;
+      color: rgba(230, 242, 236, 0.72);
+      min-height: 18px;
+    }
+
+    .plugin-card-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: auto;
+    }
+
+    .plugin-toggle {
+      position: relative;
+      width: 42px;
+      height: 24px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.1);
+      cursor: pointer;
+      transition: background 0.2s ease, border-color 0.2s ease;
+      padding: 0;
+      flex-shrink: 0;
+    }
+
+    .plugin-toggle::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 18px;
+      height: 18px;
+      border-radius: 999px;
+      background: #e6f2ec;
+      transition: transform 0.2s ease;
+    }
+
+    .plugin-toggle[aria-checked="true"] {
+      background: rgba(16, 185, 129, 0.85);
+      border-color: rgba(52, 211, 153, 0.9);
+    }
+
+    .plugin-toggle[aria-checked="true"]::after {
+      transform: translateX(18px);
+    }
+
+    .plugin-action-btn {
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: #e6f2ec;
+      border-radius: 10px;
+      padding: 6px 11px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .plugin-action-btn.primary {
+      background: rgba(16, 185, 129, 0.22);
+      border-color: rgba(52, 211, 153, 0.5);
+      color: #6ee7b7;
+    }
+
+    .plugin-action-btn.danger {
+      color: #fca5a5;
+      border-color: rgba(248, 113, 113, 0.32);
+    }
+
+    .plugin-empty {
+      grid-column: 1 / -1;
+      text-align: center;
+      padding: 56px 20px;
+      color: rgba(230, 242, 236, 0.55);
+      font-size: 13px;
+    }
+
+    .plugins-tabs {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+    }
+
+    .plugins-tab {
+      background: transparent;
+      border: 1px solid transparent;
+      color: rgba(230, 242, 236, 0.65);
+      border-radius: 9px;
+      padding: 6px 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .plugins-tab.active {
+      background: rgba(16, 185, 129, 0.22);
+      border-color: rgba(52, 211, 153, 0.5);
+      color: #6ee7b7;
+    }
+
+    #plugins-marketplace-list {
+      flex: 1;
+      overflow-y: auto;
+      display: none;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 14px;
+      align-content: start;
+      padding-bottom: 24px;
+    }
+
+    #plugins-marketplace-list.active {
+      display: grid;
+    }
+
+    #plugins-list.hidden {
+      display: none;
+    }
+
+    .plugin-perms {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .plugin-perm-chip {
+      font: 500 10.5px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+      padding: 3px 7px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      color: rgba(230, 242, 236, 0.78);
+    }
+
+    .plugin-action-btn:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+
+    /* Embedded Plugin HTML UI Panel (opened from fourth surface or agent plugin_open_panel) */
+    #plugin-panel-overlay {
+      position: fixed;
+      inset: max(18px, env(safe-area-inset-top)) 18px 18px 18px;
+      z-index: 48;
+      display: none;
+      flex-direction: column;
+      border-radius: 20px;
+      overflow: hidden;
+      background: rgba(9, 12, 11, 0.96);
+      border: 1px solid rgba(52, 211, 153, 0.35);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+      backdrop-filter: blur(24px);
+      -webkit-backdrop-filter: blur(24px);
+    }
+
+    #plugin-panel-overlay.open {
+      display: flex;
+    }
+
+    #plugin-panel-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 14px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      background: rgba(15, 20, 18, 0.92);
+      color: #e6f2ec;
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    #plugin-panel-iframe {
+      flex: 1;
+      width: 100%;
+      border: none;
+      background: #0b0f0d;
     }
 
     .overlay-top {
@@ -2112,7 +2375,53 @@
           <line x1="12" y1="18" x2="12" y2="21"></line>
         </svg>
       </button>
+
+      <button id="btn-plugins" class="icon-btn" aria-label="Open plugins" title="Plugins">
+        <svg viewBox="0 0 24 24">
+          <path d="M12 2v4"></path>
+          <path d="M12 18v4"></path>
+          <path d="M4.93 4.93l2.83 2.83"></path>
+          <path d="M16.24 16.24l2.83 2.83"></path>
+          <circle cx="12" cy="12" r="4"></circle>
+        </svg>
+      </button>
     </div>
+  </div>
+
+  <!-- Fourth surface: Plugins drawer -->
+  <div id="plugins-overlay" aria-label="Plugins">
+    <div class="overlay-top" style="justify-content:space-between;align-items:center;">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <span style="font-size:15px;font-weight:600;letter-spacing:0.02em;">Plugins</span>
+        <div class="plugins-tabs" role="tablist" aria-label="Plugin sections">
+          <button id="tab-plugins-installed" class="plugins-tab active" type="button" role="tab" aria-selected="true">Installed</button>
+          <button id="tab-plugins-marketplace" class="plugins-tab" type="button" role="tab" aria-selected="false">Marketplace</button>
+        </div>
+        <button id="btn-plugins-refresh" class="icon-btn" type="button" aria-label="Refresh plugins" style="width:34px;height:34px;font-size:14px;">↻</button>
+      </div>
+      <button id="btn-plugins-close" class="icon-btn" aria-label="Close plugins">
+        <svg viewBox="0 0 24 24">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    </div>
+    <div id="plugins-list"></div>
+    <div id="plugins-marketplace-list" aria-label="Local plugin marketplace"></div>
+  </div>
+
+  <!-- Embedded plugin HTML UI panel (/plugins/{name}/ui) -->
+  <div id="plugin-panel-overlay" aria-label="Plugin panel">
+    <div id="plugin-panel-bar">
+      <span id="plugin-panel-title">Plugin</span>
+      <button id="btn-plugin-panel-close" class="icon-btn" type="button" aria-label="Close plugin panel" style="width:32px;height:32px;">
+        <svg viewBox="0 0 24 24">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    </div>
+    <iframe id="plugin-panel-iframe" title="Plugin UI" sandbox="allow-scripts allow-forms allow-same-origin"></iframe>
   </div>
 
   <!-- Pure visual vault drawer -->
@@ -4885,7 +5194,15 @@
             headers: { 'Content-Type': 'application/json' },
             body: payload
           });
-          if (r.ok) return await r.json();
+          if (r.ok) {
+            const data = await r.json();
+            if (data && data.ok && toolName === 'plugin_open_panel' && args && args.name) {
+              openPluginPanel(String(args.name), `/plugins/${encodeURIComponent(String(args.name))}/ui`);
+            } else if (data && data.ok && toolName === 'plugin_close_panel') {
+              closePluginPanel();
+            }
+            return data;
+          }
           lastErr = `HTTP ${r.status}: ${await r.text()}`;
         } catch (e) {
           lastErr = e.message || String(e);
@@ -5614,6 +5931,302 @@
 
     btnVault.addEventListener('click', openVault);
     btnVaultClose.addEventListener('click', () => vaultOverlay.classList.remove('open'));
+
+    // Fourth surface: Plugins overlay + Marketplace tab + embedded plugin panel (/plugins/{name}/ui)
+    const btnPlugins = document.getElementById('btn-plugins');
+    const pluginsOverlay = document.getElementById('plugins-overlay');
+    const btnPluginsClose = document.getElementById('btn-plugins-close');
+    const btnPluginsRefresh = document.getElementById('btn-plugins-refresh');
+    const tabPluginsInstalled = document.getElementById('tab-plugins-installed');
+    const tabPluginsMarketplace = document.getElementById('tab-plugins-marketplace');
+    const pluginsListEl = document.getElementById('plugins-list');
+    const pluginsMarketplaceEl = document.getElementById('plugins-marketplace-list');
+    const pluginPanelOverlay = document.getElementById('plugin-panel-overlay');
+    const pluginPanelTitle = document.getElementById('plugin-panel-title');
+    const pluginPanelIframe = document.getElementById('plugin-panel-iframe');
+    const btnPluginPanelClose = document.getElementById('btn-plugin-panel-close');
+    let activePluginsTab = 'installed';
+
+    function setPluginsTab(tab) {
+      activePluginsTab = tab === 'marketplace' ? 'marketplace' : 'installed';
+      const isMarketplace = activePluginsTab === 'marketplace';
+      if (tabPluginsInstalled) {
+        tabPluginsInstalled.classList.toggle('active', !isMarketplace);
+        tabPluginsInstalled.setAttribute('aria-selected', !isMarketplace ? 'true' : 'false');
+      }
+      if (tabPluginsMarketplace) {
+        tabPluginsMarketplace.classList.toggle('active', isMarketplace);
+        tabPluginsMarketplace.setAttribute('aria-selected', isMarketplace ? 'true' : 'false');
+      }
+      if (pluginsListEl) {
+        pluginsListEl.classList.toggle('hidden', isMarketplace);
+      }
+      if (pluginsMarketplaceEl) {
+        pluginsMarketplaceEl.classList.toggle('active', isMarketplace);
+      }
+      if (isMarketplace) {
+        refreshMarketplaceSurface();
+      } else {
+        refreshPluginsSurface();
+      }
+    }
+
+    async function refreshMarketplaceSurface() {
+      if (!pluginsMarketplaceEl) return;
+      try {
+        const r = await fetch('/api/plugins/marketplace');
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const data = await r.json();
+        const items = Array.isArray(data.plugins) ? data.plugins : [];
+        pluginsMarketplaceEl.innerHTML = '';
+        if (items.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'plugin-empty';
+          const dirHint = data.marketplace_dir ? ` (${data.marketplace_dir})` : '';
+          empty.textContent = `No marketplace plugins found in local catalog${dirHint}.`;
+          pluginsMarketplaceEl.appendChild(empty);
+          return;
+        }
+        for (const item of items) {
+          const card = document.createElement('div');
+          card.className = `plugin-card${item.installed ? ' enabled' : ''}`;
+          card.dataset.marketplaceId = item.id;
+
+          const head = document.createElement('div');
+          head.className = 'plugin-card-head';
+
+          const titleWrap = document.createElement('div');
+          titleWrap.className = 'plugin-card-title';
+          const nameSpan = document.createElement('span');
+          nameSpan.textContent = item.name || item.id;
+          const verSpan = document.createElement('span');
+          verSpan.className = 'plugin-card-ver';
+          verSpan.textContent = `v${item.version || '0.1.0'}`;
+          titleWrap.append(nameSpan, verSpan);
+          head.appendChild(titleWrap);
+          card.appendChild(head);
+
+          const permsWrap = document.createElement('div');
+          permsWrap.className = 'plugin-perms';
+          const perms = Array.isArray(item.permissions) ? item.permissions : [];
+          if (perms.length > 0) {
+            for (const perm of perms) {
+              const chip = document.createElement('span');
+              chip.className = 'plugin-perm-chip';
+              chip.textContent = perm;
+              permsWrap.appendChild(chip);
+            }
+          } else {
+            const summary = document.createElement('span');
+            summary.className = 'plugin-perm-chip';
+            summary.textContent = item.permissions_summary || 'No special permissions';
+            permsWrap.appendChild(summary);
+          }
+          card.appendChild(permsWrap);
+
+          const desc = document.createElement('div');
+          desc.className = 'plugin-card-desc';
+          desc.textContent = item.description || 'No description provided.';
+          card.appendChild(desc);
+
+          const actions = document.createElement('div');
+          actions.className = 'plugin-card-actions';
+
+          const metaTag = document.createElement('span');
+          metaTag.className = 'plugin-card-ver';
+          metaTag.textContent = item.installed
+            ? (item.enabled ? 'Installed · Enabled' : 'Installed · Disabled')
+            : (item.author ? `by ${item.author}` : 'Local catalog');
+          actions.appendChild(metaTag);
+
+          const installBtn = document.createElement('button');
+          installBtn.type = 'button';
+          installBtn.className = 'plugin-action-btn primary';
+          if (item.installed) {
+            installBtn.textContent = 'Installed';
+            installBtn.disabled = true;
+          } else {
+            installBtn.textContent = 'Install';
+            installBtn.addEventListener('click', async () => {
+              installBtn.disabled = true;
+              installBtn.textContent = 'Installing…';
+              try {
+                const resp = await fetch('/api/plugins/install', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    marketplace_id: item.id,
+                    enabled: false,
+                  }),
+                });
+                if (!resp.ok) {
+                  const errText = await resp.text().catch(() => '');
+                  throw new Error(errText || `HTTP ${resp.status}`);
+                }
+                await Promise.all([refreshPluginsSurface(), refreshMarketplaceSurface()]);
+              } catch (err) {
+                installBtn.disabled = false;
+                installBtn.textContent = 'Retry Install';
+                metaTag.textContent = err && err.message ? err.message : 'Install failed';
+              }
+            });
+          }
+          actions.appendChild(installBtn);
+
+          card.appendChild(actions);
+          pluginsMarketplaceEl.appendChild(card);
+        }
+      } catch (_) {}
+    }
+
+    function openPluginPanel(name, url) {
+      if (!pluginPanelOverlay || !pluginPanelIframe) return;
+      const targetUrl = url || `/plugins/${encodeURIComponent(name)}/ui`;
+      if (pluginPanelTitle) pluginPanelTitle.textContent = name;
+      pluginPanelIframe.src = targetUrl;
+      pluginPanelOverlay.classList.add('open');
+    }
+
+    function closePluginPanel() {
+      if (!pluginPanelOverlay || !pluginPanelIframe) return;
+      pluginPanelOverlay.classList.remove('open');
+      pluginPanelIframe.src = 'about:blank';
+    }
+
+    async function refreshPluginsSurface() {
+      if (!pluginsListEl) return;
+      try {
+        const r = await fetch('/api/plugins');
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const data = await r.json();
+        const items = Array.isArray(data.plugins) ? data.plugins : [];
+        pluginsListEl.innerHTML = '';
+        if (items.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'plugin-empty';
+          empty.textContent = 'No plugins installed yet.';
+          pluginsListEl.appendChild(empty);
+          return;
+        }
+        for (const p of items) {
+          const card = document.createElement('div');
+          card.className = `plugin-card${p.enabled ? ' enabled' : ''}`;
+          card.dataset.pluginName = p.name;
+
+          const head = document.createElement('div');
+          head.className = 'plugin-card-head';
+
+          const titleWrap = document.createElement('div');
+          titleWrap.className = 'plugin-card-title';
+          const dot = document.createElement('span');
+          dot.className = 'plugin-status-dot';
+          const nameSpan = document.createElement('span');
+          nameSpan.textContent = p.name;
+          const verSpan = document.createElement('span');
+          verSpan.className = 'plugin-card-ver';
+          verSpan.textContent = `v${p.version || '0.1.0'}`;
+          titleWrap.append(dot, nameSpan, verSpan);
+
+          const toggle = document.createElement('button');
+          toggle.type = 'button';
+          toggle.className = 'plugin-toggle';
+          toggle.setAttribute('role', 'switch');
+          toggle.setAttribute('aria-checked', p.enabled ? 'true' : 'false');
+          toggle.setAttribute('aria-label', `${p.enabled ? 'Disable' : 'Enable'} ${p.name}`);
+          toggle.addEventListener('click', async () => {
+            const endpoint = p.enabled
+              ? `/api/plugins/${encodeURIComponent(p.name)}/disable`
+              : `/api/plugins/${encodeURIComponent(p.name)}/enable`;
+            toggle.disabled = true;
+            try {
+              await fetch(endpoint, { method: 'POST' });
+              if (p.enabled && pluginPanelOverlay && pluginPanelOverlay.classList.contains('open') && pluginPanelTitle && pluginPanelTitle.textContent === p.name) {
+                closePluginPanel();
+              }
+            } finally {
+              await refreshPluginsSurface();
+            }
+          });
+
+          head.append(titleWrap, toggle);
+          card.appendChild(head);
+
+          const desc = document.createElement('div');
+          desc.className = 'plugin-card-desc';
+          desc.textContent = p.description || (p.enabled ? 'Enabled' : 'Disabled (not loaded)');
+          card.appendChild(desc);
+
+          const actions = document.createElement('div');
+          actions.className = 'plugin-card-actions';
+
+          if (p.has_ui && p.enabled) {
+            const openBtn = document.createElement('button');
+            openBtn.type = 'button';
+            openBtn.className = 'plugin-action-btn primary';
+            openBtn.textContent = 'Open UI';
+            openBtn.addEventListener('click', () => openPluginPanel(p.name, p.ui_url));
+            actions.appendChild(openBtn);
+          } else {
+            const stateTag = document.createElement('span');
+            stateTag.className = 'plugin-card-ver';
+            stateTag.textContent = p.enabled ? 'Loaded' : 'Disabled';
+            actions.appendChild(stateTag);
+          }
+
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'plugin-action-btn danger';
+          delBtn.textContent = 'Remove';
+          delBtn.addEventListener('click', async () => {
+            delBtn.disabled = true;
+            try {
+              await fetch(`/api/plugins/${encodeURIComponent(p.name)}`, { method: 'DELETE' });
+              if (pluginPanelTitle && pluginPanelTitle.textContent === p.name) {
+                closePluginPanel();
+              }
+            } finally {
+              await refreshPluginsSurface();
+            }
+          });
+          actions.appendChild(delBtn);
+
+          card.appendChild(actions);
+          pluginsListEl.appendChild(card);
+        }
+      } catch (_) {}
+    }
+
+    if (btnPlugins && pluginsOverlay) {
+      btnPlugins.addEventListener('click', () => {
+        pluginsOverlay.classList.add('open');
+        if (activePluginsTab === 'marketplace') {
+          refreshMarketplaceSurface();
+        } else {
+          refreshPluginsSurface();
+        }
+      });
+    }
+    if (tabPluginsInstalled) {
+      tabPluginsInstalled.addEventListener('click', () => setPluginsTab('installed'));
+    }
+    if (tabPluginsMarketplace) {
+      tabPluginsMarketplace.addEventListener('click', () => setPluginsTab('marketplace'));
+    }
+    if (btnPluginsClose && pluginsOverlay) {
+      btnPluginsClose.addEventListener('click', () => pluginsOverlay.classList.remove('open'));
+    }
+    if (btnPluginsRefresh) {
+      btnPluginsRefresh.addEventListener('click', () => {
+        if (activePluginsTab === 'marketplace') {
+          refreshMarketplaceSurface();
+        } else {
+          refreshPluginsSurface();
+        }
+      });
+    }
+    if (btnPluginPanelClose) {
+      btnPluginPanelClose.addEventListener('click', () => closePluginPanel());
+    }
     playerClose.addEventListener('click', () => {
       playerVideo.pause();
       playerVideo.removeAttribute('src');
@@ -5643,7 +6256,7 @@
     if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.windowDrag) {
       document.addEventListener('mousedown', (e) => {
         if (e.button !== 0) return;
-        if (e.target.closest('button, a, input, select, textarea, label, [role="slider"], [contenteditable="true"], .tile, #player-controls, #player-scrub, #vault-grid, #mixer-popover, .mixer-slider-row, .rotary-knob, .voice-knob-panel, #call-bar, #contacts-rail, #add-contact-modal, #incoming-call-card, #call-hud-pill')) return;
+        if (e.target.closest('button, a, input, select, textarea, label, [role="slider"], [contenteditable="true"], .tile, #player-controls, #player-scrub, #vault-grid, #plugins-overlay, #plugin-panel-overlay, #mixer-popover, .mixer-slider-row, .rotary-knob, .voice-knob-panel, #call-bar, #contacts-rail, #add-contact-modal, #incoming-call-card, #call-hud-pill')) return;
         window.webkit.messageHandlers.windowDrag.postMessage({});
       });
     }
@@ -6468,6 +7081,12 @@
               showRelayOfflineBanner(msg.data && msg.data.online !== false);
             } else if (msg.event_type === 'deep_link_pair' && msg.data && msg.data.token) {
               openConsentSheetForToken(msg.data.token);
+            } else if (msg.event_type === 'plugin_panel' && msg.data) {
+              if (msg.data.action === 'open' && msg.data.name) {
+                openPluginPanel(msg.data.name, msg.data.url);
+              } else if (msg.data.action === 'close') {
+                closePluginPanel();
+              }
             }
           } catch (_) {}
         };
@@ -7257,40 +7876,227 @@
       } catch (_) {}
     })();
 
-    // In-App Update Checker & Popup Modal
-    (async function checkFieldLogUpdates() {
-      try {
-        const res = await fetch('/api/app/update/check', { cache: 'no-store' });
-        if (!res.ok) return;
-        const info = await res.json();
-        if (!info || !info.update_available) return;
+    // In-App Auto-Updater & On-Device Build Installer Modal
+    (function initFieldLogUpdater() {
+      let pollTimer = null;
+      let reconnectTimer = null;
 
-        const overlay = document.createElement('div');
-        overlay.id = 'fl-update-modal';
-        overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(4,8,6,0.78);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:16px;';
-        const notesHtml = (info.release_notes || []).map((n) => `<li style="margin:3px 0;">${String(n).replace(/</g,'&lt;')}</li>`).join('');
+      function escHtml(s) {
+        return String(s == null ? '' : s)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+      }
+
+      function removeModal() {
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+        if (reconnectTimer) { clearInterval(reconnectTimer); reconnectTimer = null; }
+        const existing = document.getElementById('fl-update-modal');
+        if (existing) existing.remove();
+      }
+
+      function ensureModal() {
+        let overlay = document.getElementById('fl-update-modal');
+        if (!overlay) {
+          overlay = document.createElement('div');
+          overlay.id = 'fl-update-modal';
+          overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(4,8,6,0.80);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:16px;';
+          document.body.appendChild(overlay);
+        }
+        return overlay;
+      }
+
+      function renderProgressView(overlay, initialMsg) {
         overlay.innerHTML = `
-          <div style="width:min(380px,92vw);background:#101613;border:1px solid #10b981;border-radius:14px;padding:18px;color:#e6f2eb;box-shadow:0 20px 50px rgba(0,0,0,0.65);font-family:-apple-system,BlinkMacSystemFont,sans-serif;">
-            <div style="font-size:10px;font-weight:700;letter-spacing:0.6px;color:#34d399;margin-bottom:6px;">UPDATE AVAILABLE</div>
-            <div style="font-size:16px;font-weight:700;margin-bottom:6px;">Update FieldLog to v${info.latest_version}?</div>
-            <div style="font-size:12px;color:#8aa395;margin-bottom:10px;">Currently running v${info.current_version}. Would you like to update and restart now?</div>
-            ${notesHtml ? `<ul style="margin:0 0 14px;padding-left:18px;font-size:12px;color:#cfe4d8;">${notesHtml}</ul>` : ''}
-            <div style="display:flex;justify-content:flex-end;gap:8px;">
-              <button id="fl-upd-later" type="button" style="background:transparent;border:1px solid #25332b;color:#cfe4d8;border-radius:8px;padding:7px 12px;font-size:12px;cursor:pointer;">Later</button>
-              <button id="fl-upd-now" type="button" style="background:#10b981;border:1px solid #10b981;color:#052014;border-radius:8px;padding:7px 12px;font-size:12px;font-weight:700;cursor:pointer;">Update &amp; Restart</button>
+          <div style="width:min(400px,92vw);background:#101613;border:1px solid #10b981;border-radius:14px;padding:18px;color:#e6f2eb;box-shadow:0 20px 50px rgba(0,0,0,0.65);font-family:-apple-system,BlinkMacSystemFont,sans-serif;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+              <div style="font-size:10px;font-weight:700;letter-spacing:0.6px;color:#34d399;">UPDATING FIELDLOG</div>
+              <div id="fl-upd-pct" style="font-size:11px;font-weight:700;color:#34d399;font-variant-numeric:tabular-nums;">2%</div>
+            </div>
+            <div id="fl-upd-step" style="font-size:15px;font-weight:700;margin-bottom:6px;">Starting updater…</div>
+            <div id="fl-upd-msg" style="font-size:12px;color:#9bb5a7;margin-bottom:12px;">${escHtml(initialMsg || 'Preparing on-device build & install…')}</div>
+            <div style="height:6px;background:#1b2620;border-radius:999px;overflow:hidden;margin-bottom:12px;">
+              <div id="fl-upd-bar" style="height:100%;width:2%;background:linear-gradient(90deg,#10b981,#34d399);transition:width 0.3s ease;"></div>
+            </div>
+            <pre id="fl-upd-log" style="display:none;max-height:110px;overflow:auto;background:#080c0a;border:1px solid #1f2d25;border-radius:8px;padding:8px;font-size:10px;line-height:1.35;color:#8aa395;margin:0 0 12px;white-space:pre-wrap;word-break:break-word;"></pre>
+            <div id="fl-upd-actions" style="display:flex;justify-content:flex-end;gap:8px;">
+              <button id="fl-upd-hide" type="button" style="background:transparent;border:1px solid #25332b;color:#cfe4d8;border-radius:8px;padding:6px 12px;font-size:12px;cursor:pointer;">Run in Background</button>
             </div>
           </div>`;
-        document.body.appendChild(overlay);
-        overlay.querySelector('#fl-upd-later').onclick = () => overlay.remove();
-        overlay.querySelector('#fl-upd-now').onclick = async (ev) => {
-          ev.target.disabled = true;
-          ev.target.textContent = 'Updating...';
+        const hideBtn = overlay.querySelector('#fl-upd-hide');
+        if (hideBtn) hideBtn.onclick = () => removeModal();
+      }
+
+      function waitForRestartReload(overlay) {
+        if (reconnectTimer) return;
+        const stepEl = overlay.querySelector('#fl-upd-step');
+        const msgEl = overlay.querySelector('#fl-upd-msg');
+        const barEl = overlay.querySelector('#fl-upd-bar');
+        const pctEl = overlay.querySelector('#fl-upd-pct');
+        if (stepEl) stepEl.textContent = 'Restarting FieldLog…';
+        if (msgEl) msgEl.textContent = 'Waiting for the updated FieldLog app to come back online…';
+        if (barEl) barEl.style.width = '94%';
+        if (pctEl) pctEl.textContent = '94%';
+
+        let attempts = 0;
+        reconnectTimer = setInterval(async () => {
+          attempts++;
           try {
-            await fetch('/api/app/update/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+            const r = await fetch('/api/node/info', { cache: 'no-store' });
+            if (r.ok) {
+              clearInterval(reconnectTimer);
+              reconnectTimer = null;
+              window.location.reload();
+            }
           } catch (_) {}
-          overlay.remove();
-        };
-      } catch (_) {}
+          if (attempts > 60) {
+            clearInterval(reconnectTimer);
+            reconnectTimer = null;
+          }
+        }, 1200);
+      }
+
+      async function startUpdate(mode) {
+        const overlay = ensureModal();
+        renderProgressView(
+          overlay,
+          mode === 'prebuilt'
+            ? 'Downloading latest prebuilt FieldLog bundle…'
+            : 'Fetching latest source and building FieldLog on your Mac…'
+        );
+
+        try {
+          const res = await fetch('/api/app/update/apply', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mode: mode || 'auto' }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.started) {
+            const stepEl = overlay.querySelector('#fl-upd-step');
+            const msgEl = overlay.querySelector('#fl-upd-msg');
+            if (stepEl) stepEl.textContent = 'Update could not start';
+            if (msgEl) msgEl.textContent = data.message || 'Failed to launch updater.';
+            return;
+          }
+          const msgEl = overlay.querySelector('#fl-upd-msg');
+          if (msgEl && data.message) msgEl.textContent = data.message;
+        } catch (err) {
+          const stepEl = overlay.querySelector('#fl-upd-step');
+          const msgEl = overlay.querySelector('#fl-upd-msg');
+          if (stepEl) stepEl.textContent = 'Update request failed';
+          if (msgEl) msgEl.textContent = String(err);
+          return;
+        }
+
+        let missedPolls = 0;
+        pollTimer = setInterval(async () => {
+          try {
+            const r = await fetch('/api/app/update/status', { cache: 'no-store' });
+            if (!r.ok) throw new Error('status unavailable');
+            missedPolls = 0;
+            const st = await r.json();
+            const stepEl = overlay.querySelector('#fl-upd-step');
+            const msgEl = overlay.querySelector('#fl-upd-msg');
+            const barEl = overlay.querySelector('#fl-upd-bar');
+            const pctEl = overlay.querySelector('#fl-upd-pct');
+            const logEl = overlay.querySelector('#fl-upd-log');
+
+            const pct = Math.max(2, Math.min(100, Number(st.percent || 0)));
+            if (stepEl && st.step) stepEl.textContent = st.step;
+            if (msgEl && st.message) msgEl.textContent = st.message;
+            if (barEl) barEl.style.width = `${pct}%`;
+            if (pctEl) pctEl.textContent = `${pct}%`;
+
+            if (logEl && Array.isArray(st.log_tail) && st.log_tail.length > 0) {
+              logEl.style.display = 'block';
+              logEl.textContent = st.log_tail.join('\n');
+              logEl.scrollTop = logEl.scrollHeight;
+            }
+
+            if (st.state === 'error') {
+              clearInterval(pollTimer);
+              pollTimer = null;
+              if (barEl) barEl.style.background = '#ef4444';
+              const actions = overlay.querySelector('#fl-upd-actions');
+              if (actions) {
+                actions.innerHTML = `<button id="fl-upd-close" type="button" style="background:#1f2d25;border:1px solid #354b3e;color:#e6f2eb;border-radius:8px;padding:6px 12px;font-size:12px;cursor:pointer;">Close</button>`;
+                actions.querySelector('#fl-upd-close').onclick = () => removeModal();
+              }
+            } else if (st.state === 'restarting' || st.state === 'done') {
+              clearInterval(pollTimer);
+              pollTimer = null;
+              waitForRestartReload(overlay);
+            }
+          } catch (_) {
+            // Node stopped as expected during binary swap — wait for the new version to boot!
+            missedPolls++;
+            if (missedPolls >= 2) {
+              clearInterval(pollTimer);
+              pollTimer = null;
+              waitForRestartReload(overlay);
+            }
+          }
+        }, 1200);
+      }
+
+      async function checkUpdates(manual) {
+        try {
+          const res = await fetch('/api/app/update/check', { cache: 'no-store' });
+          if (!res.ok) return;
+          const info = await res.json();
+          if (!info) return;
+          if (!info.update_available && !manual) return;
+
+          const overlay = ensureModal();
+          const canBuild = !!info.can_build_locally;
+          const notesHtml = (info.release_notes || [])
+            .map((n) => `<li style="margin:3px 0;">${escHtml(n)}</li>`)
+            .join('');
+          const shaBadge = info.current_sha && info.current_sha !== 'unknown'
+            ? ` <span style="opacity:0.7;">(${escHtml(info.current_sha.slice(0, 7))})</span>`
+            : '';
+          const modeBadge = canBuild
+            ? 'On-device build ready (git + cargo + swiftc detected)'
+            : 'Prebuilt release installer (install Rust + Xcode CLT to enable on-device builds)';
+
+          const heading = info.update_available
+            ? `Update FieldLog to v${escHtml(info.latest_version)}?`
+            : `FieldLog v${escHtml(info.current_version)} is up to date`;
+          const badge = info.update_available ? 'UPDATE AVAILABLE' : 'FIELDLOG UPDATER';
+          const subtitle = info.update_available
+            ? `Currently running v${escHtml(info.current_version)}${shaBadge}. Build and install the latest version on this device?`
+            : `Running v${escHtml(info.current_version)}${shaBadge}. You can still pull the latest main branch and rebuild on this Mac.`;
+          const primaryLabel = canBuild
+            ? (info.update_available ? 'Build & Update Now' : 'Rebuild & Reinstall')
+            : (info.update_available ? 'Update & Restart' : 'Reinstall Latest');
+
+          overlay.innerHTML = `
+            <div style="width:min(400px,92vw);background:#101613;border:1px solid #10b981;border-radius:14px;padding:18px;color:#e6f2eb;box-shadow:0 20px 50px rgba(0,0,0,0.65);font-family:-apple-system,BlinkMacSystemFont,sans-serif;">
+              <div style="font-size:10px;font-weight:700;letter-spacing:0.6px;color:#34d399;margin-bottom:6px;">${badge}</div>
+              <div style="font-size:16px;font-weight:700;margin-bottom:6px;">${heading}</div>
+              <div style="font-size:12px;color:#8aa395;margin-bottom:10px;">${subtitle}</div>
+              <div style="font-size:11px;color:#6ee7b7;background:rgba(16,185,129,0.10);border:1px solid rgba(16,185,129,0.28);border-radius:8px;padding:7px 9px;margin-bottom:10px;">${escHtml(modeBadge)}</div>
+              ${notesHtml ? `<ul style="margin:0 0 14px;padding-left:18px;font-size:12px;color:#cfe4d8;">${notesHtml}</ul>` : ''}
+              <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
+                <button id="fl-upd-later" type="button" style="background:transparent;border:1px solid #25332b;color:#cfe4d8;border-radius:8px;padding:7px 12px;font-size:12px;cursor:pointer;">${info.update_available ? 'Later' : 'Close'}</button>
+                ${canBuild ? `<button id="fl-upd-prebuilt" type="button" style="background:transparent;border:1px solid #25332b;color:#9bb5a7;border-radius:8px;padding:7px 10px;font-size:12px;cursor:pointer;">Download Prebuilt</button>` : ''}
+                <button id="fl-upd-now" type="button" style="background:#10b981;border:1px solid #10b981;color:#052014;border-radius:8px;padding:7px 12px;font-size:12px;font-weight:700;cursor:pointer;">${primaryLabel}</button>
+              </div>
+            </div>`;
+          overlay.querySelector('#fl-upd-later').onclick = () => removeModal();
+          const preBtn = overlay.querySelector('#fl-upd-prebuilt');
+          if (preBtn) preBtn.onclick = () => startUpdate('prebuilt');
+          overlay.querySelector('#fl-upd-now').onclick = () => startUpdate(canBuild ? 'build' : 'prebuilt');
+        } catch (_) {}
+      }
+
+      window.fieldlogCheckUpdates = checkUpdates;
+      window.fieldlogStartUpdate = startUpdate;
+
+      // Auto-check shortly after launch, then every 4 hours
+      setTimeout(() => checkUpdates(false), 3500);
+      setInterval(() => checkUpdates(false), 4 * 60 * 60 * 1000);
     })();
   </script>
 </body>
