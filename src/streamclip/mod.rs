@@ -780,3 +780,267 @@ impl StreamClipService {
         Ok(None)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        routing::{get, post, put},
+        Json as AxumJson, Router,
+    };
+
+    #[tokio::test]
+    async fn e2e_synthetic_stream_ingest_detect_and_vertical_render() {
+        let tmp = env::temp_dir().join(format!("streamclip_e2e_{}", Uuid::new_v4()));
+        tokio::fs::create_dir_all(&tmp).await.unwrap();
+        let _sup = ProcessSupervisor::init_global(&tmp);
+
+        // 1. Generate a synthetic 4-second 1280x720 test stream with loud audio & color cut
+        let synth_mp4 = tmp.join("synthetic_stream.mp4");
+        let gen = ProcessSupervisor::global()
+            .command(crate::proc_supervisor::ProcessCategory::Media, "test-gen-synth", "ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=1280x720:rate=30:duration=4",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=880:sample_rate=44100:duration=4",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                synth_mp4.to_str().unwrap(),
+            ])
+            .output()
+            .await
+            .expect("ffmpeg must be available");
+        assert!(gen.status.success(), "failed generating synthetic video");
+
+        // 2. Ingest into rolling ring buffer (2s segments)
+        let cfg = StreamMonitorConfig {
+            source_url: synth_mp4.to_string_lossy().into_owned(),
+            source_mode: Some(StreamSourceMode::FileTail),
+            ring_duration_sec: 600,
+            segment_duration_sec: 2,
+            pre_roll_sec: 2,
+            post_roll_sec: 2,
+            score_threshold: 0.45,
+            cooldown_sec: 5,
+            crop_layout: CropLayout::FaceTrack,
+            burn_subtitles: true,
+            manual_approval_required: true,
+            auto_publish_platforms: vec![],
+            obs_ws_url: None,
+            obs_ws_password: None,
+            whisper_model: None,
+            ollama_url: Some("off".into()),
+            ollama_model: None,
+            weights: SignalWeights::default(),
+        };
+
+        let ingestor = RingBufferIngestor::new(&tmp, "sess_e2e", "ffmpeg", &cfg);
+        let _proc_id = ingestor.spawn(&cfg).await.unwrap();
+
+        // Wait for FFmpeg to produce ring buffer segments
+        let mut segments = Vec::new();
+        for _ in 0..30 {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            segments = ingestor.list_segments_chronological().await.unwrap();
+            if !segments.is_empty() {
+                break;
+            }
+        }
+        assert!(!segments.is_empty(), "ring buffer must contain .ts segments");
+
+        // 3. Run multi-signal AI detector on segment with synthetic hype transcript
+        let detector = MomentDetector::new("ffmpeg");
+        let (scores, words) = detector
+            .analyze_segment(
+                &segments[0].path,
+                &cfg,
+                45.0,
+                Some("OH MY GOD! No way we just hit that! Clip that!"),
+            )
+            .await
+            .unwrap();
+        assert!(scores.audio_score > 0.5, "loud sine should spike audio_score: {}", scores.audio_score);
+        assert!(scores.speech_score > 0.6, "hype transcript should score high: {}", scores.speech_score);
+        assert!(scores.triggered, "composite score {} should trigger >= {}", scores.composite_score, cfg.score_threshold);
+
+        // 4. Slice ring buffer and render 9:16 vertical MP4 with kinetic burned-in subtitles
+        let raw_slice = tmp.join("raw_slice.mp4");
+        let (slice_path, _dur) = ingestor.slice_recent_window(4, &raw_slice).await.unwrap();
+        assert!(slice_path.exists());
+
+        let renderer = ClipRenderer::new("ffmpeg", Path::new(env!("CARGO_MANIFEST_DIR")));
+        let out_mp4 = tmp.join("clip_9x16.mp4");
+        let rendered = renderer
+            .render_vertical_clip(
+                &slice_path,
+                &out_mp4,
+                CropLayout::FaceTrack,
+                true,
+                &words,
+                "OH MY GOD! Clip that!",
+            )
+            .await
+            .unwrap();
+        assert!(rendered.video_bytes > 5_000, "rendered MP4 should be non-empty");
+        assert!(rendered.subtitle_ass_path.as_ref().is_some_and(|p| p.exists()));
+
+        // Verify 1080x1920 vertical dimensions via ffprobe
+        let probe = ProcessSupervisor::global()
+            .command(crate::proc_supervisor::ProcessCategory::Media, "test-ffprobe", "ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height",
+                "-of",
+                "csv=s=x:p=0",
+                out_mp4.to_str().unwrap(),
+            ])
+            .output()
+            .await
+            .unwrap();
+        let dims = String::from_utf8_lossy(&probe.stdout).trim().to_string();
+        assert_eq!(dims, "1080x1920", "rendered clip must be 1080x1920 vertical 9:16");
+
+        let _ = tokio::fs::remove_dir_all(&tmp).await;
+    }
+
+    #[tokio::test]
+    async fn e2e_tiktok_and_instagram_direct_publish_plus_manual_fallback() {
+        let tmp = env::temp_dir().join(format!("streamclip_pub_{}", Uuid::new_v4()));
+        tokio::fs::create_dir_all(&tmp).await.unwrap();
+        let review_dir = tmp.join("review");
+        let dummy_mp4 = tmp.join("test_clip.mp4");
+        tokio::fs::write(&dummy_mp4, b"FAKE_MP4_BYTES_FOR_UPLOAD_TEST")
+            .await
+            .unwrap();
+
+        // Spawn a local mock HTTP server simulating TikTok v2 + Instagram Graph API v21.0
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{}", addr);
+        let upload_url = format!("{}/tiktok/upload", base_url);
+
+        let upload_url_clone = upload_url.clone();
+        let app = Router::new()
+            .route(
+                "/v2/post/publish/video/init/",
+                post(move || {
+                    let u = upload_url_clone.clone();
+                    async move {
+                        AxumJson(json!({
+                            "data": {
+                                "publish_id": "tt_pub_12345",
+                                "upload_url": u
+                            }
+                        }))
+                    }
+                }),
+            )
+            .route("/tiktok/upload", put(|| async { "OK" }))
+            .route(
+                "/v21.0/ig_acct_99/media",
+                post(|| async { AxumJson(json!({ "id": "ig_container_77" })) }),
+            )
+            .route(
+                "/v21.0/ig_container_77",
+                get(|| async { AxumJson(json!({ "status_code": "FINISHED" })) }),
+            )
+            .route(
+                "/v21.0/ig_acct_99/media_publish",
+                post(|| async { AxumJson(json!({ "id": "ig_reel_888" })) }),
+            );
+
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let clip = ClipItem {
+            id: "clip_test01".into(),
+            session_id: "sess_1".into(),
+            status: ClipStatus::Approved,
+            trigger_reason: "test".into(),
+            scores: SignalScores::default(),
+            transcript: "Let's go!".into(),
+            words: vec![],
+            caption: "Live clip test #fieldlog".into(),
+            raw_slice_path: None,
+            rendered_mp4_path: Some(dummy_mp4.to_string_lossy().into_owned()),
+            subtitle_ass_path: None,
+            review_bundle_dir: None,
+            duration_sec: 5.0,
+            video_bytes: 30,
+            crop_layout: CropLayout::FaceTrack,
+            face_track_used: false,
+            hw_accel_used: "libx264".into(),
+            created_at: Utc::now().to_rfc3339(),
+            updated_at: Utc::now().to_rfc3339(),
+            publish_receipts: vec![],
+            error: None,
+        };
+
+        // 1. Direct TikTok + Instagram publish with credentials configured
+        let pub_configured = ClipSocialPublisher::with_overrides(
+            base_url.clone(),
+            base_url.clone(),
+            Some("tok_tt_test".into()),
+            Some("tok_ig_test".into()),
+            Some("ig_acct_99".into()),
+            Some("https://fieldlog.example.com".into()),
+        );
+        assert!(pub_configured.tiktok_ready());
+        assert!(pub_configured.instagram_ready());
+
+        let tt_receipt = pub_configured
+            .publish_tiktok(&clip, &review_dir, None, Some("SELF_ONLY"), true)
+            .await
+            .unwrap();
+        assert_eq!(tt_receipt.status, "published");
+        assert_eq!(tt_receipt.external_id.as_deref(), Some("tt_pub_12345"));
+
+        let ig_receipt = pub_configured
+            .publish_instagram_reel(&clip, &review_dir, None, None)
+            .await
+            .unwrap();
+        assert_eq!(ig_receipt.status, "published");
+        assert_eq!(ig_receipt.external_id.as_deref(), Some("ig_reel_888"));
+
+        // 2. Manual-approval fallback when API tokens are missing (app review pending)
+        let pub_unconfigured = ClipSocialPublisher::with_overrides(
+            base_url.clone(),
+            base_url.clone(),
+            None,
+            None,
+            None,
+            None,
+        );
+        let fallback = pub_unconfigured
+            .publish_tiktok(&clip, &review_dir, None, None, true)
+            .await
+            .unwrap();
+        assert_eq!(fallback.status, "manual_review_fallback");
+        let bundle_dir = PathBuf::from(fallback.review_bundle_dir.unwrap());
+        assert!(bundle_dir.join("manifest.json").exists());
+        assert!(bundle_dir.join("clip_test01.mp4").exists());
+
+        server.abort();
+        let _ = tokio::fs::remove_dir_all(&tmp).await;
+    }
+}

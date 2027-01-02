@@ -110,32 +110,56 @@ impl ClipRenderer {
             }
         }
 
-        let vf = build_vertical_filter_graph(
+        let vf_with_subs = build_vertical_filter_graph(
             layout,
             face.crop_x_ratio,
             subtitle_ass_path.as_deref(),
         );
+        let vf_no_subs = build_vertical_filter_graph(layout, face.crop_x_ratio, None);
 
-        // Prefer hardware-accelerated encoding on macOS (VideoToolbox) with graceful libx264 fallback
-        let (hw_used, ok) = if cfg!(target_os = "macos") {
-            match self
-                .run_ffmpeg_encode(input_path, out_mp4, &vf, layout, "h264_videotoolbox")
-                .await
-            {
-                Ok(()) => ("h264_videotoolbox".to_string(), true),
-                Err(err) => {
-                    warn!(error = %err, "h264_videotoolbox failed; falling back to libx264");
-                    ("libx264".to_string(), false)
-                }
-            }
+        // Prefer hardware-accelerated encoding on macOS (VideoToolbox) with graceful libx264 fallback,
+        // and gracefully fall back if the local FFmpeg build lacks `libass` (`ass` filter).
+        let try_codecs: &[&str] = if cfg!(target_os = "macos") {
+            &["h264_videotoolbox", "libx264"]
         } else {
-            ("libx264".to_string(), false)
+            &["libx264"]
         };
 
-        if !ok {
-            self.run_ffmpeg_encode(input_path, out_mp4, &vf, layout, "libx264")
-                .await
-                .context("vertical clip encode failed")?;
+        let mut hw_used = String::new();
+        let mut last_err: Option<anyhow::Error> = None;
+
+        'outer: for (vf, with_subs) in [(&vf_with_subs, true), (&vf_no_subs, false)] {
+            if !with_subs && subtitle_ass_path.is_none() {
+                break;
+            }
+            for &codec in try_codecs {
+                match self
+                    .run_ffmpeg_encode(input_path, out_mp4, vf, layout, codec)
+                    .await
+                {
+                    Ok(()) => {
+                        hw_used = codec.to_string();
+                        last_err = None;
+                        break 'outer;
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        if with_subs && msg.contains("No such filter: 'ass'") {
+                            warn!(
+                                "FFmpeg build lacks libass ('ass' filter); retrying 9:16 render with sidecar .ass subtitles"
+                            );
+                            last_err = Some(err);
+                            break; // skip remaining codecs for vf_with_subs and move to vf_no_subs
+                        }
+                        warn!(codec = codec, error = %msg, "vertical clip encode attempt failed");
+                        last_err = Some(err);
+                    }
+                }
+            }
+        }
+
+        if let Some(err) = last_err {
+            return Err(err).context("vertical clip encode failed");
         }
 
         let meta = tokio::fs::metadata(out_mp4)
@@ -253,7 +277,7 @@ pub fn build_vertical_filter_graph(
     let sub_suffix = ass_path
         .map(|p| {
             let escaped = escape_ffmpeg_filter_path(&p.to_string_lossy());
-            format!(",ass='{}'", escaped)
+            format!(",ass=filename='{}'", escaped)
         })
         .unwrap_or_default();
 
