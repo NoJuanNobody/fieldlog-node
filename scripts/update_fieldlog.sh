@@ -207,8 +207,8 @@ if [[ "$RESOLVED_MODE" == "build" ]]; then
   SWIFT_TARGET="${SWIFT_ARCH}-apple-macos13.0"
   swiftc -O -target "$SWIFT_TARGET" \
     -framework Cocoa -framework WebKit -framework AVFoundation \
-    -framework CoreMedia -framework CoreImage -framework ScreenCaptureKit \
-    -framework Network -framework UserNotifications \
+    -framework CoreMedia -framework CoreImage -framework CoreAudio -framework AudioToolbox \
+    -framework ScreenCaptureKit -framework Network -framework UserNotifications \
     "$SWIFT_SRC" \
     -o "$STAGED_APP/Contents/MacOS/FieldLog"
 
