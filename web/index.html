@@ -41,6 +41,202 @@
       background: radial-gradient(circle at 50% 42%, #131917 0%, #070908 75%);
     }
 
+    /* Detachable video layer: fullscreen | pip | hidden */
+    #video-layer {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 1;
+      overflow: hidden;
+      transition: border-radius 0.22s ease, box-shadow 0.22s ease, opacity 0.22s ease, left 0.24s ease, width 0.24s ease;
+    }
+
+    body.contacts-open #video-layer.mode-fullscreen {
+      left: 328px;
+      width: calc(100% - 328px);
+    }
+
+    @media (max-width: 900px) {
+      body.contacts-open #video-layer.mode-fullscreen {
+        left: 0;
+        width: 100%;
+      }
+    }
+
+    #video-layer.mode-pip {
+      inset: auto;
+      top: max(70px, env(safe-area-inset-top));
+      right: 20px;
+      width: 236px;
+      height: 164px;
+      border-radius: 18px;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: #0b100e;
+      box-shadow: 0 22px 58px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(16, 185, 129, 0.14);
+      z-index: 32;
+      cursor: grab;
+      touch-action: none;
+    }
+
+    #video-layer.mode-pip.dragging {
+      cursor: grabbing;
+      box-shadow: 0 28px 70px rgba(0, 0, 0, 0.78), 0 0 0 1.5px rgba(16, 185, 129, 0.55);
+    }
+
+    #video-layer.mode-hidden {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+
+    #video-layer.mode-pip #remote-video {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+
+    #video-layer.mode-pip #preview.pip {
+      position: absolute;
+      top: auto;
+      bottom: 8px;
+      right: 8px;
+      width: 64px;
+      height: 84px;
+      border-radius: 10px;
+      z-index: 16;
+    }
+
+    #video-pip-chrome {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      right: 8px;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      z-index: 20;
+      opacity: 0;
+      transition: opacity 0.18s ease;
+      pointer-events: none;
+    }
+
+    #video-layer.mode-pip #video-pip-chrome {
+      display: flex;
+    }
+
+    #video-layer.mode-pip:hover #video-pip-chrome,
+    #video-layer.mode-pip:focus-within #video-pip-chrome {
+      opacity: 1;
+    }
+
+    .video-pip-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: rgba(7, 10, 9, 0.76);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      color: rgba(230, 242, 236, 0.85);
+      font: 600 10px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: 0.04em;
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+    }
+
+    .video-pip-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      pointer-events: auto;
+    }
+
+    .video-pip-btn {
+      width: 24px;
+      height: 24px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: rgba(7, 10, 9, 0.82);
+      color: #e6f2ec;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      padding: 0;
+    }
+
+    .video-pip-btn:hover {
+      background: rgba(16, 185, 129, 0.28);
+      border-color: rgba(16, 185, 129, 0.65);
+    }
+
+    .video-pip-btn svg {
+      width: 12px;
+      height: 12px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    /* Clean uncluttered conversational stage when video is detached or hidden */
+    body.video-mode-pip .vignette,
+    body.video-mode-hidden .vignette {
+      opacity: 0;
+    }
+
+    /* Single segmented Video Layer mode selector (Fullscreen / PiP / Hidden) */
+    #video-mode-control {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      height: 38px;
+      padding: 3px;
+      border-radius: 999px;
+      background: rgba(12, 18, 15, 0.82);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+    }
+
+    #video-mode-control .vm-btn {
+      height: 30px;
+      padding: 0 9px;
+      border-radius: 999px;
+      border: 0;
+      background: transparent;
+      color: rgba(230, 242, 236, 0.68);
+      font: 600 11px/1 -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+    }
+
+    #video-mode-control .vm-btn:hover {
+      color: #f3f7f5;
+      background: rgba(255, 255, 255, 0.08);
+    }
+
+    #video-mode-control .vm-btn.active {
+      background: rgba(16, 185, 129, 0.24);
+      color: #a7f3d0;
+      box-shadow: inset 0 0 0 1px rgba(16, 185, 129, 0.55);
+    }
+
+    #video-mode-control .vm-btn svg {
+      width: 13px;
+      height: 13px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 1.9;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
     #preview {
       width: 100%;
       height: 100%;
@@ -130,6 +326,7 @@
       inset: 0;
       pointer-events: none;
       background: radial-gradient(circle at center, transparent 52%, rgba(0, 0, 0, 0.58) 100%);
+      transition: opacity 0.24s ease;
     }
 
     /* Ambient recording border glow */
@@ -1791,6 +1988,137 @@
     #call-bar.open {
       display: flex;
     }
+    #call-bar.dialer-idle .fn-in-call-only {
+      display: none !important;
+    }
+    #call-bar:not(.dialer-idle) .fn-dialer-precall {
+      display: none !important;
+    }
+    .fn-dialer-precall {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .fn-dialer-input {
+      width: 176px;
+      height: 38px;
+      padding: 0 11px;
+      border-radius: 11px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: #090d0b;
+      color: #e6efe9;
+      font: 500 12.5px/1 -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+      outline: none;
+      user-select: text;
+    }
+    .fn-dialer-input:focus {
+      border-color: rgba(16, 185, 129, 0.65);
+    }
+    .fn-dialer-btn-primary {
+      height: 38px;
+      padding: 0 13px;
+      border-radius: 11px;
+      border: 0;
+      background: #10b981;
+      color: #070908;
+      font: 700 12px/1 -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .fn-dialer-btn-primary:hover {
+      background: #34d399;
+    }
+    .fn-dialer-btn-secondary {
+      height: 38px;
+      padding: 0 11px;
+      border-radius: 11px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: #18201d;
+      color: #e6efe9;
+      font: 600 12px/1 -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .fn-dialer-btn-secondary:hover {
+      background: #222e29;
+      border-color: rgba(255, 255, 255, 0.25);
+    }
+    .fn-dialer-btn-close {
+      width: 30px;
+      height: 30px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: transparent;
+      color: #9cb0a4;
+      font-size: 16px;
+      line-height: 1;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+    }
+    .fn-dialer-btn-close:hover {
+      background: rgba(255, 255, 255, 0.08);
+      color: #e6efe9;
+    }
+
+    /* Persistent always-visible Call / Dialer launcher button */
+    #btn-call-launcher {
+      position: fixed;
+      bottom: max(26px, env(safe-area-inset-bottom));
+      left: 20px;
+      z-index: 39;
+      height: 44px;
+      padding: 0 16px;
+      border-radius: 999px;
+      border: 1px solid rgba(16, 185, 129, 0.52);
+      background: rgba(12, 22, 18, 0.88);
+      color: #e6f4ee;
+      font: 600 13px/1 -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48), 0 0 20px rgba(16, 185, 129, 0.18);
+      transition: left 0.24s ease, background 0.18s ease, border-color 0.18s ease, transform 0.14s ease, box-shadow 0.18s ease;
+    }
+    #btn-call-launcher:hover {
+      background: rgba(16, 185, 129, 0.24);
+      border-color: rgba(16, 185, 129, 0.82);
+      transform: translateY(-1px);
+    }
+    #btn-call-launcher.active {
+      background: rgba(16, 185, 129, 0.28);
+      border-color: #10b981;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.52), 0 0 24px rgba(16, 185, 129, 0.36);
+    }
+    #btn-call-launcher svg {
+      width: 16px;
+      height: 16px;
+      stroke: #34d399;
+      fill: none;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    body.contacts-open #btn-call-launcher {
+      left: 348px;
+    }
+    @media (max-width: 900px) {
+      body.contacts-open #btn-call-launcher {
+        left: 16px;
+      }
+      .fn-dialer-input {
+        width: 132px;
+      }
+    }
     .fn-dock-item {
       display: flex;
       flex-direction: column;
@@ -2090,18 +2418,31 @@
 <body>
   <div class="bloom-intro" aria-hidden="true"><img src="/signal-bloom.png" width="102" height="102"></div>
   <div id="stage">
-    <video id="remote-video" autoplay playsinline></video>
-    <video id="preview" autoplay playsinline muted></video>
-    <div id="video-off-stage" aria-live="polite">
-      <div class="video-off-icon" aria-hidden="true">
-        <svg viewBox="0 0 24 24">
-          <path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"></path>
-          <path d="M10.66 5H14a2 2 0 0 1 2 2v3.34l1 1L23 7v10"></path>
-          <line x1="1" y1="1" x2="23" y2="23"></line>
-        </svg>
+    <div id="video-layer" class="mode-fullscreen" data-mode="fullscreen">
+      <div id="video-pip-chrome" aria-label="PiP video controls">
+        <span class="video-pip-pill">PiP</span>
+        <div class="video-pip-actions">
+          <button id="btn-pip-expand" class="video-pip-btn" type="button" title="Expand to Fullscreen" aria-label="Expand video to fullscreen">
+            <svg viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
+          </button>
+          <button id="btn-pip-hide" class="video-pip-btn" type="button" title="Hide Video" aria-label="Hide video layer">
+            <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
+        </div>
       </div>
-      <span>Video signal off</span>
-      <button id="btn-video-resume" type="button">Turn camera on</button>
+      <video id="remote-video" autoplay playsinline></video>
+      <video id="preview" autoplay playsinline muted></video>
+      <div id="video-off-stage" aria-live="polite">
+        <div class="video-off-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24">
+            <path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"></path>
+            <path d="M10.66 5H14a2 2 0 0 1 2 2v3.34l1 1L23 7v10"></path>
+            <line x1="1" y1="1" x2="23" y2="23"></line>
+          </svg>
+        </div>
+        <span>Video signal off</span>
+        <button id="btn-video-resume" type="button">Turn camera on</button>
+      </div>
     </div>
     <canvas id="screen-canvas" width="1920" height="1080"></canvas>
   </div>
@@ -2240,9 +2581,16 @@
     </div>
   </div>
 
-  <!-- Tactile Call Control Dock (preserves #call-bar, #call-status-pill, #btn-call-accept, #btn-call-hangup) -->
+  <!-- Tactile Call Control Dock (reachable before a call starts in pre-call dialer mode, and during active calls) -->
   <div id="call-bar">
     <span id="call-status-pill" style="display:none;padding:6px 11px;border-radius:999px;background:rgba(12,18,16,0.88);border:1px solid rgba(16,185,129,0.45);color:#e6f2ec;font:600 11.5px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:0.02em;white-space:nowrap;backdrop-filter:blur(8px);transition:opacity 0.35s ease;">Calling…</span>
+    <div class="fn-dialer-precall" aria-label="Quick dialer">
+      <input id="dialer-peer-input" class="fn-dialer-input" type="text" list="dialer-peers-datalist" placeholder="Contact or Node ID…" autocomplete="off" />
+      <datalist id="dialer-peers-datalist"></datalist>
+      <button id="btn-dialer-video" class="fn-dialer-btn-primary" type="button" title="Start video call">Video</button>
+      <button id="btn-dialer-voice" class="fn-dialer-btn-secondary" type="button" title="Start voice call">Voice</button>
+      <button id="btn-dialer-contacts" class="fn-dialer-btn-secondary" type="button" title="Open Contacts sidebar (Cmd+K)">Contacts</button>
+    </div>
     <button id="btn-dock-mute" class="fn-dock-item" type="button" aria-label="Mute or unmute microphone">
       <div class="fn-dock-box">
         <svg viewBox="0 0 24 24"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>
@@ -2255,17 +2603,17 @@
       </div>
       <span>Video</span>
     </button>
-    <button id="btn-dock-share" class="fn-dock-item" type="button" aria-label="Share screen">
+    <button id="btn-dock-share" class="fn-dock-item fn-in-call-only" type="button" aria-label="Share screen">
       <div class="fn-dock-box">
         <svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
       </div>
       <span>Share</span>
     </button>
-    <button id="btn-dock-record" class="fn-dock-item" type="button" aria-label="Record call to field log">
+    <button id="btn-dock-record" class="fn-dock-item fn-in-call-only" type="button" aria-label="Record call to field log">
       <div class="fn-dock-rec-ring"><div class="fn-dock-rec-inner"><div class="fn-dock-rec-core"></div></div></div>
       <span>Record</span>
     </button>
-    <button id="btn-dock-ai" class="fn-dock-item" type="button" aria-label="Toggle AI Notes companion">
+    <button id="btn-dock-ai" class="fn-dock-item fn-in-call-only" type="button" aria-label="Toggle AI Notes companion">
       <div class="fn-dock-box">
         <svg viewBox="0 0 24 24"><path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z"></path></svg>
       </div>
@@ -2276,10 +2624,21 @@
         <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"></path>
       </svg>
     </button>
-    <button id="btn-call-hangup" class="fn-dock-end" style="flex-shrink:0;" aria-label="End or decline call">
+    <button id="btn-call-hangup" class="fn-dock-end fn-in-call-only" style="flex-shrink:0;" aria-label="End or decline call">
       <span>End Call</span>
     </button>
+    <button id="btn-dialer-close" class="fn-dialer-btn-close fn-dialer-precall" type="button" aria-label="Close dialer dock" title="Close dialer">×</button>
   </div>
+
+  <!-- Persistent always-visible Call / Dialer launcher -->
+  <button id="btn-call-launcher" type="button" aria-label="Open call dialer" aria-expanded="false" title="Open Call Dialer (Cmd+Shift+C)">
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"></path>
+    </svg>
+    <span>Call</span>
+    <span id="fn-pending-badge" class="fn-badge-count">0</span>
+  </button>
+
   <div class="vignette"></div>
   <div id="rec-aura"></div>
   <button id="btn-float" class="icon-btn" aria-label="Toggle float above apps">
@@ -2289,16 +2648,20 @@
     </svg>
   </button>
   <div id="top-actions">
-    <button id="btn-contacts-toggle" class="icon-btn fn-btn-contacts-pill" aria-label="Toggle FieldNode Contacts" title="Contacts &amp; Calling (Cmd+K)">
-      <svg viewBox="0 0 24 24" style="width:16px;height:16px;">
-        <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
-        <circle cx="9" cy="7" r="4"></circle>
-        <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
-        <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
-      </svg>
-      <span>Contacts</span>
-      <span id="fn-pending-badge" class="fn-badge-count">0</span>
-    </button>
+    <div id="video-mode-control" role="radiogroup" aria-label="Video layer mode" title="Video Layer: Fullscreen, PiP Floating Window, or Hidden">
+      <button type="button" class="vm-btn active" data-video-mode="fullscreen" role="radio" aria-checked="true" title="Fullscreen video">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"></rect></svg>
+        <span>Full</span>
+      </button>
+      <button type="button" class="vm-btn" data-video-mode="pip" role="radio" aria-checked="false" title="Picture-in-Picture floating video">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"></rect><rect x="12" y="11" width="7" height="6" rx="1"></rect></svg>
+        <span>PiP</span>
+      </button>
+      <button type="button" class="vm-btn" data-video-mode="hidden" role="radio" aria-checked="false" title="Hide video layer">
+        <svg viewBox="0 0 24 24"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>
+        <span>Hide</span>
+      </button>
+    </div>
     <button id="btn-camera" class="icon-btn" aria-label="Turn off video signal" title="Turn off video signal (Camera)">
       <svg id="btn-camera-icon" viewBox="0 0 24 24">
         <polygon points="23 7 16 12 23 17 23 7"></polygon>
@@ -6706,10 +7069,173 @@
     if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.windowDrag) {
       document.addEventListener('mousedown', (e) => {
         if (e.button !== 0) return;
-        if (e.target.closest('button, a, input, select, textarea, label, [role="slider"], [contenteditable="true"], .tile, #player-controls, #player-scrub, #vault-grid, #plugins-overlay, #plugin-panel-overlay, #mixer-popover, .mixer-slider-row, .rotary-knob, .voice-knob-panel, #call-bar, #contacts-rail, #add-contact-modal, #incoming-call-card, #call-hud-pill')) return;
+        if (e.target.closest('button, a, input, select, textarea, label, [role="slider"], [contenteditable="true"], .tile, #player-controls, #player-scrub, #vault-grid, #plugins-overlay, #plugin-panel-overlay, #mixer-popover, .mixer-slider-row, .rotary-knob, .voice-knob-panel, #call-bar, #btn-call-launcher, #video-mode-control, #video-layer.mode-pip, #contacts-rail, #add-contact-modal, #incoming-call-card, #call-hud-pill')) return;
         window.webkit.messageHandlers.windowDrag.postMessage({});
       });
     }
+
+    // --- DETACHABLE VIDEO LAYER (fullscreen | pip | hidden) ---
+    (function initDetachableVideoLayer() {
+      const videoLayer = document.getElementById('video-layer');
+      const modeControl = document.getElementById('video-mode-control');
+      const btnPipExpand = document.getElementById('btn-pip-expand');
+      const btnPipHide = document.getElementById('btn-pip-hide');
+      if (!videoLayer || !modeControl) return;
+
+      const MODE_KEY = 'fieldlog_video_layer_mode';
+      const POS_KEY = 'fieldlog_video_pip_pos';
+      const VALID_MODES = ['fullscreen', 'pip', 'hidden'];
+      let currentMode = 'fullscreen';
+
+      function loadSavedPipPos() {
+        try {
+          const raw = localStorage.getItem(POS_KEY);
+          if (!raw) return null;
+          const parsed = JSON.parse(raw);
+          if (typeof parsed?.left === 'number' && typeof parsed?.top === 'number') {
+            return parsed;
+          }
+        } catch (_) {}
+        return null;
+      }
+
+      function savePipPos(left, top) {
+        try {
+          localStorage.setItem(POS_KEY, JSON.stringify({ left: Math.round(left), top: Math.round(top) }));
+        } catch (_) {}
+      }
+
+      function clampPipPosition(left, top) {
+        const w = videoLayer.offsetWidth || 236;
+        const h = videoLayer.offsetHeight || 164;
+        const maxLeft = Math.max(12, window.innerWidth - w - 12);
+        const maxTop = Math.max(12, window.innerHeight - h - 12);
+        return {
+          left: Math.min(Math.max(12, left), maxLeft),
+          top: Math.min(Math.max(12, top), maxTop)
+        };
+      }
+
+      function applyPipPosition() {
+        const saved = loadSavedPipPos();
+        if (!saved) {
+          videoLayer.style.left = '';
+          videoLayer.style.top = '';
+          videoLayer.style.right = '';
+          videoLayer.style.bottom = '';
+          return;
+        }
+        const pos = clampPipPosition(saved.left, saved.top);
+        videoLayer.style.left = pos.left + 'px';
+        videoLayer.style.top = pos.top + 'px';
+        videoLayer.style.right = 'auto';
+        videoLayer.style.bottom = 'auto';
+      }
+
+      function setVideoLayerMode(mode, { fromNative = false, silent = false } = {}) {
+        const clean = VALID_MODES.includes(mode) ? mode : 'fullscreen';
+        currentMode = clean;
+        videoLayer.classList.remove('mode-fullscreen', 'mode-pip', 'mode-hidden');
+        videoLayer.classList.add('mode-' + clean);
+        videoLayer.dataset.mode = clean;
+
+        document.body.classList.remove('video-mode-fullscreen', 'video-mode-pip', 'video-mode-hidden');
+        document.body.classList.add('video-mode-' + clean);
+
+        if (clean === 'pip') {
+          applyPipPosition();
+        } else {
+          videoLayer.style.left = '';
+          videoLayer.style.top = '';
+          videoLayer.style.right = '';
+          videoLayer.style.bottom = '';
+        }
+
+        modeControl.querySelectorAll('.vm-btn').forEach((btn) => {
+          const isActive = btn.dataset.videoMode === clean;
+          btn.classList.toggle('active', isActive);
+          btn.setAttribute('aria-checked', isActive ? 'true' : 'false');
+        });
+
+        try { localStorage.setItem(MODE_KEY, clean); } catch (_) {}
+        if (!silent) chime(clean === 'pip' ? 620 : (clean === 'hidden' ? 420 : 520), 0.05);
+
+        if (!fromNative && window.webkit?.messageHandlers?.videoModeChange) {
+          window.webkit.messageHandlers.videoModeChange.postMessage({ mode: clean });
+        }
+      }
+
+      window.__fieldlogSetVideoMode = (mode, opts) => setVideoLayerMode(mode, opts || {});
+
+      modeControl.querySelectorAll('.vm-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          setVideoLayerMode(btn.dataset.videoMode || 'fullscreen');
+        });
+      });
+
+      if (btnPipExpand) {
+        btnPipExpand.addEventListener('click', (e) => {
+          e.stopPropagation();
+          setVideoLayerMode('fullscreen');
+        });
+      }
+      if (btnPipHide) {
+        btnPipHide.addEventListener('click', (e) => {
+          e.stopPropagation();
+          setVideoLayerMode('hidden');
+        });
+      }
+
+      // Draggable PiP floating window with persistent coordinates
+      let dragging = false;
+      let dragOffsetX = 0;
+      let dragOffsetY = 0;
+
+      videoLayer.addEventListener('pointerdown', (e) => {
+        if (currentMode !== 'pip' || e.button !== 0) return;
+        if (e.target.closest('button, a, input')) return;
+        const rect = videoLayer.getBoundingClientRect();
+        dragging = true;
+        dragOffsetX = e.clientX - rect.left;
+        dragOffsetY = e.clientY - rect.top;
+        videoLayer.classList.add('dragging');
+        videoLayer.setPointerCapture?.(e.pointerId);
+        e.preventDefault();
+        e.stopPropagation();
+      });
+
+      videoLayer.addEventListener('pointermove', (e) => {
+        if (!dragging || currentMode !== 'pip') return;
+        const pos = clampPipPosition(e.clientX - dragOffsetX, e.clientY - dragOffsetY);
+        videoLayer.style.left = pos.left + 'px';
+        videoLayer.style.top = pos.top + 'px';
+        videoLayer.style.right = 'auto';
+        videoLayer.style.bottom = 'auto';
+      });
+
+      function finishPipDrag(e) {
+        if (!dragging) return;
+        dragging = false;
+        videoLayer.classList.remove('dragging');
+        if (e && videoLayer.hasPointerCapture?.(e.pointerId)) {
+          try { videoLayer.releasePointerCapture(e.pointerId); } catch (_) {}
+        }
+        const rect = videoLayer.getBoundingClientRect();
+        const pos = clampPipPosition(rect.left, rect.top);
+        savePipPos(pos.left, pos.top);
+      }
+
+      videoLayer.addEventListener('pointerup', finishPipDrag);
+      videoLayer.addEventListener('pointercancel', finishPipDrag);
+      window.addEventListener('resize', () => {
+        if (currentMode === 'pip') applyPipPosition();
+      });
+
+      const savedMode = (() => {
+        try { return localStorage.getItem(MODE_KEY) || 'fullscreen'; } catch (_) { return 'fullscreen'; }
+      })();
+      setVideoLayerMode(savedMode, { fromNative: true, silent: true });
+    })();
 
     // --- TRANSPORT-AGNOSTIC WEBRTC CALL BY NODE ID ---
     const remoteVideo = document.getElementById('remote-video');
@@ -7129,7 +7655,9 @@
         }
         activeAudioOnly = !!audioOnly;
         activePeerName = peerDisplayName(cleanPeer);
+        callBar.classList.remove('dialer-idle');
         callBar.classList.add('open');
+        if (typeof window.__fnSyncDialerLauncher === 'function') window.__fnSyncDialerLauncher();
         btnCallAccept.style.display = 'none';
         setCallStatus('Calling ' + activePeerName + '…');
 
@@ -7307,18 +7835,22 @@
       if (typeof window.__fnSyncCallHud === 'function') window.__fnSyncCallHud('', false);
       if (typeof window.__fnRenderContacts === 'function') window.__fnRenderContacts();
       if (reasonText) {
+        callBar.classList.remove('dialer-idle');
         callBar.classList.add('open');
         setCallStatus(reasonText, true);
         setTimeout(() => {
-          if (!activePc && !pendingIncomingOffer) {
+          if (!activePc && !pendingIncomingOffer && !callBar.classList.contains('dialer-idle')) {
             callBar.classList.remove('open');
             setCallStatus('');
+            if (typeof window.__fnSyncDialerLauncher === 'function') window.__fnSyncDialerLauncher();
           }
         }, 4500);
       } else {
+        callBar.classList.remove('dialer-idle');
         callBar.classList.remove('open');
         setCallStatus('');
       }
+      if (typeof window.__fnSyncDialerLauncher === 'function') window.__fnSyncDialerLauncher();
     }
 
     btnCallAccept.addEventListener('click', () => acceptIncomingCall(false));
@@ -7352,7 +7884,9 @@
         activePeerId = env.from_id;
         activeCallId = env.call_id;
         activePeerName = peerDisplayName(env.from_id, env.peer_display_name);
+        callBar.classList.remove('dialer-idle');
         callBar.classList.add('open');
+        if (typeof window.__fnSyncDialerLauncher === 'function') window.__fnSyncDialerLauncher();
         btnCallAccept.style.display = 'flex';
         const label = env.peer_accepted === false
           ? `Incoming (unverified ${env.from_id.slice(0, 8)})`
@@ -7594,7 +8128,13 @@
     // FieldNode Contacts & Calling UI Controller (Sidebar, Easy Username Sharing, Tactile Dock, Incoming Card)
     (function initFieldNodeContactsUI() {
       const rail = document.getElementById('contacts-rail');
-      const btnToggle = document.getElementById('btn-contacts-toggle');
+      const btnCallLauncher = document.getElementById('btn-call-launcher');
+      const dialerInput = document.getElementById('dialer-peer-input');
+      const dialerDatalist = document.getElementById('dialer-peers-datalist');
+      const btnDialerVideo = document.getElementById('btn-dialer-video');
+      const btnDialerVoice = document.getElementById('btn-dialer-voice');
+      const btnDialerContacts = document.getElementById('btn-dialer-contacts');
+      const btnDialerClose = document.getElementById('btn-dialer-close');
       const btnCloseRail = document.getElementById('btn-close-contacts-rail');
       const btnOpenAdd = document.getElementById('btn-open-add-contact');
       const btnShareSelf = document.getElementById('btn-share-self-invite');
@@ -7827,6 +8367,13 @@
           pendingBadge.classList.toggle('show', pendingIncoming.length > 0);
         }
 
+        if (dialerDatalist) {
+          dialerDatalist.innerHTML = accepted.map((p) => {
+            const label = p.display_name ? `${p.display_name} (${p.node_id.slice(0, 8)})` : p.node_id;
+            return `<option value="${escapeHtml(p.display_name || p.node_id)}" label="${escapeHtml(label)}"></option>`;
+          }).join('');
+        }
+
         const matches = (p) => {
           if (!q) return true;
           const nm = (p.display_name || '').toLowerCase();
@@ -7962,8 +8509,69 @@
 
       window.__fnRenderContacts = renderContacts;
 
+      function syncDialerLauncher() {
+        if (!btnCallLauncher || !callBar) return;
+        const isOpen = callBar.classList.contains('open');
+        btnCallLauncher.classList.toggle('active', isOpen);
+        btnCallLauncher.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      }
+      window.__fnSyncDialerLauncher = syncDialerLauncher;
+
+      function openPreCallDialer(focusInput = true) {
+        if (!callBar) return;
+        if (activePc || pendingIncomingOffer) {
+          callBar.classList.remove('dialer-idle');
+          callBar.classList.add('open');
+          syncDialerLauncher();
+          return;
+        }
+        callBar.classList.add('dialer-idle', 'open');
+        syncDialerLauncher();
+        if (focusInput && dialerInput) {
+          setTimeout(() => dialerInput.focus(), 40);
+        }
+      }
+
+      function closePreCallDialer() {
+        if (!callBar || activePc || pendingIncomingOffer) return;
+        callBar.classList.remove('open', 'dialer-idle');
+        setCallStatus('');
+        syncDialerLauncher();
+      }
+
+      function resolveDialerPeerId(raw) {
+        const clean = String(raw || '').trim();
+        if (!clean) return '';
+        const lower = clean.toLowerCase();
+        const peers = Array.from(knownPeersMap.values());
+        const exact = peers.find((p) =>
+          (p.node_id || '').toLowerCase() === lower ||
+          (p.display_name || '').trim().toLowerCase() === lower
+        );
+        if (exact) return exact.node_id;
+        const partial = peers.find((p) =>
+          (p.display_name || '').toLowerCase().includes(lower) ||
+          (p.node_id || '').toLowerCase().startsWith(lower)
+        );
+        if (partial) return partial.node_id;
+        return clean.replace(/^fl:/i, '').trim();
+      }
+
+      function triggerDialerCall(audioOnly) {
+        const raw = dialerInput ? dialerInput.value.trim() : '';
+        if (!raw) {
+          setRailOpen(true);
+          if (searchInput) setTimeout(() => searchInput.focus(), 60);
+          return;
+        }
+        const peerId = resolveDialerPeerId(raw);
+        if (!peerId) return;
+        startOutgoingCall(peerId, null, !!audioOnly);
+      }
+
       window.__fnSyncCallHud = (statusText, isError) => {
-        const active = Boolean(activePc || pendingIncomingOffer || (callBar && callBar.classList.contains('open') && statusText));
+        const isIdleDialer = Boolean(callBar && callBar.classList.contains('dialer-idle'));
+        const active = Boolean(activePc || pendingIncomingOffer || (!isIdleDialer && callBar && callBar.classList.contains('open') && statusText));
         if (callHud) {
           callHud.classList.toggle('open', active && !pendingIncomingOffer);
           if (hudPeerName) hudPeerName.textContent = activePeerName || 'FieldNode Call';
@@ -7997,7 +8605,35 @@
       };
 
       // Wire buttons
-      if (btnToggle) btnToggle.onclick = () => setRailOpen(!rail.classList.contains('open'));
+      if (btnCallLauncher) {
+        btnCallLauncher.onclick = () => {
+          if (activePc || pendingIncomingOffer) {
+            callBar.classList.add('open');
+            syncDialerLauncher();
+            return;
+          }
+          if (callBar.classList.contains('open') && callBar.classList.contains('dialer-idle')) {
+            closePreCallDialer();
+          } else {
+            openPreCallDialer(true);
+          }
+        };
+      }
+      if (btnDialerVideo) btnDialerVideo.onclick = () => triggerDialerCall(false);
+      if (btnDialerVoice) btnDialerVoice.onclick = () => triggerDialerCall(true);
+      if (btnDialerContacts) btnDialerContacts.onclick = () => setRailOpen(!rail.classList.contains('open'));
+      if (btnDialerClose) btnDialerClose.onclick = () => closePreCallDialer();
+      if (dialerInput) {
+        dialerInput.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            triggerDialerCall(false);
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            closePreCallDialer();
+          }
+        });
+      }
       if (btnCloseRail) btnCloseRail.onclick = () => setRailOpen(false);
       if (btnOpenAdd) btnOpenAdd.onclick = () => openAddModal('share');
       if (btnShareSelf) btnShareSelf.onclick = () => openAddModal('share');
@@ -8144,14 +8780,25 @@
       if (btnDockRecord) btnDockRecord.onclick = () => { const b = document.getElementById('btn-record'); if (b) b.click(); };
       if (btnDockAi) btnDockAi.onclick = () => { const b = document.getElementById('btn-voice'); if (b) b.click(); };
 
-      // Keyboard shortcuts: Cmd/Ctrl+K opens Contacts search, Esc closes modal
+      // Keyboard shortcuts: Cmd/Ctrl+Shift+C toggles Call Dialer, Cmd/Ctrl+K opens Contacts search, Esc closes modal/dialer
       document.addEventListener('keydown', (e) => {
-        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'c') {
+          e.preventDefault();
+          if (callBar && callBar.classList.contains('open') && callBar.classList.contains('dialer-idle')) {
+            closePreCallDialer();
+          } else {
+            openPreCallDialer(true);
+          }
+        } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
           e.preventDefault();
           setRailOpen(true);
           if (searchInput) setTimeout(() => searchInput.focus(), 80);
-        } else if (e.key === 'Escape' && modal && modal.classList.contains('open')) {
-          closeAddModal();
+        } else if (e.key === 'Escape') {
+          if (modal && modal.classList.contains('open')) {
+            closeAddModal();
+          } else if (callBar && callBar.classList.contains('open') && callBar.classList.contains('dialer-idle')) {
+            closePreCallDialer();
+          }
         }
       });
 
