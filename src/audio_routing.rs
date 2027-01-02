@@ -644,6 +644,23 @@ impl AudioRoutingState {
         decision
     }
 
+    /// Engage priority voice ducking on VAD barge-in and return the resulting `AdaptiveDecision`.
+    /// Uses the existing adaptive ducking controller (`guidance_active` / `guidance_priority`) so
+    /// output ducks smoothly rather than hard-cutting.
+    pub fn apply_barge_in_duck(&mut self, speech_prob: f32) -> AdaptiveDecision {
+        let priority = (speech_prob as f64).clamp(0.65, 1.0);
+        self.context.guidance_active = true;
+        self.context.guidance_priority = priority;
+        self.evaluate_adaptive()
+    }
+
+    /// Release barge-in priority ducking when a new TTS turn begins or user stops speaking.
+    pub fn clear_barge_in_duck(&mut self) -> AdaptiveDecision {
+        self.context.guidance_active = false;
+        self.context.guidance_priority = 0.0;
+        self.evaluate_adaptive()
+    }
+
     pub fn record_user_override(&mut self, preferred_gain_db: f64) -> Value {
         let before = self.evaluate_adaptive();
         let baseline_est = before.target_gain_db - before.ml_residual_db;
@@ -835,6 +852,38 @@ fn dirs_home_manifest() -> std::path::PathBuf {
     std::path::PathBuf::from(home).join(".fieldlog-update.json")
 }
 
+/// Convert a decibel gain/attenuation value to a linear amplitude multiplier.
+pub fn db_to_linear(db: f64) -> f32 {
+    10.0_f64.powf(db / 20.0) as f32
+}
+
+/// Apply a smooth barge-in duck-and-fade-out ramp to a PCM16LE chunk (24kHz mono) using the
+/// `AdaptiveDecision`'s `ducking_db` as the initial attenuation level and tapering smoothly to
+/// zero to eliminate click/pop artifacts instead of hard-cutting the waveform.
+pub fn apply_duck_fade_pcm16le(pcm: &[u8], decision: &AdaptiveDecision) -> Vec<u8> {
+    let sample_count = pcm.len() / 2;
+    if sample_count == 0 {
+        return Vec::new();
+    }
+    // Cap fade tail to ~20ms (480 samples at 24kHz) so barge-in halts promptly without clicks.
+    let fade_samples = sample_count.min(480);
+    let duck_gain = db_to_linear(decision.ducking_db.min(-6.0));
+    let mut out = Vec::with_capacity(fade_samples * 2);
+    for (i, pair) in pcm.chunks_exact(2).take(fade_samples).enumerate() {
+        let s = i16::from_le_bytes([pair[0], pair[1]]) as f32;
+        let t = if fade_samples > 1 {
+            i as f32 / (fade_samples - 1) as f32
+        } else {
+            1.0
+        };
+        // Raised-cosine taper from duck_gain down to 0.0
+        let env = duck_gain * 0.5 * (1.0 + (std::f32::consts::PI * t).cos());
+        let scaled = (s * env).clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+        out.extend_from_slice(&scaled.to_le_bytes());
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -880,5 +929,33 @@ mod tests {
         assert!(parse_semver("0.3.0") > parse_semver("0.2.0"));
         assert!(parse_semver("v1.0.0") > parse_semver("0.9.9"));
         assert_eq!(parse_semver("0.2.0"), parse_semver("v0.2.0"));
+    }
+
+    #[test]
+    fn test_barge_in_duck_and_fade_ramp() {
+        let shared = new_shared_audio_router();
+        let decision = {
+            let mut s = shared.write().unwrap();
+            s.apply_barge_in_duck(0.85)
+        };
+        assert!(decision.ducking_db < 0.0, "expected negative ducking_db on barge-in");
+
+        // Constant full-scale PCM16LE tone (1000 samples)
+        let mut pcm = Vec::with_capacity(2000);
+        for _ in 0..1000 {
+            pcm.extend_from_slice(&16000_i16.to_le_bytes());
+        }
+        let faded = apply_duck_fade_pcm16le(&pcm, &decision);
+        assert_eq!(faded.len(), 480 * 2);
+        let first = i16::from_le_bytes([faded[0], faded[1]]);
+        let last = i16::from_le_bytes([faded[faded.len() - 2], faded[faded.len() - 1]]);
+        assert!(first < 16000 && first > 0, "first sample should be ducked, got {first}");
+        assert_eq!(last, 0, "final sample should taper smoothly to zero");
+
+        let cleared = {
+            let mut s = shared.write().unwrap();
+            s.clear_barge_in_duck()
+        };
+        assert!(cleared.ducking_db > decision.ducking_db);
     }
 }

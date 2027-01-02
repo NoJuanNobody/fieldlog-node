@@ -1,4 +1,3 @@
-use crate::listening_context::ListeningContext;
 use anyhow::{anyhow, Context, Result};
 use bytes::{BufMut, Bytes, BytesMut};
 use chrono::Utc;
@@ -11,13 +10,32 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
+use crate::audio_routing::{apply_duck_fade_pcm16le, AdaptiveDecision, SharedAudioRouter};
 use crate::proc_supervisor::{ProcessCategory, ProcessSupervisor};
+use crate::listening_context::ListeningContext;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
-use tokio::sync::Mutex;
+use tokio::sync::{broadcast, Mutex};
 use tracing::{info, warn};
 use uuid::Uuid;
+
+#[derive(Debug, Clone)]
+pub struct BargeInEvent {
+    pub prob: f32,
+    pub decision: Option<AdaptiveDecision>,
+}
+
+struct TtsPlaybackGuard {
+    active: Arc<AtomicBool>,
+}
+
+impl Drop for TtsPlaybackGuard {
+    fn drop(&mut self) {
+        self.active.store(false, Ordering::Release);
+    }
+}
 
 const KOKORO_WORKER_PY: &str = r#"
 import json, os, struct, sys
@@ -162,6 +180,10 @@ pub struct VoiceEngine {
     silero_model: PathBuf,
     out_of_credits: RwLock<OutOfCreditsFlag>,
     listening: RwLock<Option<std::sync::Arc<ListeningContext>>>,
+    barge_in_flag: Arc<AtomicBool>,
+    barge_in_tx: broadcast::Sender<BargeInEvent>,
+    tts_active: Arc<AtomicBool>,
+    audio_router: RwLock<Option<SharedAudioRouter>>,
 }
 
 impl VoiceEngine {
@@ -338,6 +360,10 @@ impl VoiceEngine {
             silero_model,
             out_of_credits: RwLock::new(out_of_credits_flag),
             listening: RwLock::new(None),
+            barge_in_flag: Arc::new(AtomicBool::new(false)),
+            barge_in_tx: broadcast::channel(32).0,
+            tts_active: Arc::new(AtomicBool::new(false)),
+            audio_router: RwLock::new(None),
         }
     }
 
@@ -361,6 +387,122 @@ impl VoiceEngine {
         if let Some(listening) = self.listening.read().unwrap().clone() {
             listening.remember_assistant_speech(text);
         }
+    }
+
+    /// Attach the shared audio router so barge-in events duck output via `AdaptiveDecision`.
+    pub fn attach_audio_router(&self, router: SharedAudioRouter) {
+        if let Ok(mut g) = self.audio_router.write() {
+            *g = Some(router);
+        }
+    }
+
+    /// Returns true while TTS audio is actively streaming.
+    pub fn is_tts_active(&self) -> bool {
+        self.tts_active.load(Ordering::Acquire)
+    }
+
+    /// Returns true if a VAD barge-in signal has fired for the current TTS turn.
+    pub fn is_barge_in_triggered(&self) -> bool {
+        self.barge_in_flag.load(Ordering::Acquire)
+    }
+
+    /// Subscribe to immediate barge-in broadcast notifications.
+    pub fn subscribe_barge_in(&self) -> broadcast::Receiver<BargeInEvent> {
+        self.barge_in_tx.subscribe()
+    }
+
+    /// Clear any latched barge-in flag and release adaptive ducking.
+    pub fn reset_barge_in(&self) {
+        self.barge_in_flag.store(false, Ordering::Release);
+        if let Ok(g) = self.audio_router.read() {
+            if let Some(router) = g.as_ref() {
+                if let Ok(mut state) = router.write() {
+                    state.clear_barge_in_duck();
+                }
+            }
+        }
+    }
+
+    /// Fire a barge-in signal from the VAD event stream, engaging `audio_routing.rs`
+    /// `AdaptiveDecision` ducking and broadcasting immediately to abort in-flight TTS.
+    pub fn trigger_barge_in(&self, prob: f32) -> Option<AdaptiveDecision> {
+        self.barge_in_flag.store(true, Ordering::Release);
+        let decision = self
+            .audio_router
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .and_then(|router| router.write().ok().map(|mut s| s.apply_barge_in_duck(prob)));
+        let _ = self.barge_in_tx.send(BargeInEvent {
+            prob,
+            decision: decision.clone(),
+        });
+        decision
+    }
+
+    fn begin_tts_playback(&self) -> TtsPlaybackGuard {
+        self.reset_barge_in();
+        self.tts_active.store(true, Ordering::Release);
+        TtsPlaybackGuard {
+            active: Arc::clone(&self.tts_active),
+        }
+    }
+
+    fn current_duck_decision(&self, event: Option<&BargeInEvent>) -> AdaptiveDecision {
+        if let Some(dec) = event.and_then(|e| e.decision.clone()) {
+            return dec;
+        }
+        if let Ok(g) = self.audio_router.read() {
+            if let Some(router) = g.as_ref() {
+                if let Ok(s) = router.read() {
+                    if s.last_decision.ducking_db < 0.0 {
+                        return s.last_decision.clone();
+                    }
+                }
+                if let Ok(mut s) = router.write() {
+                    let prob = event.map(|e| e.prob).unwrap_or(0.65);
+                    return s.apply_barge_in_duck(prob);
+                }
+            }
+        }
+        AdaptiveDecision {
+            target_gain_db: 0.0,
+            smoothed_gain_db: 0.0,
+            ducking_db: -12.0,
+            effective_gain_db: -12.0,
+            estimated_output_spl_db: 53.0,
+            snr_margin_db: 9.0,
+            ml_residual_db: 0.0,
+            hearing_limiter_engaged: false,
+            reason: "priority voice ducking".to_string(),
+        }
+    }
+
+    async fn emit_barge_in_duck_and_notify(
+        &self,
+        tail_pcm: Option<&[u8]>,
+        event: Option<BargeInEvent>,
+        tx: &tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>,
+    ) {
+        let decision = self.current_duck_decision(event.as_ref());
+        if let Some(pcm) = tail_pcm {
+            if !pcm.is_empty() {
+                let faded = apply_duck_fade_pcm16le(pcm, &decision);
+                if !faded.is_empty() {
+                    let _ = tx.send(Ok(Self::frame_packet(2, &faded))).await;
+                }
+            }
+        }
+        let prob = event.map(|e| e.prob).unwrap_or(0.65);
+        let meta = serde_json::json!({
+            "type": "barge_in",
+            "prob": prob,
+            "ducking_db": decision.ducking_db,
+            "effective_gain_db": decision.effective_gain_db,
+            "reason": decision.reason,
+        })
+        .to_string();
+        let _ = tx.send(Ok(Self::frame_packet(1, meta.as_bytes()))).await;
     }
 
     fn discover_whisper_model() -> Option<PathBuf> {
@@ -1008,7 +1150,6 @@ impl VoiceEngine {
     }
 
     pub fn archive_turn(&self, user: &str, assistant: &str) {
-        self.remember_tts(assistant);
         self.append_transcript(user, assistant);
     }
 
@@ -1080,7 +1221,6 @@ impl VoiceEngine {
         if !transcript.trim().is_empty() {
             self.append_transcript(&transcript, &reply_text);
         }
-        self.remember_tts(&reply_text);
 
         // 3. Synthesize spoken response (OpenAI TTS primary if configured -> local Kokoro-82M fallback)
         if self.active_openai_key().is_some() {
@@ -1104,7 +1244,7 @@ impl VoiceEngine {
         if trimmed.is_empty() {
             return;
         }
-        self.append_transcript(&format!("[Caller] {}", trimmed), "");
+        self.append_transcript(&format!( "[Caller] {}" , trimmed ), "" )
     }
 
     pub fn record_caller_transcript_labeled(&self, labeled: &str) {
@@ -1112,9 +1252,8 @@ impl VoiceEngine {
         if trimmed.is_empty() {
             return;
         }
-        self.append_transcript(trimmed, "");
+        self.append_transcript(trimmed, "")
     }
-
     fn append_transcript(&self, user: &str, assistant: &str) {
         let entry = serde_json::json!({
             "timestamp": Utc::now().to_rfc3339(),
@@ -2036,13 +2175,29 @@ impl VoiceEngine {
         });
 
         // Stream LLM tokens -> sentence chunks -> concurrent PCM TTS
+        let _tts_guard = self.begin_tts_playback();
         let (sent_tx, mut sent_rx) = tokio::sync::mpsc::channel::<String>(16);
         let full_reply = if self.active_openai_key().is_some() {
             let llm_fut = self.stream_openai_sentences(&messages, sent_tx);
             let tts_fut = async {
                 let mut use_local_fallback = false;
-                while let Some(sentence) = sent_rx.recv().await {
-                    if tx.is_closed() {
+                let mut barge_rx = self.subscribe_barge_in();
+                loop {
+                    if tx.is_closed() || self.is_barge_in_triggered() {
+                        break;
+                    }
+                    let sentence = tokio::select! {
+                        biased;
+                        ev = barge_rx.recv() => {
+                            self.emit_barge_in_duck_and_notify(None, ev.ok(), tx).await;
+                            break;
+                        }
+                        maybe_sent = sent_rx.recv() => match maybe_sent {
+                            Some(s) => s,
+                            None => break,
+                        }
+                    };
+                    if tx.is_closed() || self.is_barge_in_triggered() {
                         break;
                     }
                     let delta = serde_json::json!({"type":"sentence","text":sentence}).to_string();
@@ -2053,10 +2208,15 @@ impl VoiceEngine {
                         if let Err(e) = self.stream_openai_pcm(&sentence, voice_override, tx).await {
                             warn!(error = %e, "streaming OpenAI PCM TTS failed; falling back to local Kokoro-82M");
                             use_local_fallback = true;
-                            self.stream_local_tts_pcm(&sentence, tx).await;
+                            if self.stream_local_tts_pcm(&sentence, tx).await {
+                                break;
+                            }
                         }
-                    } else {
-                        self.stream_local_tts_pcm(&sentence, tx).await;
+                    } else if self.stream_local_tts_pcm(&sentence, tx).await {
+                        break;
+                    }
+                    if self.is_barge_in_triggered() {
+                        break;
                     }
                 }
             };
@@ -2065,23 +2225,11 @@ impl VoiceEngine {
         } else {
             drop(sent_tx);
             let reply = self.generate_reply(&transcript).await?;
-            let pcm = match self.synthesize_kokoro_pcm(&reply).await {
-                Ok(p) => p,
-                Err(_) => {
-                    let wav = self.synthesize_reply_wav(&reply).await?;
-                    if wav.len() > 44 && &wav[0..4] == b"RIFF" {
-                        wav[44..].to_vec()
-                    } else {
-                        wav
-                    }
-                }
-            };
-            for chunk in pcm.chunks(8192) {
-                let _ = tx.send(Ok(Self::frame_packet(2, chunk))).await;
-            }
+            let _ = self.stream_local_tts_pcm(&reply, tx).await;
             reply
         };
 
+        let interrupted = self.is_barge_in_triggered();
         {
             let mut hist = self.history.lock().await;
             hist.push_back(ChatMessage {
@@ -2098,7 +2246,13 @@ impl VoiceEngine {
         }
         self.archive_turn(&transcript, &full_reply);
 
-        let done = serde_json::json!({"type":"done","transcript":transcript,"reply":full_reply}).to_string();
+        let done = serde_json::json!({
+            "type": "done",
+            "transcript": transcript,
+            "reply": full_reply,
+            "interrupted": interrupted
+        })
+        .to_string();
         let _ = tx.send(Ok(Self::frame_packet(3, done.as_bytes()))).await;
         Ok(())
     }
@@ -2145,12 +2299,24 @@ impl VoiceEngine {
         }
 
         let mut stream = resp.bytes_stream();
+        let mut barge_rx = self.subscribe_barge_in();
         let mut line_buf = String::new();
         let mut cur_sentence = String::new();
         let mut full_reply = String::new();
 
-        while let Some(chunk_res) = stream.next().await {
-            let chunk = chunk_res?;
+        loop {
+            if self.is_barge_in_triggered() {
+                break;
+            }
+            let chunk = tokio::select! {
+                biased;
+                _ = barge_rx.recv() => break,
+                next_item = stream.next() => match next_item {
+                    Some(Ok(c)) => c,
+                    Some(Err(e)) => return Err(e.into()),
+                    None => break,
+                }
+            };
             line_buf.push_str(&String::from_utf8_lossy(&chunk));
             while let Some(nl) = line_buf.find('\n') {
                 let line = line_buf[..nl].trim().to_string();
@@ -2202,6 +2368,10 @@ impl VoiceEngine {
         voice_override: Option<&str>,
         tx: &tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>,
     ) -> Result<()> {
+        if self.is_barge_in_triggered() {
+            return Ok(());
+        }
+        let mut barge_rx = self.subscribe_barge_in();
         let key = self
             .active_openai_key()
             .ok_or_else(|| anyhow!("OPENAI_API_KEY not set or OpenAI provider not active"))?;
@@ -2215,7 +2385,7 @@ impl VoiceEngine {
         }
 
         let voice_name = self.resolve_openai_voice(voice_override);
-        let resp = self
+        let send_fut = self
             .http
             .post("https://api.openai.com/v1/audio/speech")
             .bearer_auth(key)
@@ -2225,9 +2395,16 @@ impl VoiceEngine {
                 input: text,
                 response_format: "pcm",
             })
-            .send()
-            .await
-            .context("failed connecting to OpenAI PCM TTS API")?;
+            .send();
+
+        let resp = tokio::select! {
+            biased;
+            ev = barge_rx.recv() => {
+                self.emit_barge_in_duck_and_notify(None, ev.ok(), tx).await;
+                return Ok(());
+            }
+            res = send_fut => res.context("failed connecting to OpenAI PCM TTS API")?,
+        };
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -2240,8 +2417,34 @@ impl VoiceEngine {
 
         let mut stream = resp.bytes_stream();
         let mut leftover: Option<u8> = None;
-        while let Some(chunk_res) = stream.next().await {
-            let chunk = chunk_res?;
+        let mut last_tail: Vec<u8> = Vec::new();
+        loop {
+            if self.is_barge_in_triggered() {
+                self.emit_barge_in_duck_and_notify(
+                    (!last_tail.is_empty()).then_some(last_tail.as_slice()),
+                    None,
+                    tx,
+                )
+                .await;
+                break;
+            }
+            let chunk = tokio::select! {
+                biased;
+                ev = barge_rx.recv() => {
+                    self.emit_barge_in_duck_and_notify(
+                        (!last_tail.is_empty()).then_some(last_tail.as_slice()),
+                        ev.ok(),
+                        tx,
+                    )
+                    .await;
+                    break;
+                }
+                next_item = stream.next() => match next_item {
+                    Some(Ok(c)) => c,
+                    Some(Err(e)) => return Err(e.into()),
+                    None => break,
+                }
+            };
             if chunk.is_empty() {
                 continue;
             }
@@ -2255,7 +2458,24 @@ impl VoiceEngine {
                 leftover = Some(merged.split_off(merged.len() - 1)[0]);
             }
             if !merged.is_empty() {
-                if tx.send(Ok(Self::frame_packet(2, &merged))).await.is_err() {
+                if self.is_barge_in_triggered() {
+                    self.emit_barge_in_duck_and_notify(Some(&merged), None, tx).await;
+                    break;
+                }
+                let tail_start = merged.len().saturating_sub(960);
+                let tail_aligned = tail_start - (tail_start % 2);
+                last_tail.clear();
+                last_tail.extend_from_slice(&merged[tail_aligned..]);
+
+                let send_ok = tokio::select! {
+                    biased;
+                    ev = barge_rx.recv() => {
+                        self.emit_barge_in_duck_and_notify(Some(&merged), ev.ok(), tx).await;
+                        return Ok(());
+                    }
+                    res = tx.send(Ok(Self::frame_packet(2, &merged))) => res.is_ok(),
+                };
+                if !send_ok {
                     break;
                 }
             }
@@ -2263,35 +2483,105 @@ impl VoiceEngine {
         Ok(())
     }
 
+    /// Stream raw 24kHz PCM16LE bytes in 40ms (1920-byte) frames while watching the barge-in signal.
+    /// Returns `true` if aborted early due to barge-in.
+    async fn stream_pcm_chunks_with_barge_in(
+        &self,
+        pcm: &[u8],
+        tx: &tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>,
+        barge_rx: &mut broadcast::Receiver<BargeInEvent>,
+        pace_chunk_ms: Option<u64>,
+    ) -> bool {
+        // 1920 bytes = 960 samples = 40ms at 24kHz 16-bit mono PCM (well under 150ms barge-in budget)
+        const CHUNK_BYTES: usize = 1920;
+        for chunk in pcm.chunks(CHUNK_BYTES) {
+            if self.is_barge_in_triggered() {
+                let ev = barge_rx.try_recv().ok();
+                self.emit_barge_in_duck_and_notify(Some(chunk), ev, tx).await;
+                return true;
+            }
+            if let Ok(ev) = barge_rx.try_recv() {
+                self.emit_barge_in_duck_and_notify(Some(chunk), Some(ev), tx).await;
+                return true;
+            }
+            let sent = tokio::select! {
+                biased;
+                ev = barge_rx.recv() => {
+                    self.emit_barge_in_duck_and_notify(Some(chunk), ev.ok(), tx).await;
+                    return true;
+                }
+                res = tx.send(Ok(Self::frame_packet(2, chunk))) => res.is_ok(),
+            };
+            if !sent {
+                return false;
+            }
+            if let Some(ms) = pace_chunk_ms.filter(|&m| m > 0) {
+                tokio::select! {
+                    biased;
+                    ev = barge_rx.recv() => {
+                        self.emit_barge_in_duck_and_notify(Some(chunk), ev.ok(), tx).await;
+                        return true;
+                    }
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(ms)) => {}
+                }
+            }
+        }
+        false
+    }
+
     /// Stream an already-generated agent reply sentence-by-sentence as 24kHz PCM audio frames.
+    /// Returns `true` if aborted early due to VAD barge-in.
     async fn stream_local_tts_pcm(
         &self,
         sentence: &str,
         tx: &tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>,
-    ) {
-        let pcm_res = match self.synthesize_kokoro_pcm(sentence).await {
-            Ok(pcm) => Ok(pcm),
-            Err(kokoro_err) => {
-                warn!(error = %kokoro_err, "warm Kokoro-82M worker failed; falling back to CLI WAV TTS");
-                self.synthesize_reply_wav(sentence).await.map(|wav| {
-                    if wav.len() > 44 && &wav[0..4] == b"RIFF" {
-                        wav[44..].to_vec()
-                    } else {
-                        wav
-                    }
-                })
+    ) -> bool {
+        self.stream_local_tts_pcm_paced(sentence, tx, None).await
+    }
+
+    async fn stream_local_tts_pcm_paced(
+        &self,
+        sentence: &str,
+        tx: &tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>,
+        pace_chunk_ms: Option<u64>,
+    ) -> bool {
+        if self.is_barge_in_triggered() {
+            return true;
+        }
+        let mut barge_rx = self.subscribe_barge_in();
+        let synth_fut = async {
+            match self.synthesize_kokoro_pcm(sentence).await {
+                Ok(pcm) => Ok(pcm),
+                Err(kokoro_err) => {
+                    warn!(error = %kokoro_err, "warm Kokoro-82M worker failed; falling back to CLI WAV TTS");
+                    self.synthesize_reply_wav(sentence).await.map(|wav| {
+                        if wav.len() > 44 && &wav[0..4] == b"RIFF" {
+                            wav[44..].to_vec()
+                        } else {
+                            wav
+                        }
+                    })
+                }
             }
         };
+
+        let pcm_res = tokio::select! {
+            biased;
+            ev = barge_rx.recv() => {
+                self.emit_barge_in_duck_and_notify(None, ev.ok(), tx).await;
+                return true;
+            }
+            res = synth_fut => res,
+        };
+
         match pcm_res {
             Ok(pcm) => {
-                for chunk in pcm.chunks(8192) {
-                    if tx.send(Ok(Self::frame_packet(2, chunk))).await.is_err() {
-                        break;
-                    }
-                }
+                self.stream_pcm_chunks_with_barge_in(&pcm, tx, &mut barge_rx, pace_chunk_ms)
+                    .await
             }
             Err(e) => {
                 warn!(error = %e, "local TTS synthesis failed for sentence");
+                false
             }
         }
     }
@@ -2303,6 +2593,19 @@ impl VoiceEngine {
         voice_override: Option<&str>,
         tx: &tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>,
     ) -> Result<()> {
+        self.stream_text_reply_pcm_with_pacing(transcript, reply_text, voice_override, tx, None)
+            .await
+    }
+
+    pub async fn stream_text_reply_pcm_with_pacing(
+        &self,
+        transcript: &str,
+        reply_text: &str,
+        voice_override: Option<&str>,
+        tx: &tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>,
+        pace_chunk_ms: Option<u64>,
+    ) -> Result<()> {
+        let _tts_guard = self.begin_tts_playback();
         let meta = serde_json::json!({"type":"transcript","text":transcript}).to_string();
         let _ = tx.send(Ok(Self::frame_packet(1, meta.as_bytes()))).await;
 
@@ -2317,9 +2620,11 @@ impl VoiceEngine {
             sentences
         };
 
-        let mut use_local_fallback = self.active_openai_key().is_none();
+        let mut use_local_fallback = self.active_openai_key().is_none() || pace_chunk_ms.is_some();
+        let mut interrupted = false;
         for sentence in chunks {
-            if tx.is_closed() {
+            if tx.is_closed() || self.is_barge_in_triggered() {
+                interrupted = self.is_barge_in_triggered();
                 break;
             }
             let delta = serde_json::json!({"type":"sentence","text":sentence}).to_string();
@@ -2330,15 +2635,46 @@ impl VoiceEngine {
                 if let Err(e) = self.stream_openai_pcm(&sentence, voice_override, tx).await {
                     warn!(error = %e, "streaming OpenAI PCM TTS failed for agent sentence; falling back to local Kokoro-82M");
                     use_local_fallback = true;
-                    self.stream_local_tts_pcm(&sentence, tx).await;
+                    if self
+                        .stream_local_tts_pcm_paced(&sentence, tx, pace_chunk_ms)
+                        .await
+                    {
+                        interrupted = true;
+                        break;
+                    }
                 }
-            } else {
-                self.stream_local_tts_pcm(&sentence, tx).await;
+            } else if self
+                .stream_local_tts_pcm_paced(&sentence, tx, pace_chunk_ms)
+                .await
+            {
+                interrupted = true;
+                break;
+            }
+            if self.is_barge_in_triggered() {
+                interrupted = true;
+                break;
             }
         }
 
         self.archive_turn(transcript, reply_text);
-        let done = serde_json::json!({"type":"done","transcript":transcript,"reply":reply_text}).to_string();
+        let done = if interrupted {
+            let decision = self.current_duck_decision(None);
+            serde_json::json!({
+                "type": "done",
+                "transcript": transcript,
+                "reply": reply_text,
+                "interrupted": true,
+                "ducking_db": decision.ducking_db
+            })
+        } else {
+            serde_json::json!({
+                "type": "done",
+                "transcript": transcript,
+                "reply": reply_text,
+                "interrupted": false
+            })
+        }
+        .to_string();
         let _ = tx.send(Ok(Self::frame_packet(3, done.as_bytes()))).await;
         Ok(())
     }
@@ -2356,13 +2692,7 @@ impl VoiceEngine {
             .ok_or_else(|| anyhow!("OpenAI provider not active or OPENAI_API_KEY not configured"))?;
 
         let voice_name = self.resolve_openai_voice(voice_override);
-        let owned_instructions;
-        let instructions = if let Some(over) = instructions_override {
-            over
-        } else {
-            owned_instructions = self.system_prompt_with_listening();
-            owned_instructions.as_str()
-        };
+        let instructions = instructions_override.map(|s| s.to_string()).unwrap_or_else(|| self.system_prompt_with_listening());
         let mut session = serde_json::json!({
             "type": "realtime",
             "model": "gpt-realtime",
@@ -2472,6 +2802,71 @@ mod tests {
             reqwest::StatusCode::INTERNAL_SERVER_ERROR,
             "transient backend failure"
         ));
+    }
+
+    #[tokio::test]
+    async fn barge_in_aborts_pcm_stream_within_150ms_with_adaptive_duck() {
+        let dir = std::env::temp_dir().join(format!("fieldlog_barge_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = std::sync::Arc::new(VoiceEngine::from_env(&dir));
+        let router = crate::audio_routing::new_shared_audio_router();
+        engine.attach_audio_router(std::sync::Arc::clone(&router));
+
+        // 2 seconds of 24kHz 16-bit mono PCM (96000 bytes)
+        let mut pcm = Vec::with_capacity(96000);
+        for _ in 0..48000 {
+            pcm.extend_from_slice(&12000_i16.to_le_bytes());
+        }
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+        let eng_stream = std::sync::Arc::clone(&engine);
+        let stream_task = tokio::spawn(async move {
+            let _guard = eng_stream.begin_tts_playback();
+            let mut barge_rx = eng_stream.subscribe_barge_in();
+            eng_stream
+                .stream_pcm_chunks_with_barge_in(&pcm, &tx, &mut barge_rx, Some(25))
+                .await
+        });
+
+        // Wait for at least 2 PCM chunks to arrive before firing barge-in
+        let mut pre_chunks = 0usize;
+        while pre_chunks < 2 {
+            let pkt = rx.recv().await.expect("expected initial PCM packet").unwrap();
+            if pkt[0] == 2 {
+                pre_chunks += 1;
+            }
+        }
+
+        let t_inject = std::time::Instant::now();
+        let decision = engine.trigger_barge_in(0.85).expect("expected AdaptiveDecision");
+        assert!(decision.ducking_db < 0.0, "expected negative ducking_db");
+
+        let mut saw_barge_in_meta = false;
+        let mut post_chunks = 0usize;
+        while let Some(Ok(pkt)) = rx.recv().await {
+            if pkt[0] == 1 {
+                let payload = &pkt[5..];
+                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(payload) {
+                    if v.get("type").and_then(|t| t.as_str()) == Some("barge_in") {
+                        saw_barge_in_meta = true;
+                        assert!(v["ducking_db"].as_f64().unwrap_or(0.0) < 0.0);
+                    }
+                }
+            } else if pkt[0] == 2 {
+                post_chunks += 1;
+            }
+        }
+        let elapsed_ms = t_inject.elapsed().as_millis();
+        let aborted = stream_task.await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(aborted, "expected stream_pcm_chunks_with_barge_in to abort on barge-in");
+        assert!(saw_barge_in_meta, "expected barge_in metadata event");
+        assert!(post_chunks <= 2, "expected at most duck-fade tail after barge-in, got {post_chunks}");
+        assert!(
+            elapsed_ms < 150,
+            "expected TTS halt within 150ms of barge-in, took {elapsed_ms}ms"
+        );
     }
 }
 

@@ -469,6 +469,9 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
+    let audio_router = new_shared_audio_router();
+    voice.attach_audio_router(Arc::clone(&audio_router));
+
     let state = Arc::new(AppState {
         store,
         voice,
@@ -486,10 +489,10 @@ async fn main() -> anyhow::Result<()> {
         is_cloud_server,
         audio_router: new_shared_audio_router(),
         listening,
-        plugins,
-        permission_gate,
         telemetry,
         skydive,
+        plugins,
+        permission_gate,
         streamclip,
     });
 
@@ -700,6 +703,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/peers/{node_id}/respond", post(local_peer_respond))
         .route("/api/voice/turn", post(voice_turn))
         .route("/api/voice/turn/stream", post(voice_turn_stream))
+        .route("/api/voice/tts/stream", post(voice_tts_stream))
         .route("/api/voice/transcribe-caller", post(voice_transcribe_caller))
         .route("/api/voice/realtime-session", post(voice_realtime_session))
         .route("/api/voice/xai-ws", get(voice_xai_ws))
@@ -3311,6 +3315,56 @@ async fn voice_turn_stream(
     Ok(resp)
 }
 
+#[derive(Deserialize)]
+struct VoiceTtsStreamReq {
+    text: String,
+    #[serde(default)]
+    transcript: Option<String>,
+    #[serde(default)]
+    voice: Option<String>,
+    #[serde(default)]
+    pace_realtime: bool,
+}
+
+async fn voice_tts_stream(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<VoiceTtsStreamReq>,
+) -> Result<Response, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let text = req.text.trim().to_string();
+    if text.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "empty text".to_string()));
+    }
+    let transcript = req.transcript.unwrap_or_default();
+    let pace_ms = if req.pace_realtime { Some(40u64) } else { None };
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(32);
+    let state_clone = Arc::clone(&state);
+    let voice_opt = req.voice;
+    tokio::spawn(async move {
+        if let Err(e) = state_clone
+            .voice
+            .stream_text_reply_pcm_with_pacing(&transcript, &text, voice_opt.as_deref(), &tx, pace_ms)
+            .await
+        {
+            tracing::warn!(error = %e, "streaming scripted TTS failed");
+        }
+    });
+
+    let byte_stream = stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    });
+
+    let resp = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header("X-FieldLog-Audio-Format", "pcm_s16le_24000_mono")
+        .body(Body::from_stream(byte_stream))
+        .map_err(internal_err)?;
+    Ok(resp)
+}
+
 async fn voice_realtime_session(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -3718,10 +3772,22 @@ async fn voice_vad(
             info!(bytes = body.len(), rms, peak, prob, "voice vad sample");
         }
     }
+    let mut barge_in_triggered = false;
+    let mut ducking_db = 0.0f64;
+    if prob >= 0.45 && state.voice.is_tts_active() {
+        let decision = state.voice.trigger_barge_in(prob);
+        barge_in_triggered = true;
+        if let Some(d) = decision {
+            ducking_db = d.ducking_db;
+        }
+        info!(prob, ducking_db, "VAD barge-in triggered mid-TTS");
+    }
     Json(serde_json::json!({
         "prob": prob,
         "speech": prob >= 0.45,
-        "duck": prob >= 0.62
+        "duck": prob >= 0.62,
+        "barge_in_triggered": barge_in_triggered,
+        "ducking_db": ducking_db
     }))
 }
 
@@ -3751,6 +3817,7 @@ async fn voice_vad_reset(
         );
     }
     state.vad.reset().await;
+    state.voice.reset_barge_in();
     StatusCode::NO_CONTENT
 }
 
@@ -4604,6 +4671,8 @@ mod plugin_tool_api_tests {
         let telemetry = Arc::new(telemetry::Telemetry::open(tmp));
         let skydive = Arc::new(skydive::service::SkydiveService::open(tmp, false));
         let streamclip = Arc::new(StreamClipService::open(tmp, tmp));
+        let audio_router = new_shared_audio_router();
+        voice.attach_audio_router(Arc::clone(&audio_router));
         Arc::new(AppState {
             store,
             voice,
@@ -4619,14 +4688,14 @@ mod plugin_tool_api_tests {
             local_token: None,
             public_url: "http://127.0.0.1:8787".to_string(),
             is_cloud_server: false,
-            audio_router: new_shared_audio_router(),
+            audio_router,
             listening,
             telemetry,
             skydive,
             plugins,
             permission_gate,
             streamclip,
-        }))
+        })
     }
 
     #[tokio::test]
