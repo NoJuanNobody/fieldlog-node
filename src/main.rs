@@ -3,6 +3,7 @@ mod audio_routing;
 mod auth;
 mod continuity;
 mod identity;
+mod listening_context;
 mod pair_invite;
 mod proc_supervisor;
 mod permission_gate;
@@ -48,6 +49,9 @@ use axum::{
 };
 use futures_util::{stream, SinkExt, StreamExt};
 use identity::NodeIdentity;
+use listening_context::{
+    IngestResult, ListeningContext, ListeningIngestReq, ListeningSettingsPatch, ListeningSource,
+};
 use pair_invite::{
     canonical_invite_bytes, canonical_turn_bytes, format_short_code, mint_turn_credentials,
     verify_pair_invite_record, CreatePairInviteReq, PairInviteRecord, PairInviteStore,
@@ -98,11 +102,12 @@ struct AppState {
     public_url: String,
     is_cloud_server: bool,
     audio_router: SharedAudioRouter,
+    listening: Arc<ListeningContext>,
+    telemetry: Arc<telemetry::Telemetry>,
+    skydive: Arc<skydive::service::SkydiveService>,
     plugins: Arc<PluginManager>,
     #[allow(dead_code)]
     permission_gate: Arc<PermissionGate>,
-    telemetry: Arc<telemetry::Telemetry>,
-    skydive: Arc<skydive::service::SkydiveService>,
     streamclip: Arc<StreamClipService>,
 }
 
@@ -410,12 +415,19 @@ async fn main() -> anyhow::Result<()> {
         });
     let shell = Arc::new(ShellManager::new(workspace_root));
     let continuity = Arc::new(ContinuityStore::new(&data_dir));
+    let plugins = Arc::new(PluginManager::load(&data_dir));
+    let permission_gate = Arc::new(PermissionGate::new(&data_dir));
     let agent = AgentHarness::from_env(
         &data_dir,
         Arc::clone(&store),
         Arc::clone(&shell),
         Arc::clone(&continuity),
-    );
+    )
+    .with_plugins(Arc::clone(&plugins))
+    .with_permission_gate(Arc::clone(&permission_gate));
+    let listening = Arc::new(ListeningContext::open(&data_dir));
+    agent.attach_listening_context(Arc::clone(&listening));
+    voice.attach_listening_context(Arc::clone(&listening));
     let social = SocialPublisher::from_env();
     let http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
@@ -433,8 +445,6 @@ async fn main() -> anyhow::Result<()> {
     );
 
     let _processes = proc_supervisor::ProcessSupervisor::init_global(&data_dir);
-    let plugins = Arc::new(PluginManager::load(&data_dir));
-    let permission_gate = Arc::new(PermissionGate::new(&data_dir));
 
     // Local-first telemetry: OFF unless opted in (dashboard toggle or
     // FIELDLOG_TELEMETRY=local); FIELDLOG_TELEMETRY=off is a kill switch.
@@ -475,12 +485,44 @@ async fn main() -> anyhow::Result<()> {
         public_url: public_url.clone(),
         is_cloud_server,
         audio_router: new_shared_audio_router(),
-        plugins: plugins,
-        permission_gate: permission_gate,
+        listening,
+        plugins,
+        permission_gate,
         telemetry,
         skydive,
         streamclip,
     });
+
+    // Bridge plugin_panel agent events to local_events_sse so server-side agent tool calls
+    // immediately open/close plugin UI panels in the zero-text UI.
+    {
+        let bridge_state = Arc::clone(&state);
+        tokio::spawn(async move {
+            let (_, mut rx) = bridge_state.agent.subscribe_work().await;
+            while let Ok(ev) = rx.recv().await {
+                if ev.kind == "plugin_panel" {
+                    if let Some(name) = ev.title.strip_prefix("open:") {
+                        bridge_state.signal.emit_local_event(
+                            "plugin_panel",
+                            serde_json::json!({
+                                "action": "open",
+                                "name": name,
+                                "url": ev.detail,
+                            }),
+                        );
+                    } else if ev.title == "close" {
+                        bridge_state.signal.emit_local_event(
+                            "plugin_panel",
+                            serde_json::json!({
+                                "action": "close",
+                                "name": if ev.detail.is_empty() { serde_json::Value::Null } else { serde_json::Value::String(ev.detail) },
+                            }),
+                        );
+                    }
+                }
+            }
+        });
+    }
 
     // Local Mac node: spawn single authoritative background signal poller (eliminates duplicate-pane mailbox stealing)
     if !is_cloud_server {
@@ -621,6 +663,14 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/agent/tools", get(agent_tools_list))
         .route("/api/agent/tool", post(agent_exec_tool))
         .route("/api/agent/realtime-log", post(agent_realtime_log))
+        .route(
+            "/api/agent/listening-context",
+            get(listening_context_get).post(listening_context_ingest),
+        )
+        .route(
+            "/api/agent/listening-context/settings",
+            get(listening_context_settings_get).post(listening_context_settings_set),
+        )
         .route("/api/agent/memory", get(agent_memory_list).post(agent_memory_upsert))
         .route("/api/agent/memory/{key}", delete(agent_memory_delete))
         .route("/api/llm/config", get(get_llm_config).post(set_llm_config))
@@ -2223,6 +2273,55 @@ async fn agent_realtime_log(
     Ok(Json(run))
 }
 
+async fn listening_context_get(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(state.listening.snapshot())
+}
+
+async fn listening_context_settings_get(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(state.listening.settings())
+}
+
+async fn listening_context_settings_set(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<ListeningSettingsPatch>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    Ok(Json(state.listening.update_settings(req)))
+}
+
+async fn listening_context_ingest(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<ListeningIngestReq>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let source_raw = req.source.as_deref().unwrap_or("system");
+    if matches!(source_raw.trim().to_ascii_lowercase().as_str(), "tts" | "assistant" | "ai") {
+        state.listening.remember_assistant_speech(&req.text);
+        return Ok(Json(serde_json::json!({
+            "accepted": false,
+            "result": "TtsRemembered",
+            "snapshot": state.listening.snapshot(),
+        })));
+    }
+    let source = ListeningSource::parse(source_raw);
+    let result = state.listening.ingest(source, &req.text);
+    let accepted = result == IngestResult::Accepted;
+    if accepted {
+        info!(
+            source = ?source,
+            chars = req.text.trim().len(),
+            "listening context ingested"
+        );
+    }
+    Ok(Json(serde_json::json!({
+        "accepted": accepted,
+        "result": format!("{:?}", result),
+        "snapshot": state.listening.snapshot(),
+    })))
+}
+
 async fn agent_memory_list(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(state.agent.list_memories().await)
 }
@@ -3219,9 +3318,15 @@ async fn voice_realtime_session(
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     state.auth.require_auth(&headers)?;
     let (instructions, tools) = if state.agent.is_enabled() {
+        let mut prompt = state.agent.system_prompt_with_context().await;
+        let block = state.listening.prompt_block();
+        if !block.is_empty() && !prompt.contains("[System Audio / Listening]") && !prompt.contains("[Music / Listening]") && !prompt.contains("[Caller / Listening]") {
+            prompt.push_str("\n\n");
+            prompt.push_str(&block);
+        }
         (
-            Some(state.agent.system_prompt_with_context().await),
-            Some(AgentHarness::realtime_tool_definitions()),
+            Some(prompt),
+            Some(state.agent.realtime_tools()),
         )
     } else {
         (None, None)
@@ -3257,7 +3362,7 @@ async fn voice_xai_ws(
         .ok_or_else(|| (StatusCode::BAD_REQUEST, "XAI_API_KEY not configured".to_string()))?;
     let xai_voice = map_xai_voice(q.voice.as_deref());
     let instructions = state.agent.system_prompt_with_context().await;
-    let tools = AgentHarness::realtime_tool_definitions();
+    let tools = state.agent.realtime_tools();
     Ok(ws.on_upgrade(move |socket| {
         handle_xai_voice_bridge(socket, api_key, xai_voice, instructions, tools)
     }))
@@ -3535,9 +3640,16 @@ async fn reset_conversation(state: &AppState) {
     state.vad.reset().await;
 }
 
+#[derive(Deserialize)]
+struct CallerTranscribeQuery {
+    #[serde(default)]
+    source: Option<String>,
+}
+
 async fn voice_transcribe_caller(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    Query(q): Query<CallerTranscribeQuery>,
     body: Bytes,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
     state.auth.require_auth(&headers)?;
@@ -3550,11 +3662,36 @@ async fn voice_transcribe_caller(
         .await
         .map_err(internal_err)?;
     let trimmed = text.trim().to_string();
+    let source = ListeningSource::parse(q.source.as_deref().unwrap_or("system"));
+    let mut listening_accepted = false;
     if !trimmed.is_empty() {
-        state.voice.record_caller_transcript(&trimmed);
-        info!(caller_transcript = %trimmed, "live caller utterance transcribed");
+        if source == ListeningSource::Caller {
+            state.voice.record_caller_transcript(&trimmed);
+        } else {
+            let archive_label = match source {
+                ListeningSource::Music => format!("[Music] {}", trimmed),
+                _ => format!("[System Audio] {}", trimmed),
+            };
+            state.voice.record_caller_transcript_labeled(&archive_label);
+        }
+        listening_accepted = state.listening.ingest(source, &trimmed) == IngestResult::Accepted;
+        info!(
+            caller_transcript = %trimmed,
+            source = ?source,
+            listening_accepted,
+            "live system/caller utterance transcribed"
+        );
     }
-    Ok(Json(serde_json::json!({ "text": trimmed, "speaker": "caller" })))
+    Ok(Json(serde_json::json!({
+        "text": trimmed,
+        "speaker": match source {
+            ListeningSource::Music => "music",
+            ListeningSource::Caller => "caller",
+            _ => "system",
+        },
+        "listening_accepted": listening_accepted,
+        "listening_context": state.listening.prompt_block(),
+    })))
 }
 
 async fn voice_vad(
@@ -4456,6 +4593,9 @@ mod plugin_tool_api_tests {
         )
         .with_plugins(Arc::clone(&plugins))
         .with_permission_gate(Arc::clone(&permission_gate));
+        let listening = Arc::new(ListeningContext::open(tmp));
+        agent.attach_listening_context(Arc::clone(&listening));
+        voice.attach_listening_context(Arc::clone(&listening));
         let signal = SignalHub::new(tmp, identity, None);
         let pair_invites = PairInviteStore::open(tmp);
         let social = SocialPublisher::from_env();
@@ -4480,12 +4620,13 @@ mod plugin_tool_api_tests {
             public_url: "http://127.0.0.1:8787".to_string(),
             is_cloud_server: false,
             audio_router: new_shared_audio_router(),
-            plugins,
-            permission_gate,
+            listening,
             telemetry,
             skydive,
+            plugins,
+            permission_gate,
             streamclip,
-        })
+        }))
     }
 
     #[tokio::test]

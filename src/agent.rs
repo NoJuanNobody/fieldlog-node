@@ -1,5 +1,6 @@
 use crate::agy_watchdog;
 use crate::continuity::ContinuityStore;
+use crate::listening_context::ListeningContext;
 use crate::permission_gate::{PermissionDeniedError, PermissionGate, PluginAccessError};
 use crate::plugins::{PluginManager, PluginUiError};
 use crate::proc_supervisor::{ProcessCategory, ProcessSupervisor};
@@ -187,6 +188,7 @@ pub struct AgentHarness {
     gh_bin: String,
     rg_bin: String,
     context_palace_bin: String,
+    listening: RwLock<Option<Arc<ListeningContext>>>,
     plugin_tools: RwLock<Vec<RegisteredPluginTool>>,
     permission_gate: Arc<PermissionGate>,
 }
@@ -368,9 +370,14 @@ impl AgentHarness {
             gh_bin,
             rg_bin,
             context_palace_bin,
+            listening: RwLock::new(None),
             plugin_tools: RwLock::new(Vec::new()),
             permission_gate: Arc::new(PermissionGate::new(data_dir)),
         }
+    }
+
+    pub fn attach_listening_context(&self, listening: Arc<ListeningContext>) {
+        *self.listening.write().unwrap() = Some(listening);
     }
 
     pub fn with_plugins(mut self, plugins: Arc<PluginManager>) -> Self {
@@ -829,6 +836,13 @@ impl AgentHarness {
             prompt.push_str("\nPaused Interruption Checkpoints (user can resume any of these):");
             for cp in paused {
                 prompt.push_str(&format!("\n- [{}] {} ({}): {}", cp.id, cp.title, cp.status, cp.summary));
+            }
+        }
+        if let Some(listening) = self.listening.read().unwrap().clone() {
+            let block = listening.prompt_block();
+            if !block.is_empty() {
+                prompt.push_str("\n\n");
+                prompt.push_str(&block);
             }
         }
         prompt
