@@ -2509,6 +2509,31 @@
     let activeScheduledSources = [];
     let activeAudioSource = null;
     let aiGainNode = null;
+    let aiLimiterNode = null;
+
+    function ensureAiGainNode() {
+      if (!audioCtx) return null;
+      if (!aiGainNode || aiGainNode.context !== audioCtx) {
+        aiGainNode = audioCtx.createGain();
+        aiGainNode.gain.setValueAtTime(getVoiceBoostGain(), audioCtx.currentTime);
+        aiLimiterNode = audioCtx.createDynamicsCompressor();
+        aiLimiterNode.threshold.setValueAtTime(-3, audioCtx.currentTime);
+        aiLimiterNode.knee.setValueAtTime(6, audioCtx.currentTime);
+        aiLimiterNode.ratio.setValueAtTime(12, audioCtx.currentTime);
+        aiLimiterNode.attack.setValueAtTime(0.003, audioCtx.currentTime);
+        aiLimiterNode.release.setValueAtTime(0.12, audioCtx.currentTime);
+        aiGainNode.connect(aiLimiterNode);
+        aiLimiterNode.connect(audioCtx.destination);
+      } else {
+        const t = audioCtx.currentTime;
+        aiGainNode.gain.cancelScheduledValues(t);
+        aiGainNode.gain.setTargetAtTime(getVoiceBoostGain(), t, 0.02);
+      }
+      if (typeof callAudioDest !== 'undefined' && callAudioDest && aiLimiterNode) {
+        try { aiLimiterNode.connect(callAudioDest); } catch (_) {}
+      }
+      return aiGainNode;
+    }
 
     function cancelActiveVoicePlayback() {
       voiceTurnEpoch += 1;
@@ -2525,9 +2550,14 @@
         try { activeAudioSource.onended = null; activeAudioSource.stop(); } catch (_) {}
         activeAudioSource = null;
       }
-      if (aiGainNode) {
-        try { aiGainNode.disconnect(); } catch (_) {}
-        aiGainNode = null;
+      if (aiGainNode && audioCtx) {
+        const t = audioCtx.currentTime;
+        try {
+          aiGainNode.gain.cancelScheduledValues(t);
+          aiGainNode.gain.setValueAtTime(aiGainNode.gain.value, t);
+          aiGainNode.gain.linearRampToValueAtTime(0.0, t + 0.02);
+          aiGainNode.gain.setTargetAtTime(getVoiceBoostGain(), t + 0.03, 0.02);
+        } catch (_) {}
       }
     }
     let vadRaf = null;
@@ -2871,13 +2901,25 @@
     async function switchAudioOutput(deviceId) {
       selectedAudioOutputId = deviceId || '';
       try { localStorage.setItem('fieldlog_audio_output', selectedAudioOutputId); } catch (_) {}
-      if (realtimeAudioEl && typeof realtimeAudioEl.setSinkId === 'function' && deviceId) {
-        try {
-          await realtimeAudioEl.setSinkId(deviceId);
-          showAgentHud('Audio output switched', false, 1800);
-        } catch (err) {
-          showAgentHud(`Output switch failed: ${err.message}`, true, 2400);
+      if (deviceId) {
+        let switched = false;
+        if (audioCtx && typeof audioCtx.setSinkId === 'function') {
+          try {
+            await audioCtx.setSinkId(deviceId);
+            switched = true;
+          } catch (err) {
+            showAgentHud(`Output switch failed: ${err.message}`, true, 2400);
+          }
         }
+        if (realtimeAudioEl && typeof realtimeAudioEl.setSinkId === 'function') {
+          try {
+            await realtimeAudioEl.setSinkId(deviceId);
+            switched = true;
+          } catch (err) {
+            if (!switched) showAgentHud(`Output switch failed: ${err.message}`, true, 2400);
+          }
+        }
+        if (switched) showAgentHud('Audio output switched', false, 1800);
       }
       renderMixerPopover();
     }
@@ -2994,7 +3036,13 @@
       return mixerCfg.voiceName || 'coral';
     }
 
+    let realtimeSourceNode = null;
     let realtimeGainNode = null;
+    let realtimeLimiterNode = null;
+
+    const mixerSyncChannel = (typeof BroadcastChannel !== 'undefined')
+      ? new BroadcastChannel('fieldlog_mixer_sync')
+      : null;
 
     function getVoiceBoostGain() {
       const v = Number(mixerCfg.voiceBoost);
@@ -3003,6 +3051,7 @@
 
     function saveMixerCfg() {
       try { localStorage.setItem('fieldlog_mixer_cfg', JSON.stringify(mixerCfg)); } catch (_) {}
+      try { mixerSyncChannel?.postMessage({ type: 'mixer_cfg_updated', cfg: mixerCfg }); } catch (_) {}
       applyLiveMixerGains();
     }
 
@@ -3110,12 +3159,43 @@
       }
       if (audioCtx) {
         const at = audioCtx.currentTime;
-        if (aiGainNode) aiGainNode.gain.setTargetAtTime(vb, at, 0.02);
-      }
-      if (realtimeAudioEl) {
-        realtimeAudioEl.volume = Math.max(0.2, Math.min(1.0, vb / 1.7));
+        if (aiGainNode) {
+          aiGainNode.gain.cancelScheduledValues(at);
+          aiGainNode.gain.setTargetAtTime(vb, at, 0.02);
+        }
+        if (realtimeGainNode) {
+          realtimeGainNode.gain.cancelScheduledValues(at);
+          realtimeGainNode.gain.setTargetAtTime(vb, at, 0.02);
+        }
       }
     }
+
+    function syncMixerCfgFromExternal(nextCfg) {
+      if (!nextCfg || typeof nextCfg !== 'object') return;
+      Object.assign(mixerCfg, nextCfg);
+      applyLiveMixerGains();
+      if (typeof renderMixerPopover === 'function' && mixerPopover && mixerPopover.classList.contains('open')) {
+        renderMixerPopover();
+      }
+    }
+
+    window.applyLiveMixerGains = applyLiveMixerGains;
+    window.syncMixerCfgFromExternal = syncMixerCfgFromExternal;
+
+    if (mixerSyncChannel) {
+      mixerSyncChannel.addEventListener('message', (ev) => {
+        if (ev.data && ev.data.type === 'mixer_cfg_updated' && ev.data.cfg) {
+          syncMixerCfgFromExternal(ev.data.cfg);
+        }
+      });
+    }
+    window.addEventListener('storage', (ev) => {
+      if (ev.key === 'fieldlog_mixer_cfg' && ev.newValue) {
+        try {
+          syncMixerCfgFromExternal(JSON.parse(ev.newValue));
+        } catch (_) {}
+      }
+    });
 
     function saveDisabledInputs() {
       try {
@@ -4809,19 +4889,7 @@
         await ensureAudioCtx();
         if (myEpoch !== voiceTurnEpoch || !voiceSessionActive) return;
 
-        aiGainNode = audioCtx.createGain();
-        aiGainNode.gain.setValueAtTime(getVoiceBoostGain(), audioCtx.currentTime);
-        const aiLimiter = audioCtx.createDynamicsCompressor();
-        aiLimiter.threshold.setValueAtTime(-3, audioCtx.currentTime);
-        aiLimiter.knee.setValueAtTime(6, audioCtx.currentTime);
-        aiLimiter.ratio.setValueAtTime(12, audioCtx.currentTime);
-        aiLimiter.attack.setValueAtTime(0.003, audioCtx.currentTime);
-        aiLimiter.release.setValueAtTime(0.12, audioCtx.currentTime);
-        aiGainNode.connect(aiLimiter);
-        aiLimiter.connect(audioCtx.destination);
-        if (typeof callAudioDest !== 'undefined' && callAudioDest) {
-          try { aiLimiter.connect(callAudioDest); } catch (_) {}
-        }
+        ensureAiGainNode();
 
         let nextPlayTime = 0;
         let startedSpeaking = false;
@@ -4846,9 +4914,12 @@
           stopVad();
           activeAudioSource = null;
           if (activeVoiceStreamAbort === activeStreamAbort) activeVoiceStreamAbort = null;
-          if (aiGainNode) {
-            try { aiGainNode.disconnect(); } catch (_) {}
-            aiGainNode = null;
+          if (aiGainNode && audioCtx) {
+            const t = audioCtx.currentTime;
+            try {
+              aiGainNode.gain.cancelScheduledValues(t);
+              aiGainNode.gain.setTargetAtTime(getVoiceBoostGain(), t, 0.02);
+            } catch (_) {}
           }
           if (voiceSessionActive) {
             setTimeout(() => {
@@ -5301,19 +5372,50 @@
 
       const pc = new RTCPeerConnection();
       realtimePc = pc;
-      // Play remote WebRTC audio directly via <audio> (NOT AudioContext) so WebKit/browser
-      // hardware AEC receives the far-end reference signal and cancels speaker echo.
+      // Route remote WebRTC audio through a Web Audio GainNode (so Voice Boost > 1.0x works)
+      // while keeping a muted <audio> element attached so Chromium pumps WebRTC audio frames.
       realtimeAudioEl = document.createElement('audio');
       realtimeAudioEl.autoplay = true;
       realtimeAudioEl.playsInline = true;
-      realtimeAudioEl.muted = false;
-      realtimeAudioEl.volume = Math.max(0.2, Math.min(1.0, getVoiceBoostGain() / 1.7));
+      realtimeAudioEl.muted = true;
+      realtimeAudioEl.volume = 1.0;
       realtimeAudioEl.style.display = 'none';
       document.body.appendChild(realtimeAudioEl);
-      pc.ontrack = (e) => {
+      pc.ontrack = async (e) => {
         if (pc !== realtimePc) return;
-        realtimeAudioEl.srcObject = e.streams[0];
+        const remoteStream = e.streams[0];
+        realtimeAudioEl.srcObject = remoteStream;
         realtimeAudioEl.play().catch(() => {});
+        try {
+          await ensureAudioCtx();
+          if (pc !== realtimePc) return;
+          if (realtimeSourceNode) {
+            try { realtimeSourceNode.disconnect(); } catch (_) {}
+            realtimeSourceNode = null;
+          }
+          if (realtimeGainNode) {
+            try { realtimeGainNode.disconnect(); } catch (_) {}
+            realtimeGainNode = null;
+          }
+          if (realtimeLimiterNode) {
+            try { realtimeLimiterNode.disconnect(); } catch (_) {}
+            realtimeLimiterNode = null;
+          }
+          realtimeSourceNode = audioCtx.createMediaStreamSource(remoteStream);
+          realtimeGainNode = audioCtx.createGain();
+          realtimeGainNode.gain.setValueAtTime(getVoiceBoostGain(), audioCtx.currentTime);
+          realtimeLimiterNode = audioCtx.createDynamicsCompressor();
+          realtimeLimiterNode.threshold.setValueAtTime(-3, audioCtx.currentTime);
+          realtimeLimiterNode.knee.setValueAtTime(6, audioCtx.currentTime);
+          realtimeLimiterNode.ratio.setValueAtTime(12, audioCtx.currentTime);
+          realtimeLimiterNode.attack.setValueAtTime(0.003, audioCtx.currentTime);
+          realtimeLimiterNode.release.setValueAtTime(0.12, audioCtx.currentTime);
+          realtimeSourceNode.connect(realtimeGainNode);
+          realtimeGainNode.connect(realtimeLimiterNode);
+          realtimeLimiterNode.connect(audioCtx.destination);
+        } catch (_) {
+          realtimeAudioEl.muted = false;
+        }
         if (typeof attachRealtimeToCallMix === 'function') attachRealtimeToCallMix();
       };
 
@@ -5546,6 +5648,18 @@
         try { realtimePc.close(); } catch (_) {}
         realtimePc = null;
       }
+      if (realtimeSourceNode) {
+        try { realtimeSourceNode.disconnect(); } catch (_) {}
+        realtimeSourceNode = null;
+      }
+      if (realtimeGainNode) {
+        try { realtimeGainNode.disconnect(); } catch (_) {}
+        realtimeGainNode = null;
+      }
+      if (realtimeLimiterNode) {
+        try { realtimeLimiterNode.disconnect(); } catch (_) {}
+        realtimeLimiterNode = null;
+      }
       if (realtimeAudioEl) {
         try {
           realtimeAudioEl.pause();
@@ -5597,9 +5711,14 @@
         try { xaiWs.close(); } catch (_) {}
         xaiWs = null;
       }
-      if (aiGainNode) {
-        try { aiGainNode.disconnect(); } catch (_) {}
-        aiGainNode = null;
+      if (aiGainNode && audioCtx) {
+        const t = audioCtx.currentTime;
+        try {
+          aiGainNode.gain.cancelScheduledValues(t);
+          aiGainNode.gain.setValueAtTime(aiGainNode.gain.value, t);
+          aiGainNode.gain.linearRampToValueAtTime(0.0, t + 0.02);
+          aiGainNode.gain.setTargetAtTime(getVoiceBoostGain(), t + 0.03, 0.02);
+        } catch (_) {}
       }
       voiceSessionActive = false;
       if (agentHud) agentHud.classList.remove('visible');
@@ -5618,19 +5737,7 @@
       const ws = new WebSocket(`${wsProto}//${location.host}/api/voice/xai-ws?voice=${vParam}`);
       xaiWs = ws;
 
-      aiGainNode = audioCtx.createGain();
-      aiGainNode.gain.setValueAtTime(getVoiceBoostGain(), audioCtx.currentTime);
-      const aiLimiter = audioCtx.createDynamicsCompressor();
-      aiLimiter.threshold.setValueAtTime(-3, audioCtx.currentTime);
-      aiLimiter.knee.setValueAtTime(6, audioCtx.currentTime);
-      aiLimiter.ratio.setValueAtTime(12, audioCtx.currentTime);
-      aiLimiter.attack.setValueAtTime(0.003, audioCtx.currentTime);
-      aiLimiter.release.setValueAtTime(0.12, audioCtx.currentTime);
-      aiGainNode.connect(aiLimiter);
-      aiLimiter.connect(audioCtx.destination);
-      if (typeof callAudioDest !== 'undefined' && callAudioDest) {
-        try { aiLimiter.connect(callAudioDest); } catch (_) {}
-      }
+      ensureAiGainNode();
 
       let xaiUserTranscript = '';
       let xaiAssistantTranscript = '';

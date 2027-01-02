@@ -129,11 +129,34 @@ $('save-key').addEventListener('click', async ()=>{
   if(await save({[keyField(cfg.provider||'ollama')]: v})){ $('key').value=''; }
 });
 
-// Voice settings share localStorage with the main screen.
+// Voice settings share localStorage + BroadcastChannel bridge with the main screen.
 const VOICES = ['coral','verse','ash','ballad','echo','sage','shimmer','alloy','fable','onyx','nova'];
+const mixerSyncChannel = (typeof BroadcastChannel !== 'undefined')
+  ? new BroadcastChannel('fieldlog_mixer_sync')
+  : null;
 let mixer = {};
 try{ mixer = JSON.parse(localStorage.getItem('fieldlog_mixer_cfg')||'{}'); }catch(_){}
-const saveMixer = ()=>{ try{ localStorage.setItem('fieldlog_mixer_cfg', JSON.stringify(mixer)); }catch(_){} };
+const notifyLiveMixer = ()=>{
+  try{ mixerSyncChannel?.postMessage({ type: 'mixer_cfg_updated', cfg: mixer }); }catch(_){}
+  try{
+    if (window.opener && typeof window.opener.syncMixerCfgFromExternal === 'function') {
+      window.opener.syncMixerCfgFromExternal(mixer);
+    } else if (window.opener && typeof window.opener.applyLiveMixerGains === 'function') {
+      window.opener.applyLiveMixerGains();
+    }
+    if (window.parent && window.parent !== window) {
+      if (typeof window.parent.syncMixerCfgFromExternal === 'function') {
+        window.parent.syncMixerCfgFromExternal(mixer);
+      } else if (typeof window.parent.applyLiveMixerGains === 'function') {
+        window.parent.applyLiveMixerGains();
+      }
+    }
+  }catch(_){}
+};
+const saveMixer = ()=>{
+  try{ localStorage.setItem('fieldlog_mixer_cfg', JSON.stringify(mixer)); }catch(_){}
+  notifyLiveMixer();
+};
 $('voice').innerHTML = VOICES.map(v=>`<option ${mixer.voiceName===v?'selected':''}>${v}</option>`).join('');
 $('voice').addEventListener('change', e=>{ mixer.voiceName=e.target.value; saveMixer(); });
 $('fast').checked = mixer.fastRealtime !== false;
@@ -142,6 +165,27 @@ const boost = $('boost'); boost.value = mixer.voiceBoost ?? mixer.micGain ?? 1.7
 const showBoost = ()=> $('boost-val').textContent = Math.round(boost.value*100)+'%';
 showBoost();
 boost.addEventListener('input', ()=>{ mixer.voiceBoost=mixer.micGain=parseFloat(boost.value); showBoost(); saveMixer(); });
+
+const syncFromExternal = (nextCfg)=>{
+  if (!nextCfg || typeof nextCfg !== 'object') return;
+  Object.assign(mixer, nextCfg);
+  if (mixer.voiceName) $('voice').value = mixer.voiceName;
+  $('fast').checked = mixer.fastRealtime !== false;
+  const vb = mixer.voiceBoost ?? mixer.micGain;
+  if (vb !== undefined) { boost.value = vb; showBoost(); }
+};
+if (mixerSyncChannel) {
+  mixerSyncChannel.addEventListener('message', (ev)=>{
+    if (ev.data && ev.data.type === 'mixer_cfg_updated' && ev.data.cfg) {
+      syncFromExternal(ev.data.cfg);
+    }
+  });
+}
+window.addEventListener('storage', (ev)=>{
+  if (ev.key === 'fieldlog_mixer_cfg' && ev.newValue) {
+    try{ syncFromExternal(JSON.parse(ev.newValue)); }catch(_){}
+  }
+});
 
 // Detected devices (read-only here; live switching stays on the main screen).
 async function listDevices(){
