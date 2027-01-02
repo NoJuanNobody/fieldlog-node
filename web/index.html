@@ -372,11 +372,14 @@
     #top-actions {
       position: fixed;
       top: max(16px, env(safe-area-inset-top));
-      right: 44px;
+      right: 16px;
       z-index: 25;
       display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
       align-items: center;
       gap: 8px;
+      max-width: calc(100vw - 32px);
     }
 
     /* Top-right camera video signal toggle button */

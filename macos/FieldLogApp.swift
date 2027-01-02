@@ -1410,10 +1410,10 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
     }()
     private var activityHUD: ActivityHUDPanel?
 
-    private let compactWidth: CGFloat = 390
+    private let compactWidth: CGFloat = 580
     private let screenShareWidth: CGFloat = 940
-    private let splitWidth: CGFloat = 980
-    private let panelHeight: CGFloat = 660
+    private let splitWidth: CGFloat = 1140
+    private let panelHeight: CGFloat = 680
     private let toolbarHeight: CGFloat = 38
     private var preScreenShareFrame: NSRect?
     private var preScreenShareSidekickOpen = false
@@ -2294,7 +2294,7 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         window.level = .normal
         window.collectionBehavior = []
         window.backgroundColor = NSColor(red: 0.035, green: 0.045, blue: 0.04, alpha: 1.0)
-        window.minSize = NSSize(width: 340, height: 460)
+        window.minSize = NSSize(width: 540, height: 480)
 
         guard let root = window.contentView else { return }
 
@@ -2459,14 +2459,14 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
             cameraWebView.frame = NSRect(x: 0, y: 0, width: totalW, height: totalH)
             return
         }
-        let camW = min(max(320, compactWidth), max(320, totalW - 360 - div))
+        let camW = min(max(480, compactWidth), max(480, totalW - 380 - div))
         let sideW = max(0, totalW - camW - div)
         cameraWebView.frame = NSRect(x: 0, y: 0, width: camW, height: totalH)
         sidekickContainer.frame = NSRect(x: camW + div, y: 0, width: sideW, height: totalH)
     }
 
     func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
-        return 320
+        return 480
     }
 
     func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
