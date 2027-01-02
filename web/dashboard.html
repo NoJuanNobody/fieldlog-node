@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FieldLog Node Dashboard</title>
+  <title>FieldLog · Calling Dashboard</title>
   <style>
     :root {
       --bg: #080b0a;
@@ -1060,8 +1060,14 @@
   <header class="topbar">
     <div class="brand"><img src="/signal-bloom.png" width="30" height="30" alt="" style="flex:none;object-fit:contain">
       <span class="pulse-dot"></span>
-      <span>FieldLog Node</span>
+      <span>FieldLog</span>
     </div>
+    <nav class="view-switcher" aria-label="Primary views" style="display:inline-flex;align-items:center;gap:4px;padding:3px;border-radius:10px;background:rgba(255,255,255,0.05);border:1px solid var(--border);">
+      <a href="/harness" data-view="/harness" class="btn" style="border:none;background:transparent;padding:5px 10px;">Harness</a>
+      <a href="/dashboard" data-view="/dashboard" class="btn primary" style="padding:5px 10px;">Dashboard</a>
+      <a href="/transcriptions" data-view="/transcriptions" class="btn" style="border:none;background:transparent;padding:5px 10px;">Transcriptions</a>
+      <a href="/settings" data-view="/settings" class="btn" style="border:none;background:transparent;padding:5px 10px;">Settings</a>
+    </nav>
     <div class="top-actions">
       <button id="activity-pill" class="activity-pill" title="Toggle Live Processes &amp; Audit Drawer">
         <span class="activity-dot"></span>
@@ -1074,9 +1080,17 @@
       <a href="/harness" class="btn">Harness</a>
       <a href="/plugins" class="btn">Plugins</a>
       <button id="btn-refresh" class="btn">Refresh</button>
-      <a href="/" class="btn primary">Camera / Voice</a>
+      <a href="/camera" class="btn primary">Camera / Voice</a>
     </div>
   </header>
+  <script>
+    try {
+      sessionStorage.setItem('fieldlog_session_view', '/dashboard');
+      document.querySelectorAll('.view-switcher a[data-view]').forEach((a) => {
+        a.addEventListener('click', () => { try { sessionStorage.setItem('fieldlog_session_view', a.getAttribute('data-view')); } catch (_) {} });
+      });
+    } catch (_) {}
+  </script>
 
   <main class="wrap">
     <section id="credits-banner" class="credits-banner" role="alert" aria-live="assertive">
@@ -1087,7 +1101,12 @@
       <button id="btn-clear-credits" class="btn danger">Clear Flag</button>
     </section>
 
-    <section class="stats-grid" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr));">
+    <section class="stats-grid" style="grid-template-columns:repeat(auto-fit,minmax(210px,1fr));">
+      <div class="stat">
+        <div class="stat-label">Call Status</div>
+        <div id="stat-call-status" class="stat-val" style="font-size:15px;color:#34d399;">Ready to call</div>
+        <div id="stat-call-sub" class="stat-sub">P2P WebRTC · Signal ready</div>
+      </div>
       <div class="stat">
         <div class="stat-label">Node Identity</div>
         <div style="display:flex;align-items:center;gap:6px;margin-top:2px;">
@@ -1100,8 +1119,8 @@
         <div class="stat-label">Session &amp; Brain</div>
         <div id="stat-brain" class="stat-val" style="font-size:15px;">Ready</div>
         <div id="stat-brain-sub" class="stat-sub">
-          <a href="/settings" style="color:#6ee7b7;text-decoration:none;">Brain &amp; Voice Settings</a> ·
-          <a href="/harness?panel=continuity" style="color:#93c5fd;text-decoration:none;">Continuity &amp; Checkpoints →</a>
+          <a href="/settings" style="color:#6ee7b7;text-decoration:none;">Brain &amp; Voice</a> ·
+          <a href="/harness?panel=continuity" style="color:#93c5fd;text-decoration:none;">Continuity →</a>
         </div>
       </div>
     </section>
@@ -1115,6 +1134,15 @@
         </div>
       </div>
       <div id="dash-plugins-list" style="display:flex;flex-direction:column;gap:8px;font-size:13px;color:var(--muted);">Loading plugins…</div>
+    <section class="card" id="persistent-dialer-card">
+        <span class="card-title">Dialer</span>
+        <span id="dialer-pill" class="badge on">Persistent Dialer</span>
+      <div class="agent-bar" style="margin-bottom:10px;">
+        <input id="dialer-target-input" class="agent-input" type="text" placeholder="Enter Peer Node ID (fl:...), contact name, or 6-char invite code..." />
+        <button id="btn-dialer-video" class="btn primary">📹 Video Call</button>
+        <button id="btn-dialer-audio" class="btn">📞 Audio Call</button>
+      <div id="dialer-quick-contacts" class="badges" style="min-height:24px;">
+        <span class="badge" style="color:var(--muted);">Quick-dial contacts will appear here</span>
     </section>
 
     <section class="card" id="contacts-card">
@@ -1466,17 +1494,52 @@
     function dialPeer(peerId, audioOnly = false) {
       const target = String(peerId || '').trim().replace(/^fl:/, '');
       if (!target) return;
+      const callStatusEl = document.getElementById('stat-call-status');
+      if (callStatusEl) callStatusEl.textContent = `Dialing ${target.slice(0, 10)}…`;
       const relay = (elRelay?.value || '').trim().replace(/\/+$/, '');
       if (window.webkit?.messageHandlers?.startCall) {
         window.webkit.messageHandlers.startCall.postMessage({ peerId: target, relay, audioOnly: !!audioOnly });
         setContactsMsg(`Calling ${target.slice(0, 10)}… on camera pane`);
         return;
       }
-      const q = relay
-        ? `?call=${encodeURIComponent(target)}&relay=${encodeURIComponent(relay)}`
-        : `?call=${encodeURIComponent(target)}`;
-      window.location.href = '/' + q;
+      const params = new URLSearchParams({ call: target });
+      if (relay) params.set('relay', relay);
+      if (audioOnly) params.set('audio', '1');
+      window.location.href = '/camera?' + params.toString();
     }
+
+    // Persistent Dialer bindings
+    let cachedAcceptedPeers = [];
+    function triggerPersistentDial(audioOnly) {
+      const inp = document.getElementById('dialer-target-input');
+      const raw = (inp?.value || '').trim();
+      if (!raw) {
+        setContactsMsg('Enter a Peer Node ID, contact name, or 6-char invite code to dial.', true);
+        inp?.focus();
+        return;
+      }
+      // Match by contact display name first
+      const byName = cachedAcceptedPeers.find((p) => (p.display_name || '').toLowerCase() === raw.toLowerCase());
+      if (byName) {
+        dialPeer(byName.node_id, audioOnly);
+        return;
+      }
+      // If it looks like a 6-char invite code (e.g. K7M-4NP), route through invite code lookup
+      const cleanCode = raw.replace(/[^a-zA-Z0-9]/g, '');
+      if (cleanCode.length === 6) {
+        const pairInput = document.getElementById('pair-code-input');
+        if (pairInput) pairInput.value = raw.toUpperCase();
+        document.getElementById('enter-code-panel')?.style && (document.getElementById('enter-code-panel').style.display = 'block');
+        document.getElementById('btn-resolve-code')?.click();
+        return;
+      }
+      dialPeer(raw, audioOnly);
+    }
+    document.getElementById('btn-dialer-video')?.addEventListener('click', () => triggerPersistentDial(false));
+    document.getElementById('btn-dialer-audio')?.addEventListener('click', () => triggerPersistentDial(true));
+    document.getElementById('dialer-target-input')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') triggerPersistentDial(false);
+    });
 
     async function loadContactsAndProfile() {
       try {
@@ -1516,6 +1579,27 @@
       const incoming = peers.filter((p) => p.status === 'pending_in');
       const accepted = peers.filter((p) => p.status === 'accepted' || !p.status);
       const outgoing = peers.filter((p) => p.status === 'pending_out');
+      cachedAcceptedPeers = accepted;
+
+      const quickWrap = document.getElementById('dialer-quick-contacts');
+      if (quickWrap) {
+        quickWrap.innerHTML = '';
+        if (accepted.length === 0) {
+          quickWrap.innerHTML = '<span class="badge" style="color:var(--muted);">No connected contacts yet — invite someone below or paste a Node ID above</span>';
+        } else {
+          for (const p of accepted.slice(0, 8)) {
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = 'btn';
+            chip.style.cssText = 'padding:4px 10px;font-size:11.5px;';
+            const name = p.display_name || p.node_id.slice(0, 8);
+            chip.textContent = `📹 ${name}`;
+            chip.title = `Video call ${name}`;
+            chip.onclick = () => dialPeer(p.node_id, false);
+            quickWrap.appendChild(chip);
+          }
+        }
+      }
 
       if (reqWrap && reqList) {
         if (incoming.length > 0) {

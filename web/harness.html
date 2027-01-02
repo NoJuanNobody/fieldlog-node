@@ -859,43 +859,73 @@
       font-variant-numeric: tabular-nums;
     }
 
+    /* ── Rich Visual Widget Primitives (Zero Raw Code!) ── */
+    .w-card.kind-thought .w-title {
+      font-size: 15px;
+      color: #ffffff;
+    }
+    .w-card.is-latest {
+      border-left: 3px solid #f4f4f5;
+      box-shadow: 0 6px 24px rgba(0, 0, 0, 0.48);
+    }
+    .cot-step-divider {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 2px 4px;
+      color: var(--muted);
+      font-size: 10.5px;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      opacity: 0.72;
+    }
+    .cot-step-divider::before,
+    .cot-step-divider::after {
+      content: '';
+      flex: 1;
+      height: 1px;
+      background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.14), transparent);
+    }
     .w-body {
       padding: 14px 16px 16px;
       border-radius: 0 0 11px 11px;
       min-width: 0;
       overflow-wrap: break-word;
+      padding: 13px 16px 15px;
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 11px;
     }
-
-    /* ── Rich Visual Widget Primitives (Zero Raw Code!) ── */
     .w-prose {
       font-size: 12.8px;
       line-height: 1.56;
       color: var(--text);
       overflow-wrap: break-word;
       word-break: break-word;
+      font-size: 15px;
+      line-height: 1.66;
+      color: #f4f4f5;
+      letter-spacing: -0.005em;
     }
-    .w-prose p + p { margin-top: 7px; }
+    .w-prose p + p { margin-top: 9px; }
 
     /* Reasoning Steps & Plan Roadmap */
     .w-steps {
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 7px;
     }
     .w-step-row {
       display: flex;
       align-items: flex-start;
-      gap: 9px;
-      padding: 7px 10px;
+      gap: 10px;
+      padding: 9px 12px;
       border-radius: 8px;
-      background: rgba(255, 255, 255, 0.03);
+      background: rgba(255, 255, 255, 0.04);
       border: 1px solid var(--border-soft);
-      font-size: 12.3px;
-      line-height: 1.48;
-      color: var(--text-soft);
+      font-size: 14px;
+      line-height: 1.58;
+      color: #f4f4f5;
     }
     .w-step-num {
       width: 20px;
@@ -1425,12 +1455,18 @@
         <a class="nav-link" href="/transcriptions">Transcripts</a>
         <a class="nav-link active" href="/harness">Harness Shell</a>
         <a class="nav-link" href="/plugins">Plugins</a>
+      <nav class="nav-links" aria-label="Primary views">
+        <a class="nav-link active" href="/harness" data-view="/harness">Harness</a>
+        <a class="nav-link" href="/dashboard" data-view="/dashboard">Dashboard</a>
+        <a class="nav-link" href="/transcriptions" data-view="/transcriptions">Transcriptions</a>
+        <a class="nav-link" href="/settings" data-view="/settings">Settings</a>
       </nav>
       <div class="status-group">
         <button id="streamclip-pill" class="activity-pill" title="Toggle StreamClip Live AI Clipping Drawer">
           <span class="activity-dot"></span>
           <span id="streamclip-pill-text">StreamClip: Off</span>
         </button>
+        <a class="btn" href="/camera" style="text-decoration:none;" title="Open Camera &amp; Voice">Camera</a>
         <button id="activity-pill" class="activity-pill" title="Toggle Live Processes &amp; Audit Drawer">
           <span class="activity-dot"></span>
           <span id="activity-pill-text">Idle (0 running)</span>
@@ -1557,8 +1593,29 @@
     let sessions = []; // [{ id, title, cwd, pid, alive }]
     const termInstances = new Map(); // sessionId -> { hostEl, term, fitAddon, es, ro, queue, flushing, resizeTimer }
 
+    // Session view switcher persistence (cold start defaults to Harness; remembers last-used view within session)
+    (function initSessionViewSwitcher() {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const saved = sessionStorage.getItem('fieldlog_session_view');
+        const allowed = new Set(['/harness', '/dashboard', '/transcriptions', '/settings']);
+        if (window.location.pathname === '/' && !params.get('panel') && !params.get('resume') && params.get('view') !== 'harness') {
+          if (saved && saved !== '/harness' && allowed.has(saved)) {
+            window.location.replace(saved);
+            return;
+          }
+        }
+        sessionStorage.setItem('fieldlog_session_view', '/harness');
+        document.querySelectorAll('.nav-links a[data-view]').forEach((a) => {
+          a.addEventListener('click', () => {
+            try { sessionStorage.setItem('fieldlog_session_view', a.getAttribute('data-view')); } catch (_) {}
+          });
+        });
+      } catch (_) {}
+    })();
+
     let layoutMode = loadPref('fieldlog_harness_layout', 'split'); // 'single' | 'split' | 'stack' | 'grid'
-    let splitRatio = parseFloat(loadPref('fieldlog_harness_split_ratio', '0.52')) || 0.52;
+    let splitRatio = parseFloat(loadPref('fieldlog_harness_split_ratio', '0.62')) || 0.62;
     let activeTabId = loadPref('fieldlog_harness_active_tab', COT_TAB_ID);
     let focusedPaneTabId = activeTabId;
     let focusedShellId = null;
@@ -2849,9 +2906,20 @@
         return;
       }
 
-      cotStreamEl.innerHTML = filtered.map(renderEventCardHtml).join('');
+      // Anchor latest reasoning at the top of the viewport with subtle step dividers
+      const ordered = filtered.slice().reverse();
+      cotStreamEl.innerHTML = ordered.map((rec, idx) => {
+        const cardHtml = renderEventCardHtml(rec);
+        const tagged = idx === 0
+          ? cardHtml.replace('<article class="w-card ', '<article class="w-card is-latest ')
+          : cardHtml;
+        const divider = idx < ordered.length - 1
+          ? `<div class="cot-step-divider"><span>Step ${ordered.length - idx - 1}</span></div>`
+          : '';
+        return tagged + divider;
+      }).join('');
       if (cotAutoScroll) {
-        cotStreamEl.scrollTop = cotStreamEl.scrollHeight;
+        cotStreamEl.scrollTop = 0;
       }
     }
 

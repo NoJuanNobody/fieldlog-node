@@ -2239,10 +2239,10 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         toolbar.addSubview(screenBtn)
 
         // Sidekick tab switcher (Dashboard | Transcripts | Harness)
-        sidekickTabControl = NSSegmentedControl(labels: ["Dashboard", "Transcripts", "Harness"], trackingMode: .selectOne, target: self, action: #selector(sidekickTabChanged(_:)))
+        sidekickTabControl = NSSegmentedControl(labels: ["Harness", "Dashboard", "Transcriptions", "Settings"], trackingMode: .selectOne, target: self, action: #selector(sidekickTabChanged(_:)))
         sidekickTabControl.selectedSegment = 0
         sidekickTabControl.controlSize = .small
-        sidekickTabControl.frame = NSRect(x: 286, y: 7, width: 228, height: 24)
+        sidekickTabControl.frame = NSRect(x: 266, y: 7, width: 310, height: 24)
         sidekickTabControl.isHidden = !isSidekickOpen
         toolbar.addSubview(sidekickTabControl)
 
@@ -2422,9 +2422,10 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
     private func loadSidekickPane() {
         let path: String
         switch sidekickTabControl.selectedSegment {
-        case 1: path = "/transcriptions"
-        case 2: path = "/harness"
-        default: path = "/dashboard"
+        case 1: path = "/dashboard"
+        case 2: path = "/transcriptions"
+        case 3: path = "/settings"
+        default: path = "/harness"
         }
         if let url = URL(string: activeBaseURL + path) {
             sidekickWebView.load(URLRequest(url: url))

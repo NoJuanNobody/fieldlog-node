@@ -21,7 +21,23 @@
 </style>
 </head>
 <body>
-<p class="muted"><a href="/">← Field Log</a></p>
+<nav class="view-switcher" aria-label="Primary views" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:1.1rem;padding-bottom:.8rem;border-bottom:1px solid rgba(255,255,255,.12);">
+  <div style="display:inline-flex;align-items:center;gap:4px;padding:3px;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.12);">
+    <a href="/harness" data-view="/harness" style="padding:5px 11px;border-radius:7px;text-decoration:none;color:#a8bdb1;font-size:.86rem;font-weight:600;">Harness</a>
+    <a href="/dashboard" data-view="/dashboard" style="padding:5px 11px;border-radius:7px;text-decoration:none;color:#a8bdb1;font-size:.86rem;font-weight:600;">Dashboard</a>
+    <a href="/transcriptions" data-view="/transcriptions" style="padding:5px 11px;border-radius:7px;text-decoration:none;color:#a8bdb1;font-size:.86rem;font-weight:600;">Transcriptions</a>
+    <a href="/settings" data-view="/settings" style="padding:5px 11px;border-radius:7px;text-decoration:none;background:rgba(16,185,129,.22);border:1px solid rgba(16,185,129,.5);color:#e6f2ec;font-size:.86rem;font-weight:600;">Settings</a>
+  </div>
+  <a href="/camera" style="font-size:.86rem;text-decoration:none;">Camera / Voice →</a>
+</nav>
+<script>
+  try {
+    sessionStorage.setItem('fieldlog_session_view', '/settings');
+    document.querySelectorAll('.view-switcher a[data-view]').forEach((a) => {
+      a.addEventListener('click', () => { try { sessionStorage.setItem('fieldlog_session_view', a.getAttribute('data-view')); } catch (_) {} });
+    });
+  } catch (_) {}
+</script>
 <h1>Settings</h1>
 <p class="muted">Model, voice, and sources — everything that used to crowd the Sources tab.
 The quick popover on the main screen now only handles camera, mic, and screen.</p>

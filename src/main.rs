@@ -560,7 +560,8 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let app = Router::new()
-        .route("/", get(serve_ui))
+        .route("/", get(serve_root))
+        .route("/camera", get(serve_ui))
         .route("/favicon.ico", get(serve_favicon))
         .route("/signal-bloom.png", get(serve_favicon))
         .route("/dashboard", get(serve_dashboard))
@@ -728,6 +729,16 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+async fn serve_root(
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Html<&'static str> {
+    if params.contains_key("call") {
+        Html(INDEX_HTML)
+    } else {
+        Html(HARNESS_HTML)
+    }
 }
 
 async fn serve_ui() -> Html<&'static str> {
