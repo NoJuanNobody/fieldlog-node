@@ -6,6 +6,7 @@ use crate::plugins::{PluginManager, PluginUiError};
 use crate::proc_supervisor::{ProcessCategory, ProcessSupervisor};
 use crate::shell::ShellManager;
 use crate::store::CasStore;
+use crate::voice_identity::{SpeakerMatch, VoiceIdentityEngine};
 use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
 use reqwest::Client;
@@ -189,6 +190,7 @@ pub struct AgentHarness {
     rg_bin: String,
     context_palace_bin: String,
     listening: RwLock<Option<Arc<ListeningContext>>>,
+    voice_identity: RwLock<Option<Arc<VoiceIdentityEngine>>>,
     plugin_tools: RwLock<Vec<RegisteredPluginTool>>,
     permission_gate: Arc<PermissionGate>,
 }
@@ -371,6 +373,7 @@ impl AgentHarness {
             rg_bin,
             context_palace_bin,
             listening: RwLock::new(None),
+            voice_identity: RwLock::new(None),
             plugin_tools: RwLock::new(Vec::new()),
             permission_gate: Arc::new(PermissionGate::new(data_dir)),
         }
@@ -378,6 +381,10 @@ impl AgentHarness {
 
     pub fn attach_listening_context(&self, listening: Arc<ListeningContext>) {
         *self.listening.write().unwrap() = Some(listening);
+    }
+
+    pub fn attach_voice_identity(&self, vi: Arc<VoiceIdentityEngine>) {
+        *self.voice_identity.write().unwrap() = Some(vi);
     }
 
     pub fn with_plugins(mut self, plugins: Arc<PluginManager>) -> Self {
@@ -845,6 +852,11 @@ impl AgentHarness {
                 prompt.push_str(&block);
             }
         }
+        if let Some(vi) = self.voice_identity.read().unwrap().clone() {
+            if let Some(block) = vi.prompt_context_block() {
+                prompt.push_str(&block);
+            }
+        }
         prompt
     }
 
@@ -964,9 +976,31 @@ impl AgentHarness {
 
     /// Run a multi-step agentic tool-calling turn and return the spoken reply + full tool trace.
     pub async fn run_turn(&self, user_prompt: &str) -> Result<AgentRun> {
+        self.run_turn_with_speaker(user_prompt, None).await
+    }
+
+    /// Run a multi-step agentic turn with optional local voiceprint speaker attribution.
+    pub async fn run_turn_with_speaker(
+        &self,
+        user_prompt: &str,
+        speaker: Option<&SpeakerMatch>,
+    ) -> Result<AgentRun> {
         let model = self.llm.read().unwrap().openai_model.clone();
-        self.run_turn_internal(user_prompt, &model, 10, true)
-            .await
+        let attributed = if let Some(s) = speaker {
+            let tag = if s.inherited {
+                format!("{} (continued)", s.speaker_name)
+            } else if !s.is_enrolled {
+                format!("{} (unidentified guest, id={})", s.speaker_name, s.speaker_id)
+            } else if s.is_uncertain {
+                format!("{}? ({:.0}%)", s.speaker_name, s.confidence * 100.0)
+            } else {
+                format!("{} ({:.0}%)", s.speaker_name, s.confidence * 100.0)
+            };
+            format!("[Speaker: {}] {}", tag, user_prompt)
+        } else {
+            user_prompt.to_string()
+        };
+        self.run_turn_internal(&attributed, &model, 10, true).await
     }
 
     /// Run a deeper autonomous multi-step coding/research turn (used by `delegate_coding_task`).
@@ -1404,6 +1438,51 @@ impl AgentHarness {
 
     async fn execute_tool(&self, name: &str, args: &Value) -> Result<String> {
         match name {
+            "list_speakers" => {
+                let vi = self
+                    .voice_identity
+                    .read()
+                    .unwrap()
+                    .clone()
+                    .ok_or_else(|| anyhow!("voiceprint identity engine not attached"))?;
+                let (enrolled, guests) = vi.list_speakers();
+                Ok(serde_json::to_string_pretty(&json!({
+                    "enabled": vi.is_enabled(),
+                    "enrolled": enrolled,
+                    "session_guests": guests
+                }))?)
+            }
+            "enroll_guest_speaker" => {
+                let vi = self
+                    .voice_identity
+                    .read()
+                    .unwrap()
+                    .clone()
+                    .ok_or_else(|| anyhow!("voiceprint identity engine not attached"))?;
+                let name = args["name"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("name is required"))?;
+                let guest_id = args["guest_id"].as_str();
+                let is_owner = args["is_owner"].as_bool().unwrap_or(false);
+                let enrolled = vi.promote_guest(guest_id, name, is_owner)?;
+                Ok(serde_json::to_string_pretty(&enrolled)?)
+            }
+            "rename_speaker" => {
+                let vi = self
+                    .voice_identity
+                    .read()
+                    .unwrap()
+                    .clone()
+                    .ok_or_else(|| anyhow!("voiceprint identity engine not attached"))?;
+                let speaker_id = args["speaker_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("speaker_id is required"))?;
+                let new_name = args["name"].as_str().map(|s| s.to_string());
+                let is_owner = args["is_owner"].as_bool();
+                let preferred_voice = args["preferred_voice"].as_str().map(|s| s.to_string());
+                let updated = vi.update_speaker(speaker_id, new_name, is_owner, preferred_voice)?;
+                Ok(serde_json::to_string_pretty(&updated)?)
+            }
             "save_checkpoint" => {
                 let title = args["title"].as_str().map(|s| s.to_string());
                 let summary = args["summary"].as_str().map(|s| s.to_string());
@@ -3550,6 +3629,41 @@ impl AgentHarness {
                         }
                     },
                     "required": ["action"]
+                }
+            }));
+            specs.push(json!({
+                "name": "list_speakers",
+                "description": "List all locally enrolled voiceprint speakers and any unidentified Guest speakers detected in the current voice session.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {}
+                }
+            }));
+            specs.push(json!({
+                "name": "enroll_guest_speaker",
+                "description": "Promote an unidentified session guest speaker (e.g. 'guest_1' or the most recent guest) into a persistent named voiceprint when the user tells you who was speaking.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "Real display name for the speaker (e.g. 'Marcus')" },
+                        "guest_id": { "type": "string", "description": "Optional guest ID like 'guest_1'; omit to promote the most recent guest" },
+                        "is_owner": { "type": "boolean", "description": "Set true only if this person is the primary owner of this FieldLog node" }
+                    },
+                    "required": ["name"]
+                }
+            }));
+            specs.push(json!({
+                "name": "rename_speaker",
+                "description": "Rename an enrolled voiceprint speaker or update their owner/preferred TTS voice settings.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "speaker_id": { "type": "string", "description": "Speaker ID or current name" },
+                        "name": { "type": "string", "description": "New display name" },
+                        "is_owner": { "type": "boolean", "description": "Optional owner flag" },
+                        "preferred_voice": { "type": "string", "description": "Optional preferred TTS voice name" }
+                    },
+                    "required": ["speaker_id"]
                 }
             }));
             specs.push(json!({

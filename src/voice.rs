@@ -900,6 +900,13 @@ impl VoiceEngine {
         static QUEUE: Mutex<()> = Mutex::const_new(());
         let _turn = QUEUE.lock().await;
         let models = Self::speaker_runtime();
+        let voiceprints_arg = self
+            .transcripts_path
+            .parent()
+            .map(|p| p.join("voiceprints.json"))
+            .filter(|p| p.is_file())
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
         let result = ProcessSupervisor::global()
             .command(
                 ProcessCategory::VoiceStt,
@@ -911,6 +918,7 @@ impl VoiceEngine {
             .arg(&self.ffmpeg_bin).arg(&self.whisper_bin)
             .arg(self.whisper_model.as_ref().context("local Whisper model missing")?)
             .arg(&self.stt_language).arg(count.to_string())
+            .arg(&voiceprints_arg)
             .kill_on_drop(true)
             .output().await.context("local speaker analysis unavailable")?;
         if !result.status.success() {
@@ -1150,7 +1158,17 @@ impl VoiceEngine {
     }
 
     pub fn archive_turn(&self, user: &str, assistant: &str) {
-        self.append_transcript(user, assistant);
+        self.append_transcript_with_speaker(user, assistant, None, None);
+    }
+
+    pub fn archive_turn_with_speaker(
+        &self,
+        user: &str,
+        assistant: &str,
+        speaker_id: Option<&str>,
+        speaker_name: Option<&str>,
+    ) {
+        self.append_transcript_with_speaker(user, assistant, speaker_id, speaker_name);
     }
 
     /// Full voice-to-voice turn: raw audio bytes -> STT -> LLM -> TTS WAV bytes.
@@ -1255,11 +1273,27 @@ impl VoiceEngine {
         self.append_transcript(trimmed, "")
     }
     fn append_transcript(&self, user: &str, assistant: &str) {
-        let entry = serde_json::json!({
+        self.append_transcript_with_speaker(user, assistant, None, None);
+    }
+
+    fn append_transcript_with_speaker(
+        &self,
+        user: &str,
+        assistant: &str,
+        speaker_id: Option<&str>,
+        speaker_name: Option<&str>,
+    ) {
+        let mut entry = serde_json::json!({
             "timestamp": Utc::now().to_rfc3339(),
             "user": user,
             "assistant": assistant
         });
+        if let Some(id) = speaker_id {
+            entry["speaker_id"] = serde_json::json!(id);
+        }
+        if let Some(name) = speaker_name {
+            entry["speaker_name"] = serde_json::json!(name);
+        }
         if let Ok(mut f) = OpenOptions::new()
             .create(true)
             .append(true)

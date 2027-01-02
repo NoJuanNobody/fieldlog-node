@@ -72,6 +72,21 @@ The quick popover on the main screen now only handles camera, mic, and screen.</
   <p class="muted">Voice settings are shared with the main screen (same browser storage).</p>
 </div>
 
+<div class="card" id="voiceprints-card">
+  <h2>🎙️ Voiceprint Identity (Local)</h2>
+  <p id="vp-status" class="muted">Checking local speaker model…</p>
+  <div class="row" style="margin:.6rem 0">
+    <input id="vp-name" type="text" placeholder="Speaker name (e.g. Alejandro)">
+    <label style="display:inline-flex;align-items:center;gap:6px;margin:0;flex:0 0 auto;font-size:.88em">
+      <input id="vp-owner" type="checkbox"> Owner
+    </label>
+    <button id="vp-enroll-btn" type="button">Record 4s Sample</button>
+    <button id="vp-test-btn" type="button" style="border-color:rgba(255,255,255,.22);background:rgba(255,255,255,.06);color:#e6f2ec">Test Voice</button>
+  </div>
+  <p id="vp-feedback" class="muted" style="min-height:1.2em"></p>
+  <div id="vp-list"></div>
+</div>
+
 <div class="card">
   <h2>Audio &amp; video sources</h2>
   <p class="muted">Pick the live camera/mic from the Sources button on the main screen.
@@ -217,6 +232,112 @@ $('grant').addEventListener('click', async ()=>{
   listDevices();
 });
 load(); listDevices();
+
+// Local Voiceprint Identity enrollment & recognition test
+async function recordClip(ms = 4000) {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  try {
+    const rec = new MediaRecorder(stream);
+    const chunks = [];
+    rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+    const done = new Promise((res) => { rec.onstop = res; });
+    rec.start();
+    await new Promise((r) => setTimeout(r, ms));
+    rec.stop();
+    await done;
+    return new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
+  } finally {
+    stream.getTracks().forEach((t) => t.stop());
+  }
+}
+
+async function loadVoiceprints() {
+  try {
+    const r = await fetch('/api/speakers');
+    if (!r.ok) return;
+    const data = await r.json();
+    $('vp-status').innerHTML = data.enabled
+      ? `<span class="ok">512-dim local ONNX model active</span> · ${data.enrolled.length} enrolled · ${data.guests.length} session guest(s)`
+      : '<span class="warn">Local embed.onnx runtime unavailable</span>';
+    const items = [];
+    for (const s of data.enrolled || []) {
+      items.push(`<div class="row" style="padding:.4rem 0;border-top:1px solid rgba(255,255,255,.08)">
+        <div><strong>${esc(s.name)}</strong> ${s.is_owner ? '<span class="ok">(owner)</span>' : ''}
+          <span class="muted">· ${s.sample_count} sample(s)</span></div>
+        <button type="button" data-del-spk="${esc(s.id)}" style="border-color:rgba(248,113,113,.45);background:rgba(248,113,113,.12);color:#fca5a5">Delete</button>
+      </div>`);
+    }
+    for (const g of data.guests || []) {
+      items.push(`<div class="row" style="padding:.4rem 0;border-top:1px solid rgba(255,255,255,.08)">
+        <div><span class="warn">${esc(g.name)}</span> <span class="muted">(${g.turn_count} turns this session)</span></div>
+        <button type="button" data-promote-guest="${esc(g.id)}">Name &amp; Enroll</button>
+      </div>`);
+    }
+    $('vp-list').innerHTML = items.length ? items.join('') : '<p class="muted">No voiceprints enrolled yet. Enter a name and record 1–3 short samples.</p>';
+    $('vp-list').querySelectorAll('[data-del-spk]').forEach((btn) => {
+      btn.onclick = async () => {
+        await fetch('/api/speakers/' + encodeURIComponent(btn.dataset.delSpk), { method: 'DELETE' });
+        loadVoiceprints();
+      };
+    });
+    $('vp-list').querySelectorAll('[data-promote-guest]').forEach((btn) => {
+      btn.onclick = async () => {
+        const name = prompt('Enter real name for this guest speaker:');
+        if (!name || !name.trim()) return;
+        await fetch('/api/speakers/promote-guest', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ guest_id: btn.dataset.promoteGuest, name: name.trim(), is_owner: false }),
+        });
+        loadVoiceprints();
+      };
+    });
+  } catch (_) {}
+}
+
+$('vp-enroll-btn').addEventListener('click', async () => {
+  const name = $('vp-name').value.trim();
+  if (!name) { $('vp-feedback').textContent = 'Enter a speaker name first.'; return; }
+  $('vp-enroll-btn').disabled = true;
+  $('vp-feedback').textContent = 'Recording 4 seconds… speak naturally now.';
+  try {
+    const blob = await recordClip(4000);
+    $('vp-feedback').textContent = 'Extracting 512-dim voiceprint locally…';
+    const qs = new URLSearchParams({ name, is_owner: $('vp-owner').checked ? 'true' : 'false' });
+    const r = await fetch('/api/speakers/enroll?' + qs.toString(), { method: 'POST', body: blob });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.message || await r.text().catch(() => 'enroll failed'));
+    $('vp-feedback').innerHTML = `<span class="ok">Saved voiceprint for ${esc(data.speaker.name)} (${data.speaker.sample_count} sample(s)). Record 1–2 more clips to sharpen accuracy.</span>`;
+    loadVoiceprints();
+  } catch (err) {
+    $('vp-feedback').innerHTML = `<span class="warn">${esc(err.message || err)}</span>`;
+  } finally {
+    $('vp-enroll-btn').disabled = false;
+  }
+});
+
+$('vp-test-btn').addEventListener('click', async () => {
+  $('vp-test-btn').disabled = true;
+  $('vp-feedback').textContent = 'Recording 3 seconds to test recognition…';
+  try {
+    const blob = await recordClip(3000);
+    const r = await fetch('/api/speakers/identify', { method: 'POST', body: blob });
+    const data = await r.json();
+    if (!r.ok) throw new Error('identify failed');
+    if (!data.match) {
+      $('vp-feedback').innerHTML = '<span class="warn">No clear speech or no enrolled speakers yet.</span>';
+    } else {
+      const pct = Math.round((data.match.confidence || 0) * 100);
+      $('vp-feedback').innerHTML = `<span class="ok">Detected: <strong>${esc(data.match.speaker_name)}</strong> (${pct}% similarity${data.match.is_uncertain ? ', uncertain' : ''})</span>`;
+    }
+  } catch (err) {
+    $('vp-feedback').innerHTML = `<span class="warn">${esc(err.message || err)}</span>`;
+  } finally {
+    $('vp-test-btn').disabled = false;
+  }
+});
+
+loadVoiceprints();
 </script>
 </body>
 </html>

@@ -19,6 +19,7 @@ mod streamclip;
 mod telemetry;
 mod vad;
 mod voice;
+mod voice_identity;
 
 use agent::{AgentHarness, ToolTrace};
 use audio_routing::{
@@ -90,6 +91,7 @@ const SETTINGS_HTML: &str = include_str!("../web/settings.html");
 struct AppState {
     store: Arc<CasStore>,
     voice: VoiceEngine,
+    voice_identity: Arc<voice_identity::VoiceIdentityEngine>,
     vad: NeuralVad,
     agent: AgentHarness,
     shell: Arc<ShellManager>,
@@ -408,6 +410,7 @@ async fn main() -> anyhow::Result<()> {
         }
     }
     let voice = VoiceEngine::from_env(&data_dir);
+    let voice_identity = Arc::new(voice_identity::VoiceIdentityEngine::open(&data_dir)?);
     let vad = NeuralVad::from_env();
     let workspace_root = env::var("FIELDLOG_WORKSPACE")
         .map(PathBuf::from)
@@ -428,6 +431,7 @@ async fn main() -> anyhow::Result<()> {
     .with_permission_gate(Arc::clone(&permission_gate));
     let listening = Arc::new(ListeningContext::open(&data_dir));
     agent.attach_listening_context(Arc::clone(&listening));
+    agent.attach_voice_identity(Arc::clone(&voice_identity));
     voice.attach_listening_context(Arc::clone(&listening));
     let social = SocialPublisher::from_env();
     let http = reqwest::Client::builder()
@@ -476,6 +480,7 @@ async fn main() -> anyhow::Result<()> {
     let state = Arc::new(AppState {
         store,
         voice,
+        voice_identity,
         vad,
         agent,
         shell,
@@ -714,6 +719,11 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/voice/reset", post(voice_reset))
         .route("/api/voice/vad", post(voice_vad))
         .route("/api/voice/vad/reset", post(voice_vad_reset))
+        .route("/api/speakers", get(api_list_speakers))
+        .route("/api/speakers/enroll", post(api_enroll_speaker))
+        .route("/api/speakers/identify", post(api_identify_speaker))
+        .route("/api/speakers/promote-guest", post(api_promote_guest_speaker))
+        .route("/api/speakers/{id}", patch(api_update_speaker).delete(api_delete_speaker))
         // Telemetry middleware (route_layer so MatchedPath is available):
         // records route template + status + duration only, never query
         // strings, bodies, headers, or arguments. No-op unless opted in.
@@ -3161,12 +3171,17 @@ async fn voice_turn(
 
     // Route through the agentic coding harness when enabled; fall back to plain voice chat offline
     let wav = if state.agent.is_enabled() {
-        let transcript = state
-            .voice
-            .transcribe_audio_bytes(&body)
-            .await
-            .map_err(internal_err)?;
-        info!(transcript = %transcript, "voice-agent turn transcribed");
+        let (stt_res, spk_res) = tokio::join!(
+            state.voice.transcribe_audio_bytes(&body),
+            state.voice_identity.identify_audio_bytes(&body)
+        );
+        let transcript = stt_res.map_err(internal_err)?;
+        let speaker_match = spk_res.ok().flatten();
+        info!(
+            transcript = %transcript,
+            speaker = ?speaker_match.as_ref().map(|s| &s.speaker_name),
+            "voice-agent turn transcribed"
+        );
 
         if transcript.trim().is_empty() {
             return Ok(StatusCode::NO_CONTENT.into_response());
@@ -3176,7 +3191,11 @@ async fn voice_turn(
             reset_conversation(&state).await;
             "New session started.".to_string()
         } else {
-            match state.agent.run_turn(&transcript).await {
+            match state
+                .agent
+                .run_turn_with_speaker(&transcript, speaker_match.as_ref())
+                .await
+            {
                 Ok(run) => {
                     sync_voice_llm(&state);
                     info!(
@@ -3184,7 +3203,12 @@ async fn voice_turn(
                         reply = %run.reply,
                         "voice-agent turn completed"
                     );
-                    state.voice.archive_turn(&transcript, &run.reply);
+                    state.voice.archive_turn_with_speaker(
+                        &transcript,
+                        &run.reply,
+                        speaker_match.as_ref().map(|s| s.speaker_id.as_str()),
+                        speaker_match.as_ref().map(|s| s.speaker_name.as_str()),
+                    );
                     run.reply
                 }
                 Err(e) => {
@@ -3256,26 +3280,44 @@ async fn voice_turn_stream(
     let voice_opt = q.voice;
     tokio::spawn(async move {
         if state_clone.agent.is_enabled() {
-            match state_clone.voice.transcribe_audio_bytes(&body).await {
+            let (stt_res, spk_res) = tokio::join!(
+                state_clone.voice.transcribe_audio_bytes(&body),
+                state_clone.voice_identity.identify_audio_bytes(&body)
+            );
+            let speaker_match = spk_res.ok().flatten();
+            match stt_res {
                 Ok(transcript) if voice::new_session_command(&transcript) => {
                     reset_conversation(&state_clone).await;
                     VoiceEngine::notify_new_session(&tx).await;
                     return;
                 }
                 Ok(transcript) if !transcript.trim().is_empty() => {
-                    // Emit transcript immediately after STT so client captions update without waiting for LLM+TTS
-                    let tr_meta = serde_json::json!({"type":"transcript","text":transcript}).to_string();
+                    // Emit transcript + speaker metadata immediately after STT so client captions update without waiting for LLM+TTS
+                    let mut tr_json = serde_json::json!({"type":"transcript","text":transcript});
+                    if let Some(ref s) = speaker_match {
+                        tr_json["speaker_id"] = serde_json::json!(s.speaker_id);
+                        tr_json["speaker_name"] = serde_json::json!(s.speaker_name);
+                        tr_json["speaker_confidence"] = serde_json::json!(s.confidence);
+                        tr_json["is_enrolled"] = serde_json::json!(s.is_enrolled);
+                        tr_json["is_uncertain"] = serde_json::json!(s.is_uncertain);
+                    }
+                    let tr_meta = tr_json.to_string();
                     let mut tr_pkt = Vec::with_capacity(5 + tr_meta.len());
                     tr_pkt.push(1u8);
                     tr_pkt.extend_from_slice(&(tr_meta.len() as u32).to_be_bytes());
                     tr_pkt.extend_from_slice(tr_meta.as_bytes());
                     let _ = tx.send(Ok(Bytes::from(tr_pkt))).await;
 
-                    match state_clone.agent.run_turn(&transcript).await {
+                    match state_clone
+                        .agent
+                        .run_turn_with_speaker(&transcript, speaker_match.as_ref())
+                        .await
+                    {
                         Ok(run) => {
                             sync_voice_llm(&state_clone);
                             info!(
                                 tools = run.tools_used.len(),
+                                speaker = ?speaker_match.as_ref().map(|s| &s.speaker_name),
                                 "streaming voice-agent turn completed"
                             );
                             if let Err(e) = state_clone
@@ -3706,6 +3748,134 @@ async fn reset_conversation(state: &AppState) {
     state.voice.reset_history().await;
     state.agent.reset().await;
     state.vad.reset().await;
+    state.voice_identity.reset_session();
+}
+
+#[derive(Deserialize)]
+struct EnrollSpeakerQuery {
+    name: String,
+    #[serde(default)]
+    speaker_id: Option<String>,
+    #[serde(default)]
+    is_owner: Option<bool>,
+    #[serde(default)]
+    preferred_voice: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PromoteGuestReq {
+    #[serde(default)]
+    guest_id: Option<String>,
+    name: String,
+    #[serde(default)]
+    is_owner: bool,
+}
+
+#[derive(Deserialize)]
+struct UpdateSpeakerReq {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    is_owner: Option<bool>,
+    #[serde(default)]
+    preferred_voice: Option<String>,
+}
+
+async fn api_list_speakers(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let (enrolled, guests) = state.voice_identity.list_speakers();
+    Ok(Json(serde_json::json!({
+        "enabled": state.voice_identity.is_enabled(),
+        "enrolled": enrolled,
+        "guests": guests,
+    })))
+}
+
+async fn api_enroll_speaker(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(q): Query<EnrollSpeakerQuery>,
+    body: Bytes,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    if body.len() < 500 {
+        return Err((StatusCode::BAD_REQUEST, "audio sample too short".to_string()));
+    }
+    let profile = state
+        .voice_identity
+        .enroll_audio_bytes(
+            &q.name,
+            q.speaker_id.as_deref(),
+            q.is_owner.unwrap_or(false),
+            q.preferred_voice,
+            &body,
+        )
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "ok": true, "speaker": profile })))
+}
+
+async fn api_identify_speaker(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    if body.len() < 500 {
+        return Err((StatusCode::BAD_REQUEST, "audio sample too short".to_string()));
+    }
+    let (top, scores) = state
+        .voice_identity
+        .score_audio_bytes(&body)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(serde_json::json!({
+        "match": top,
+        "scores": scores,
+    })))
+}
+
+async fn api_promote_guest_speaker(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<PromoteGuestReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let profile = state
+        .voice_identity
+        .promote_guest(req.guest_id.as_deref(), &req.name, req.is_owner)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "ok": true, "speaker": profile })))
+}
+
+async fn api_update_speaker(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<UpdateSpeakerReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let profile = state
+        .voice_identity
+        .update_speaker(&id, req.name, req.is_owner, req.preferred_voice)
+        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "ok": true, "speaker": profile })))
+}
+
+async fn api_delete_speaker(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    state.auth.require_auth(&headers)?;
+    let removed = state
+        .voice_identity
+        .delete_speaker(&id)
+        .map_err(internal_err)?;
+    Ok(Json(serde_json::json!({ "ok": true, "removed": removed })))
 }
 
 #[derive(Deserialize)]
@@ -4691,11 +4861,13 @@ mod plugin_tool_api_tests {
         let telemetry = Arc::new(telemetry::Telemetry::open(tmp));
         let skydive = Arc::new(skydive::service::SkydiveService::open(tmp, false));
         let streamclip = Arc::new(StreamClipService::open(tmp, tmp));
+        let voice_identity = Arc::new(voice_identity::VoiceIdentityEngine::open(tmp).unwrap());
         let audio_router = new_shared_audio_router();
         voice.attach_audio_router(Arc::clone(&audio_router));
         Arc::new(AppState {
             store,
             voice,
+            voice_identity,
             vad,
             agent,
             shell,

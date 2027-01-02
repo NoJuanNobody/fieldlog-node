@@ -45,6 +45,8 @@ pub struct EntryManifest {
     pub audio_mode: Option<String>,
     #[serde(default)]
     pub audio_sources: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speakers: Vec<String>,
     pub manifest_hash: String,
     pub signature: String,
 }
@@ -293,6 +295,7 @@ impl CasStore {
             transcript_status: None,
             audio_mode,
             audio_sources,
+            speakers: Vec::new(),
             manifest_hash: String::new(),
             signature: String::new(),
         };

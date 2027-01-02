@@ -5568,7 +5568,10 @@
                 if (evt.type === 'new_session') {
                   announceFreshSession();
                 } else if (evt.type === 'transcript' && evt.text) {
-                  showLiveCaption('you', evt.text, '', false);
+                  const spkBadge = evt.speaker_name
+                    ? `[${evt.speaker_name}${evt.is_enrolled && typeof evt.speaker_confidence === 'number' ? ' · ' + Math.round(evt.speaker_confidence * 100) + '%' : ''}] `
+                    : '';
+                  showLiveCaption('you', spkBadge + evt.text, '', false);
                 } else if (evt.type === 'sentence' && evt.text) {
                   showLiveCaption('ai', evt.text, '', true);
                 }

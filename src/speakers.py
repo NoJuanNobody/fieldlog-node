@@ -10,6 +10,70 @@ import sherpa_onnx as so
 
 RATE = 16000
 WINDOW = 1800
+VOICEPRINT_THRESHOLD = 0.72
+
+
+def load_voiceprints(path_str):
+    if not path_str:
+        return []
+    p = Path(path_str)
+    if not p.is_file():
+        return []
+    try:
+        data = json.loads(p.read_text())
+        out = []
+        for spk in data.get('speakers', []):
+            emb = np.asarray(spk.get('embedding', []), dtype='float32')
+            norm = float(np.linalg.norm(emb))
+            if norm > 1e-8 and spk.get('name'):
+                out.append((spk['name'], emb / norm))
+        return out
+    except Exception:
+        return []
+
+
+def resolve_cluster_names(window_f32, spans, models, voiceprints):
+    if not voiceprints or not spans:
+        return {}
+    try:
+        cfg = so.SpeakerEmbeddingExtractorConfig(model=str(models / 'embed.onnx'))
+        if not cfg.validate():
+            return {}
+        ext = so.SpeakerEmbeddingExtractor(cfg)
+    except Exception:
+        return {}
+
+    by_speaker = {}
+    for start, end, spk in spans:
+        seg = window_f32[int(max(0, start) * RATE):int(min(len(window_f32) / RATE, end) * RATE)]
+        if len(seg) < RATE // 3:
+            continue
+        stream = ext.create_stream()
+        stream.accept_waveform(RATE, seg)
+        stream.input_finished()
+        if not ext.is_ready(stream):
+            continue
+        vec = np.asarray(ext.compute(stream), dtype='float32')
+        norm = float(np.linalg.norm(vec))
+        if norm > 1e-8:
+            by_speaker.setdefault(spk, []).append(vec / norm)
+
+    resolved = {}
+    for spk, vecs in by_speaker.items():
+        centroid = np.mean(vecs, axis=0)
+        norm = float(np.linalg.norm(centroid))
+        if norm < 1e-8:
+            continue
+        centroid /= norm
+        best_name, best_score = None, -1.0
+        for name, ref in voiceprints:
+            if len(ref) == len(centroid):
+                score = float(np.dot(centroid, ref))
+                if score > best_score:
+                    best_name, best_score = name, score
+        if best_name and best_score >= VOICEPRINT_THRESHOLD:
+            resolved[spk] = best_name
+    return resolved
 
 
 def detector(models, count):
@@ -55,8 +119,9 @@ def decode(files, whisper, model, language):
         path.unlink()
 
 
-def transcribe(source, models, dual, ffmpeg, whisper, model, language, count="-1"):
+def transcribe(source, models, dual, ffmpeg, whisper, model, language, count="-1", voiceprints_path=""):
     engine = detector(models, int(count))
+    voiceprints = load_voiceprints(voiceprints_path)
     turns = []
     for channel in (['Mic', 'System'] if dual else ['']):
         raw = source.parent / 'speaker-audio.pcm'
@@ -70,7 +135,9 @@ def transcribe(source, models, dual, ffmpeg, whisper, model, language, count="-1
         pcm = np.memmap(raw, dtype='<i2', mode='r')
         for offset in range(0,len(pcm),WINDOW*RATE):
             window = pcm[offset:offset+WINDOW*RATE]
-            spans = regions(engine,window.astype('float32') / 32768)
+            window_f32 = window.astype('float32') / 32768
+            spans = regions(engine, window_f32)
+            known_names = resolve_cluster_names(window_f32, spans, models, voiceprints)
             labels = {}
             for first in range(0,len(spans),32):
                 batch = spans[first:first+32]
@@ -93,8 +160,11 @@ def transcribe(source, models, dual, ffmpeg, whisper, model, language, count="-1
                 for text,(_,start,speaker) in zip(texts,files):
                     if not text:
                         continue
-                    number = labels.setdefault(speaker,len(labels)+1)
-                    label = f'Speaker {number}'
+                    if speaker in known_names:
+                        label = known_names[speaker]
+                    else:
+                        number = labels.setdefault(speaker,len(labels)+1)
+                        label = f'Speaker {number}'
                     if channel:
                         label = f'{channel} · {label}'
                     if len(pcm)>WINDOW*RATE:
