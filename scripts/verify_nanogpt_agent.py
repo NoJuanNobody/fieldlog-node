@@ -8,10 +8,12 @@ import argparse
 import json
 import math
 import os
+import socket
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -59,7 +61,237 @@ def synth_speech_16k(text: str, out_wav: Path, out_f32: Path):
     )
 
 
-def run_checks(base_url: str, timeout: int):
+def _pick_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _resolve_node_binary(explicit_bin: str = None) -> Path:
+    candidates = []
+    if explicit_bin:
+        candidates.append(Path(explicit_bin))
+    candidates.extend([
+        REPO_ROOT / "target" / "debug" / "fieldlog-node",
+        REPO_ROOT / "target" / "release" / "fieldlog-node",
+        NODE_BIN,
+    ])
+    for p in candidates:
+        if p.exists() and os.access(p, os.X_OK):
+            return p
+    raise FileNotFoundError(f"No executable fieldlog-node binary found in {[str(c) for c in candidates]}")
+
+
+def _read_exact(stream, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = stream.read(n - len(buf))
+        if not chunk:
+            break
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _select_loud_speech_frames(f32_bytes: bytes, frame_samples: int = 1536, count: int = 3):
+    frame_bytes = frame_samples * 4
+    scored = []
+    for off in range(0, len(f32_bytes) - frame_bytes + 1, frame_bytes):
+        chunk = f32_bytes[off : off + frame_bytes]
+        samples = struct.unpack(f"<{frame_samples}f", chunk)
+        rms = math.sqrt(sum(s * s for s in samples) / frame_samples)
+        scored.append((rms, off, chunk))
+    if not scored:
+        raise RuntimeError("synthesized speech fixture is shorter than one VAD frame")
+    best_idx = max(range(len(scored)), key=lambda i: scored[i][0])
+    # Return a contiguous window starting at the loudest frame (or slightly before)
+    start = max(0, min(best_idx, len(scored) - count))
+    return [scored[i][2] for i in range(start, min(len(scored), start + count))]
+
+
+def run_barge_in_test(
+    bin_path: str = None,
+    offset_ms: int = 160,
+    max_halt_ms: float = 150.0,
+    timeout: int = 30,
+):
+    """Spawn a fresh fieldlog-node pipeline, start paced TTS playback, inject a speech frame
+    at a known offset mid-playback, and assert adaptive ducking + TTS halt within 150ms."""
+    node_bin = _resolve_node_binary(bin_path)
+    port = _pick_free_port()
+    base_url = f"http://127.0.0.1:{port}"
+
+    with tempfile.TemporaryDirectory(prefix="fieldlog_barge_in_") as td:
+        td_path = Path(td)
+        wav_path = td_path / "barge_speech.wav"
+        f32_path = td_path / "barge_speech.f32"
+        synth_speech_16k("Stop talking right now, I want to interrupt.", wav_path, f32_path)
+        speech_frames = _select_loud_speech_frames(f32_path.read_bytes())
+        silence_frame = b"\x00" * (1536 * 4)
+
+        env = os.environ.copy()
+        env.pop("PORT", None)
+        env.pop("RAILWAY_PUBLIC_DOMAIN", None)
+        env["FIELDLOG_BIND"] = f"127.0.0.1:{port}"
+        env["FIELDLOG_DATA_DIR"] = str(td_path / "data")
+        env["FIELDLOG_VAD_SCRIPT"] = str(REPO_ROOT / "scripts" / "vad_worker.py")
+
+        proc = subprocess.Popen(
+            [str(node_bin)],
+            cwd=str(REPO_ROOT),
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            # Wait for spawned pipeline to come up
+            deadline = time.monotonic() + min(timeout, 20)
+            ready = False
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    return False, f"spawned fieldlog-node exited early with code {proc.returncode}"
+                try:
+                    status, _ = http_json(f"{base_url}/api/node/info", timeout=2)
+                    if status == 200:
+                        ready = True
+                        break
+                except Exception:
+                    time.sleep(0.1)
+            if not ready:
+                return False, f"spawned fieldlog-node at {base_url} did not become ready"
+
+            # Pre-warm Silero VAD sidecar so cold-start latency doesn't pollute the 150ms budget
+            http_raw(
+                f"{base_url}/api/voice/vad",
+                method="POST",
+                data=silence_frame,
+                content_type="application/octet-stream",
+                timeout=15,
+            )
+            http_raw(f"{base_url}/api/voice/vad/reset", method="POST", timeout=5)
+
+            first_pcm_evt = threading.Event()
+            stream_done_evt = threading.Event()
+            stream_state = {
+                "pcm_chunks": 0,
+                "pcm_bytes": 0,
+                "barge_in_event": None,
+                "done_event": None,
+                "halt_ts": None,
+                "error": None,
+            }
+
+            tts_payload = json.dumps(
+                {
+                    "text": (
+                        "This is a multi sentence spoken response used to verify real time barge in "
+                        "actuation during active playback. When the user begins speaking mid sentence, "
+                        "the pipeline should duck smoothly through the adaptive audio router and halt "
+                        "streaming well within one hundred fifty milliseconds."
+                    ),
+                    "pace_realtime": True,
+                }
+            ).encode("utf-8")
+
+            def stream_reader():
+                try:
+                    req = urllib.request.Request(
+                        f"{base_url}/api/voice/tts/stream",
+                        data=tts_payload,
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=timeout) as resp:
+                        while True:
+                            hdr = _read_exact(resp, 5)
+                            if len(hdr) < 5:
+                                break
+                            kind = hdr[0]
+                            plen = struct.unpack(">I", hdr[1:5])[0]
+                            payload = _read_exact(resp, plen) if plen > 0 else b""
+                            if kind == 2:
+                                stream_state["pcm_chunks"] += 1
+                                stream_state["pcm_bytes"] += len(payload)
+                                if not first_pcm_evt.is_set():
+                                    first_pcm_evt.set()
+                            elif kind in (1, 3):
+                                try:
+                                    evt = json.loads(payload.decode("utf-8", "replace"))
+                                except Exception:
+                                    evt = {}
+                                if evt.get("type") == "barge_in":
+                                    stream_state["barge_in_event"] = evt
+                                elif evt.get("type") == "done":
+                                    stream_state["done_event"] = evt
+                                    stream_state["halt_ts"] = time.monotonic()
+                                    break
+                    if stream_state["halt_ts"] is None:
+                        stream_state["halt_ts"] = time.monotonic()
+                except Exception as e:
+                    stream_state["error"] = str(e)
+                    stream_state["halt_ts"] = time.monotonic()
+                finally:
+                    stream_done_evt.set()
+
+            t = threading.Thread(target=stream_reader, daemon=True)
+            t.start()
+
+            if not first_pcm_evt.wait(timeout=min(timeout, 20)):
+                return False, f"TTS stream did not emit PCM frames (err={stream_state['error']})"
+
+            # Wait known offset mid-playback before injecting speech frame
+            time.sleep(offset_ms / 1000.0)
+            if stream_done_evt.is_set():
+                return False, "TTS stream finished before speech frame injection offset"
+
+            inject_ts = time.monotonic()
+            vad_resp = {}
+            for frame in speech_frames:
+                _, raw = http_raw(
+                    f"{base_url}/api/voice/vad",
+                    method="POST",
+                    data=frame,
+                    content_type="application/octet-stream",
+                    timeout=5,
+                )
+                vad_resp = json.loads(raw.decode("utf-8"))
+                if vad_resp.get("barge_in_triggered") or vad_resp.get("speech"):
+                    break
+
+            if not stream_done_evt.wait(timeout=5.0):
+                return False, "TTS stream did not halt within 5s of VAD speech injection"
+
+            halt_ms = (stream_state["halt_ts"] - inject_ts) * 1000.0
+            barge_evt = stream_state["barge_in_event"] or {}
+            done_evt = stream_state["done_event"] or {}
+            ducking_db = barge_evt.get("ducking_db", vad_resp.get("ducking_db", 0.0))
+            interrupted = bool(done_evt.get("interrupted"))
+            barge_fired = bool(vad_resp.get("barge_in_triggered")) or bool(barge_evt)
+
+            ok = (
+                stream_state["error"] is None
+                and barge_fired
+                and interrupted
+                and isinstance(ducking_db, (int, float))
+                and ducking_db < 0.0
+                and halt_ms <= max_halt_ms
+            )
+            detail = (
+                f"halt_ms={halt_ms:.1f}ms (limit={max_halt_ms:.0f}ms), "
+                f"offset_ms={offset_ms}, vad_prob={vad_resp.get('prob', 0.0):.3f}, "
+                f"ducking_db={ducking_db}, interrupted={interrupted}, "
+                f"pcm_chunks={stream_state['pcm_chunks']}, err={stream_state['error']}"
+            )
+            return ok, detail
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+
+
+def run_checks(base_url: str, timeout: int, bin_path: str = None):
     results = []
 
     def record(name: str, ok: bool, detail: str):
@@ -262,6 +494,13 @@ def run_checks(base_url: str, timeout: int):
     except Exception as e:
         record("installed_binaries_fresh", False, f"error: {e}")
 
+    # 10. Barge-in actuation test (spawn pipeline, start TTS, inject speech frame, assert halt <= 150ms)
+    try:
+        ok, detail = run_barge_in_test(bin_path=bin_path, timeout=timeout)
+        record("barge_in_actuation_150ms", ok, detail)
+    except Exception as e:
+        record("barge_in_actuation_150ms", False, f"error: {e}")
+
     passed = sum(1 for _, ok, _ in results if ok)
     total = len(results)
     print(f"\nSummary: {passed}/{total} checks passed.")
@@ -275,13 +514,20 @@ def main():
     ap.add_argument("--loop", action="store_true", help="Retry until all checks pass or max-iters reached")
     ap.add_argument("--max-iters", type=int, default=3)
     ap.add_argument("--sleep", type=float, default=3.0)
+    ap.add_argument("--barge-in-only", action="store_true", help="Run only the spawned-pipeline barge-in actuation test")
+    ap.add_argument("--bin", default=None, help="Path to fieldlog-node binary for spawned barge-in test")
     args = ap.parse_args()
+
+    if args.barge_in_only:
+        ok, detail = run_barge_in_test(bin_path=args.bin, timeout=args.timeout)
+        print(f"[{'PASS' if ok else 'FAIL'}] barge_in_actuation_150ms: {detail}")
+        sys.exit(0 if ok else 1)
 
     iters = args.max_iters if args.loop else 1
     for i in range(1, iters + 1):
         if iters > 1:
             print(f"=== Verification Iteration {i}/{iters} ===")
-        if run_checks(args.base_url, args.timeout):
+        if run_checks(args.base_url, args.timeout, bin_path=args.bin):
             sys.exit(0)
         if i < iters:
             time.sleep(args.sleep)
