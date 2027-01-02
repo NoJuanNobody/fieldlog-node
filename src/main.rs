@@ -743,12 +743,13 @@ async fn main() -> anyhow::Result<()> {
 
 async fn serve_root(
     Query(params): Query<std::collections::HashMap<String, String>>,
-) -> Html<&'static str> {
-    if params.contains_key("call") {
+) -> impl IntoResponse {
+    let body = if params.contains_key("call") {
         Html(INDEX_HTML)
     } else {
         Html(HARNESS_HTML)
-    }
+    };
+    ([(header::CACHE_CONTROL, "no-store")], body)
 }
 
 async fn serve_ui() -> Html<&'static str> {

@@ -1996,15 +1996,27 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         pushAudioStateToWebView()
     }
 
-    // MARK: - Main Menu (enables Cmd+C/V/X/A/Z in WKWebView inputs & terminal)
+    // MARK: - Main Menu (Apple Menu Bar: navigation, settings, capture & Edit shortcuts)
     private func setupMainMenu() {
         let mainMenu = NSMenu()
+
+        // FieldLog app menu
         let appItem = NSMenuItem()
         mainMenu.addItem(appItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "Quit FieldLog", action: #selector(quitApp), keyEquivalent: "q")
+        let settingsMenuItem = NSMenuItem(title: "Settings…", action: #selector(navigateToSettings), keyEquivalent: ",")
+        settingsMenuItem.target = self
+        appMenu.addItem(settingsMenuItem)
+        let serverItem = NSMenuItem(title: "Toggle Local / Cloud Server", action: #selector(toggleServerMode), keyEquivalent: "")
+        serverItem.target = self
+        appMenu.addItem(serverItem)
+        appMenu.addItem(NSMenuItem.separator())
+        let quitItem = NSMenuItem(title: "Quit FieldLog", action: #selector(quitApp), keyEquivalent: "q")
+        quitItem.target = self
+        appMenu.addItem(quitItem)
         appItem.submenu = appMenu
 
+        // Edit menu
         let editItem = NSMenuItem()
         mainMenu.addItem(editItem)
         let editMenu = NSMenu(title: "Edit")
@@ -2017,7 +2029,99 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = editMenu
 
+        // View menu (replaces in-page dashboard/settings menu clutter)
+        let viewItem = NSMenuItem()
+        mainMenu.addItem(viewItem)
+        let viewMenu = NSMenu(title: "View")
+        let viewRoutes: [(String, String, String)] = [
+            ("Harness", "/harness", "1"),
+            ("Dashboard", "/dashboard", "2"),
+            ("Transcriptions", "/transcriptions", "3"),
+            ("Settings", "/settings", "4"),
+            ("Camera / Voice", "/camera", "5"),
+        ]
+        for (title, path, key) in viewRoutes {
+            let item = NSMenuItem(title: title, action: #selector(navigateMainViewMenuItem(_:)), keyEquivalent: key)
+            item.target = self
+            item.representedObject = path
+            viewMenu.addItem(item)
+        }
+        viewMenu.addItem(NSMenuItem.separator())
+        let extraRoutes: [(String, String)] = [
+            ("Audio Routing Studio", "/audio"),
+            ("Telemetry", "/telemetry"),
+            ("Skydive", "/skydive"),
+        ]
+        for (title, path) in extraRoutes {
+            let item = NSMenuItem(title: title, action: #selector(navigateMainViewMenuItem(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = path
+            viewMenu.addItem(item)
+        }
+        viewMenu.addItem(NSMenuItem.separator())
+        let videoLayerMenu = NSMenu(title: "Video Layer")
+        for (label, modeKey) in [("Fullscreen", "fullscreen"), ("PiP Floating Window", "pip"), ("Hidden", "hidden")] {
+            let mItem = NSMenuItem(title: label, action: #selector(selectVideoLayerModeMenuItem(_:)), keyEquivalent: "")
+            mItem.target = self
+            mItem.representedObject = modeKey
+            videoLayerMenu.addItem(mItem)
+        }
+        let videoLayerSub = NSMenuItem(title: "Video Layer", action: nil, keyEquivalent: "")
+        videoLayerSub.submenu = videoLayerMenu
+        viewMenu.addItem(videoLayerSub)
+
+        let sidekickItem = NSMenuItem(title: "Toggle Sidekick", action: #selector(toggleSidekickAction), keyEquivalent: "\\")
+        sidekickItem.target = self
+        viewMenu.addItem(sidekickItem)
+        viewItem.submenu = viewMenu
+
+        // Capture & Audio menu (settings moved out of the window chrome)
+        let captureItem = NSMenuItem()
+        mainMenu.addItem(captureItem)
+        let captureMenu = NSMenu(title: "Audio & Capture")
+        let captureActions: [(String, Selector, String)] = [
+            ("Toggle Headphone Audio Capture", #selector(toggleHeadphoneCapture), ""),
+            ("Toggle Separate Music Apps", #selector(toggleSeparateMusicApps), ""),
+            ("Toggle BlackHole / Loopback Input", #selector(toggleLoopbackSource), ""),
+            ("Toggle Screen Recording", #selector(toggleScreenCapture), ""),
+            ("Toggle Floating Activity HUD", #selector(toggleActivityHUDAction), ""),
+        ]
+        for (title, action, key) in captureActions {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.target = self
+            captureMenu.addItem(item)
+        }
+        captureItem.submenu = captureMenu
+
         NSApp.mainMenu = mainMenu
+    }
+
+    @objc private func navigateToSettings() {
+        navigateMainWindow(to: "/settings")
+    }
+
+    @objc private func navigateMainViewMenuItem(_ sender: NSMenuItem) {
+        if let path = sender.representedObject as? String {
+            navigateMainWindow(to: path)
+        }
+    }
+
+    private func navigateMainWindow(to path: String) {
+        let segMap: [String: Int] = ["/harness": 0, "/dashboard": 1, "/transcriptions": 2, "/settings": 3]
+        if let idx = segMap[path] {
+            sidekickTabControl?.selectedSegment = idx
+        }
+        if let url = URL(string: activeBaseURL + path) {
+            if isSidekickOpen && path != "/camera" {
+                sidekickWebView?.load(URLRequest(url: url))
+                window.makeKeyAndOrderFront(nil)
+                window.makeFirstResponder(sidekickWebView)
+            } else {
+                cameraWebView?.load(URLRequest(url: url))
+                window.makeKeyAndOrderFront(nil)
+                window.makeFirstResponder(cameraWebView)
+            }
+        }
     }
 
     // MARK: - Menu Bar Toolbar Item
@@ -2211,38 +2315,18 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         borderLine.layer?.addSublayer(spectrum)
         toolbar.addSubview(borderLine)
 
-        // Cloud / Local mode toggle button (placed to the right of traffic lights)
+        // Keep state buttons instantiated for menu/state sync, but keep settings clutter OUT of the window toolbar
+        // (they live in the Apple Menu Bar → Audio & Capture / FieldLog and the menu bar status menu).
         modeBtn = NSButton(title: useCloud ? "Cloud" : "Local", target: self, action: #selector(toggleServerMode))
-        modeBtn.bezelStyle = .rounded
-        modeBtn.controlSize = .small
-        modeBtn.font = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .medium)
-        modeBtn.frame = NSRect(x: 78, y: 7, width: 58, height: 24)
-        toolbar.addSubview(modeBtn)
-
-        // Mic + Headphone audio capture toggle
         audioBtn = NSButton(title: captureHeadphones ? "Mix+🎧" : "Mics", target: self, action: #selector(toggleHeadphoneCapture))
-        audioBtn.bezelStyle = .rounded
-        audioBtn.controlSize = .small
-        audioBtn.font = NSFont.monospacedSystemFont(ofSize: 10.0, weight: .medium)
-        audioBtn.toolTip = "Toggle Headphone/System Audio capture (Click if Perm needed to open macOS Settings)"
-        audioBtn.frame = NSRect(x: 140, y: 7, width: 70, height: 24)
-        toolbar.addSubview(audioBtn)
-
-        // Native Screen Recording toggle (1280x720 YouTube-ready capture + Camera PiP)
         screenBtn = NSButton(title: "🖥 Off", target: self, action: #selector(toggleScreenCapture))
-        screenBtn.bezelStyle = .rounded
-        screenBtn.controlSize = .small
-        screenBtn.font = NSFont.monospacedSystemFont(ofSize: 10.0, weight: .medium)
-        screenBtn.toolTip = "Toggle Screen Recording (records your desktop + camera PiP for YouTube clips)"
-        screenBtn.frame = NSRect(x: 214, y: 7, width: 64, height: 24)
-        toolbar.addSubview(screenBtn)
 
-        // Sidekick tab switcher (Dashboard | Transcripts | Harness)
+        // Clean primary view switcher in the native toolbar (always visible)
         sidekickTabControl = NSSegmentedControl(labels: ["Harness", "Dashboard", "Transcriptions", "Settings"], trackingMode: .selectOne, target: self, action: #selector(sidekickTabChanged(_:)))
         sidekickTabControl.selectedSegment = 0
         sidekickTabControl.controlSize = .small
-        sidekickTabControl.frame = NSRect(x: 266, y: 7, width: 310, height: 24)
-        sidekickTabControl.isHidden = !isSidekickOpen
+        sidekickTabControl.frame = NSRect(x: 78, y: 7, width: 320, height: 24)
+        sidekickTabControl.isHidden = false
         toolbar.addSubview(sidekickTabControl)
 
         // Sidekick toggle button (right-aligned)
@@ -2388,7 +2472,7 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
 
     private func applySidekickState(_ open: Bool, animate: Bool) {
         sidekickContainer.isHidden = !open
-        sidekickTabControl.isHidden = !open
+        sidekickTabControl.isHidden = false
         sidekickToggleBtn.title = open ? "Hide Sidekick" : "Sidekick"
         pushSidekickStateToWebView()
 
@@ -2416,7 +2500,14 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
     }
 
     @objc private func sidekickTabChanged(_ sender: NSSegmentedControl) {
-        loadSidekickPane()
+        let path: String
+        switch sender.selectedSegment {
+        case 1: path = "/dashboard"
+        case 2: path = "/transcriptions"
+        case 3: path = "/settings"
+        default: path = "/harness"
+        }
+        navigateMainWindow(to: path)
     }
 
     private func loadSidekickPane() {
@@ -2446,7 +2537,7 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         if !useCloud {
             waitForLocalServerAndLoad()
         } else {
-            if let url = URL(string: cloudBaseURL + "/") {
+            if let url = URL(string: cloudBaseURL + "/harness") {
                 cameraWebView.load(URLRequest(url: url))
             }
             if isSidekickOpen {
@@ -2613,7 +2704,7 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
 
     private func waitForLocalServerAndLoad(attempt: Int = 0) {
         if checkLocalServerAlive() || attempt >= 25 {
-            if let url = URL(string: localBaseURL + "/") {
+            if let url = URL(string: localBaseURL + "/harness") {
                 cameraWebView.load(URLRequest(url: url))
             }
             if isSidekickOpen {
