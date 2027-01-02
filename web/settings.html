@@ -12,7 +12,7 @@
   label{display:grid;gap:4px;font-size:.9em;margin:.6rem 0}
   select,input[type=text],input[type=password]{padding:.55rem .7rem;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:#0d1411;color:#e6f2ec;font-size:1em}
   button{padding:.5rem 1rem;border-radius:8px;border:1px solid rgba(16,185,129,.5);background:rgba(16,185,129,.15);color:#6ee7b7;cursor:pointer;font-weight:600}
-  .row{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}.row>*{flex:1}.row button{flex:0}
+  .row{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}.row>*{flex:1;min-width:140px}.row button{flex:0 0 auto;white-space:nowrap}
   .ok{color:#4ade80}.warn{color:#fbbf24}
   input[type=range]{width:100%;accent-color:#10b981}
   ul{margin:.3rem 0;padding-left:1.2rem} a{color:#6ee7b7}
@@ -39,8 +39,24 @@
   } catch (_) {}
 </script>
 <h1>Settings</h1>
-<p class="muted">Model, voice, and sources — everything that used to crowd the Sources tab.
-The quick popover on the main screen now only handles camera, mic, and screen.</p>
+<p class="muted">Voiceprints, model, voice, and sources — everything in one place.</p>
+
+<div class="card" id="voiceprints-card" style="border-color:rgba(16,185,129,.45);background:rgba(16,185,129,.07)">
+  <h2>🎙️ Voiceprint Identity (Local)</h2>
+  <p id="vp-status" class="muted">Checking local speaker model…</p>
+  <div class="row" style="margin:.6rem 0">
+    <input id="vp-name" type="text" placeholder="Your name (e.g. Alejandro)" value="Alejandro">
+    <label style="display:inline-flex;align-items:center;gap:6px;margin:0;flex:0 0 auto;min-width:auto;font-size:.88em">
+      <input id="vp-owner" type="checkbox" checked> Owner
+    </label>
+  </div>
+  <div class="row" style="margin:.6rem 0">
+    <button id="vp-enroll-btn" type="button" style="background:#10b981;color:#052e16;border-color:#34d399;padding:.65rem 1.1rem;font-size:.95em">● Record Voice Sample (4s)</button>
+    <button id="vp-test-btn" type="button" style="border-color:rgba(255,255,255,.28);background:rgba(255,255,255,.08);color:#e6f2ec;padding:.65rem 1.1rem;font-size:.95em">▶ Test Voice Model</button>
+  </div>
+  <p id="vp-feedback" class="muted" style="min-height:1.2em"></p>
+  <div id="vp-list"></div>
+</div>
 
 <div class="card">
   <h2>🧠 Brain — model</h2>
@@ -70,21 +86,6 @@ The quick popover on the main screen now only handles camera, mic, and screen.</
   <label>Voice boost <span id="boost-val" class="muted"></span>
     <input id="boost" type="range" min="0.5" max="2.5" step="0.05"></label>
   <p class="muted">Voice settings are shared with the main screen (same browser storage).</p>
-</div>
-
-<div class="card" id="voiceprints-card">
-  <h2>🎙️ Voiceprint Identity (Local)</h2>
-  <p id="vp-status" class="muted">Checking local speaker model…</p>
-  <div class="row" style="margin:.6rem 0">
-    <input id="vp-name" type="text" placeholder="Speaker name (e.g. Alejandro)">
-    <label style="display:inline-flex;align-items:center;gap:6px;margin:0;flex:0 0 auto;font-size:.88em">
-      <input id="vp-owner" type="checkbox"> Owner
-    </label>
-    <button id="vp-enroll-btn" type="button">Record 4s Sample</button>
-    <button id="vp-test-btn" type="button" style="border-color:rgba(255,255,255,.22);background:rgba(255,255,255,.06);color:#e6f2ec">Test Voice</button>
-  </div>
-  <p id="vp-feedback" class="muted" style="min-height:1.2em"></p>
-  <div id="vp-list"></div>
 </div>
 
 <div class="card">

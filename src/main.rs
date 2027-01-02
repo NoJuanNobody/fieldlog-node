@@ -778,8 +778,11 @@ async fn serve_skydive() -> Html<&'static str> {
 
 /// Settings page: brain/model/voice configuration + source inventory.
 /// `/brain` and `/sources` are kept as aliases for earlier names.
-async fn serve_settings() -> Html<&'static str> {
-    Html(SETTINGS_HTML)
+async fn serve_settings() -> impl IntoResponse {
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Html(SETTINGS_HTML),
+    )
 }
 
 /// Records allowlisted telemetry per request: method + matched route
