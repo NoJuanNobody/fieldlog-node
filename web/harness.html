@@ -1418,6 +1418,10 @@
         <a class="nav-link active" href="/harness">Harness Shell</a>
       </nav>
       <div class="status-group">
+        <button id="streamclip-pill" class="activity-pill" title="Toggle StreamClip Live AI Clipping Drawer">
+          <span class="activity-dot"></span>
+          <span id="streamclip-pill-text">StreamClip: Off</span>
+        </button>
         <button id="activity-pill" class="activity-pill" title="Toggle Live Processes &amp; Audit Drawer">
           <span class="activity-dot"></span>
           <span id="activity-pill-text">Idle (0 running)</span>
@@ -1488,6 +1492,39 @@
     </div>
     <div id="proc-list" class="proc-list">
       <div class="proc-empty">Connecting to live process supervisor…</div>
+    </div>
+  </aside>
+
+  <aside id="streamclip-drawer" class="proc-drawer hidden" aria-label="StreamClip Live AI Clipping Pipeline">
+    <div class="proc-drawer-head">
+      <div class="proc-drawer-title">
+        <span class="dot"></span>
+        <span>StreamClip Pipeline</span>
+        <span id="sc-status-badge" class="proc-badge">idle</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <button id="btn-sc-clip-now" class="btn primary" title="Immediately clip the ring buffer ('clip that')">✂ Clip That</button>
+        <button id="btn-close-sc-drawer" class="btn" title="Close drawer">×</button>
+      </div>
+    </div>
+    <div style="padding:10px 14px;border-bottom:1px solid rgba(255,255,255,0.08);display:flex;flex-direction:column;gap:8px;">
+      <div style="display:flex;gap:6px;">
+        <input id="sc-source-url" type="text" placeholder="srt://... or rtmp://... or /path/to/stream.mp4"
+               style="flex:1;background:#111114;color:#f4f4f5;border:1px solid rgba(255,255,255,0.14);border-radius:6px;padding:6px 8px;font-size:12px;" />
+        <button id="btn-sc-start" class="btn primary">Start</button>
+        <button id="btn-sc-stop" class="btn danger" style="display:none;">Stop</button>
+      </div>
+      <div id="sc-score-bars" style="display:grid;grid-template-columns:repeat(5,1fr);gap:6px;font-size:11px;color:#a1a1aa;">
+        <div>Audio <strong id="sc-s-audio">0.00</strong></div>
+        <div>Visual <strong id="sc-s-visual">0.00</strong></div>
+        <div>Speech <strong id="sc-s-speech">0.00</strong></div>
+        <div>Chat <strong id="sc-s-chat">0.00</strong></div>
+        <div>Score <strong id="sc-s-comp" style="color:#34d399;">0.00</strong></div>
+      </div>
+      <div id="sc-meta-line" style="font-size:11px;color:#71717a;">Ring buffer: 0 segments · Review queue ready</div>
+    </div>
+    <div id="sc-queue-list" class="proc-list">
+      <div class="proc-empty">No clips queued yet. Start a stream monitor or say "clip that".</div>
     </div>
   </aside>
 
@@ -3709,6 +3746,149 @@
 
       fetchSnapshotFallback();
       connectProcessStream();
+    })();
+
+    /* ═══════════════════════════════════════════════════════════════════════
+       STREAMCLIP LIVE AI CLIPPING DRAWER (Issue #76 — Harness-only telemetry)
+       ═══════════════════════════════════════════════════════════════════════ */
+    (() => {
+      const scPill = document.getElementById('streamclip-pill');
+      const scPillText = document.getElementById('streamclip-pill-text');
+      const scDrawer = document.getElementById('streamclip-drawer');
+      const scClose = document.getElementById('btn-close-sc-drawer');
+      const scBadge = document.getElementById('sc-status-badge');
+      const scSource = document.getElementById('sc-source-url');
+      const scStart = document.getElementById('btn-sc-start');
+      const scStop = document.getElementById('btn-sc-stop');
+      const scClipNow = document.getElementById('btn-sc-clip-now');
+      const scQueueEl = document.getElementById('sc-queue-list');
+      const scMetaEl = document.getElementById('sc-meta-line');
+      if (!scPill || !scDrawer) return;
+
+      function scHeaders() {
+        const h = { 'Content-Type': 'application/json' };
+        const tok = localStorage.getItem('fieldlog_local_token') || '';
+        if (tok) h['X-FieldLog-Local-Token'] = tok;
+        return h;
+      }
+
+      function updateScores(s) {
+        if (!s) return;
+        const fmt = (v) => Number(v || 0).toFixed(2);
+        document.getElementById('sc-s-audio').textContent = fmt(s.audio_score);
+        document.getElementById('sc-s-visual').textContent = fmt(s.visual_score);
+        document.getElementById('sc-s-speech').textContent = fmt(s.speech_score);
+        document.getElementById('sc-s-chat').textContent = fmt(s.chat_score);
+        document.getElementById('sc-s-comp').textContent = fmt(s.composite_score);
+      }
+
+      function renderQueue(clips) {
+        if (!clips || !clips.length) {
+          scQueueEl.innerHTML = '<div class="proc-empty">No clips queued yet. Start a stream monitor or say "clip that".</div>';
+          return;
+        }
+        scQueueEl.innerHTML = clips.map((c) => {
+          const esc = (s) => String(s || '').replace(/[&<>"]/g, (m) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));
+          const receipts = (c.publish_receipts || []).map((r) => `${esc(r.platform)}: ${esc(r.status)}`).join(' · ');
+          return `
+            <div style="border:1px solid rgba(255,255,255,0.09);border-radius:8px;padding:10px;margin-bottom:8px;background:rgba(24,24,27,0.7);">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">
+                <strong style="font-size:12px;color:#f4f4f5;">${esc(c.id)}</strong>
+                <span class="proc-badge">${esc(c.status)}</span>
+              </div>
+              <div style="font-size:11px;color:#d4d4d8;margin-bottom:4px;">${esc(c.caption)}</div>
+              <div style="font-size:10px;color:#71717a;margin-bottom:8px;">
+                ${esc(c.trigger_reason)} · ${(c.video_bytes / 1048576).toFixed(2)} MB · ${esc(c.hw_accel_used || 'pending')}
+                ${receipts ? '<br/>' + receipts : ''}
+                ${c.review_bundle_dir ? '<br/>Review: ' + esc(c.review_bundle_dir) : ''}
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button class="btn" data-sc-act="approve" data-id="${esc(c.id)}">✓ Approve</button>
+                <button class="btn primary" data-sc-act="tiktok" data-id="${esc(c.id)}">TikTok</button>
+                <button class="btn primary" data-sc-act="instagram" data-id="${esc(c.id)}">IG Reel</button>
+                ${c.rendered_mp4_path ? `<a class="btn" href="/api/streamclip/clips/${encodeURIComponent(c.id)}/video.mp4" target="_blank">▶ MP4</a>` : ''}
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+
+      async function refreshStreamClip() {
+        try {
+          const [stRes, qRes] = await Promise.all([
+            fetch('/api/streamclip/status'),
+            fetch('/api/streamclip/queue'),
+          ]);
+          const st = await stRes.json();
+          const q = await qRes.json();
+          scPillText.textContent = st.running ? `StreamClip: Live (${q.count})` : `StreamClip: ${q.count} clips`;
+          scBadge.textContent = st.running ? 'live' : 'idle';
+          scStart.style.display = st.running ? 'none' : '';
+          scStop.style.display = st.running ? '' : 'none';
+          if (st.source_url && !scSource.value) scSource.value = st.source_url;
+          scMetaEl.textContent = `Ring buffer: ${st.ring_segments} segs (${st.ring_duration_sec}s) · Published: ${st.published_count} · Review: ${st.review_dir}`;
+          updateScores(st.latest_score);
+          renderQueue(q.clips || []);
+        } catch (_) {}
+      }
+
+      scPill.addEventListener('click', () => {
+        scDrawer.classList.toggle('hidden');
+        if (!scDrawer.classList.contains('hidden')) refreshStreamClip();
+      });
+      scClose.addEventListener('click', () => scDrawer.classList.add('hidden'));
+
+      scStart.addEventListener('click', async () => {
+        const url = scSource.value.trim();
+        if (!url) return alert('Enter an SRT/RTMP URL or local video path');
+        await fetch('/api/streamclip/monitor/start', {
+          method: 'POST',
+          headers: scHeaders(),
+          body: JSON.stringify({ source_url: url }),
+        });
+        refreshStreamClip();
+      });
+
+      scStop.addEventListener('click', async () => {
+        await fetch('/api/streamclip/monitor/stop', { method: 'POST', headers: scHeaders() });
+        refreshStreamClip();
+      });
+
+      scClipNow.addEventListener('click', async () => {
+        await fetch('/api/streamclip/trigger', {
+          method: 'POST',
+          headers: scHeaders(),
+          body: JSON.stringify({ reason: 'Harness UI manual trigger' }),
+        });
+        refreshStreamClip();
+      });
+
+      scQueueEl.addEventListener('click', async (ev) => {
+        const btn = ev.target.closest('button[data-sc-act]');
+        if (!btn) return;
+        const id = btn.dataset.id;
+        const act = btn.dataset.scAct;
+        if (act === 'approve') {
+          await fetch(`/api/streamclip/clips/${encodeURIComponent(id)}/approve`, {
+            method: 'POST', headers: scHeaders(), body: JSON.stringify({}),
+          });
+        } else if (act === 'tiktok' || act === 'instagram') {
+          await fetch(`/api/streamclip/clips/${encodeURIComponent(id)}/publish`, {
+            method: 'POST', headers: scHeaders(), body: JSON.stringify({ platform: act }),
+          });
+        }
+        refreshStreamClip();
+      });
+
+      const es = new EventSource('/api/streamclip/events');
+      es.onmessage = (e) => {
+        try {
+          const ev = JSON.parse(e.data);
+          if (ev.type === 'score_sample') updateScores(ev.scores);
+          refreshStreamClip();
+        } catch (_) {}
+      };
+      refreshStreamClip();
     })();
   </script>
 </body>
