@@ -2623,7 +2623,7 @@
     <div id="mixer-list"></div>
   </div>
   <div id="status-dot" aria-label="Node status"></div>
-  <a id="agent-hud" href="/dashboard" aria-live="polite" title="Open agent activity in Dashboard">
+  <a id="agent-hud" href="/harness" aria-live="polite" title="Open agent activity in Harness">
     <span class="hud-dot"></span>
     <span id="agent-hud-text">Agent ready</span>
   </a>
@@ -2636,7 +2636,7 @@
   <div id="dock-hotspot" class="revealed">
     <div id="dock-pill" aria-hidden="true"></div>
     <div id="dock">
-      <button id="btn-vault" class="icon-btn" aria-label="Open field logs">
+      <a id="btn-vault" class="icon-btn" href="/transcriptions" aria-label="Open transcriptions" title="Transcriptions">
         <span class="vault-dot"></span>
         <svg viewBox="0 0 24 24">
           <rect x="3" y="3" width="7" height="7" rx="2"></rect>
@@ -2644,7 +2644,7 @@
           <rect x="3" y="14" width="7" height="7" rx="2"></rect>
           <rect x="14" y="14" width="7" height="7" rx="2"></rect>
         </svg>
-      </button>
+      </a>
 
       <button id="btn-record" class="icon-btn" aria-label="Record video field log">
         <span class="core"></span>
@@ -2694,18 +2694,7 @@
 
   <!-- Embedded plugin panel injection deprecated (issue #74): plugins open in /plugins -->
 
-  <!-- Pure visual vault drawer -->
-  <div id="vault-overlay">
-    <div class="overlay-top">
-      <button id="btn-vault-close" class="icon-btn" aria-label="Close">
-        <svg viewBox="0 0 24 24">
-          <line x1="18" y1="6" x2="6" y2="18"></line>
-          <line x1="6" y1="6" x2="18" y2="18"></line>
-        </svg>
-      </button>
-    </div>
-    <div id="vault-grid"></div>
-  </div>
+  <!-- Field logs moved to /transcriptions and Harness telemetry per #55 -->
 
   <!-- Fullscreen video playback overlay (zero text) -->
   <div id="player-overlay">
@@ -6648,8 +6637,7 @@
       if (dur > 0) playerVideo.currentTime = ratio * dur;
     });
 
-    btnVault.addEventListener('click', openVault);
-    btnVaultClose.addEventListener('click', () => vaultOverlay.classList.remove('open'));
+    // Vault drawer removed from main surface per #55 (#btn-vault links to /transcriptions)
 
     // Plugins surface navigation (embedded zero-text panel injection deprecated in issue #74)
     const btnPlugins = document.getElementById('btn-plugins');
