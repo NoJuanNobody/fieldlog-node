@@ -348,39 +348,6 @@
       50% { box-shadow: inset 0 0 58px 6px rgba(239, 68, 68, 0.45); }
     }
 
-    /* Top-left floating pin toggle (visible in native macOS shell) */
-    #btn-float {
-      position: fixed;
-      top: max(16px, env(safe-area-inset-top));
-      left: 18px;
-      width: 40px;
-      height: 40px;
-      display: none;
-      z-index: 25;
-      background: var(--glass);
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
-    }
-
-    #btn-float.available {
-      display: flex;
-    }
-
-    #btn-float svg {
-      width: 18px;
-      height: 18px;
-    }
-
-    #btn-float.pinned {
-      border-color: rgba(16, 185, 129, 0.7);
-      background: rgba(16, 185, 129, 0.22);
-      box-shadow: 0 0 18px rgba(16, 185, 129, 0.45);
-    }
-
-    #btn-float.pinned svg {
-      stroke: var(--emerald);
-    }
-
     /* Top-right action bar (prevents overlap and auto-closes gap when Sidekick hides dashboard) */
     #top-actions {
       position: fixed;
@@ -1548,9 +1515,6 @@
       width: calc(100% - 328px);
       transition: left 0.24s ease, width 0.24s ease;
     }
-    body.contacts-open #btn-float {
-      left: 344px;
-    }
     body.contacts-open #status-dot {
       left: 346px;
     }
@@ -1581,9 +1545,6 @@
       body.contacts-open #stage {
         left: 0;
         width: 100%;
-      }
-      body.contacts-open #btn-float {
-        left: 16px;
       }
       #contacts-rail {
         width: min(328px, 88vw);
@@ -2605,12 +2566,6 @@
 
   <div class="vignette"></div>
   <div id="rec-aura"></div>
-  <button id="btn-float" class="icon-btn" aria-label="Toggle float above apps">
-    <svg viewBox="0 0 24 24">
-      <path d="M12 17v5"></path>
-      <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6a1 1 0 0 1 1-1h1V3H7v2h1a1 1 0 0 1 1 1z"></path>
-    </svg>
-  </button>
   <div id="top-actions">
     <div id="video-mode-control" role="radiogroup" aria-label="Video layer mode" title="Video Layer: Fullscreen, PiP Floating Window, or Hidden">
       <button type="button" class="vm-btn active" data-video-mode="fullscreen" role="radio" aria-checked="true" title="Fullscreen video">
@@ -2777,7 +2732,6 @@
   <script>
     const preview = document.getElementById('preview');
     const recAura = document.getElementById('rec-aura');
-    const btnFloat = document.getElementById('btn-float');
     const btnCamera = document.getElementById('btn-camera');
     const btnCameraIcon = document.getElementById('btn-camera-icon');
     const btnVideoResume = document.getElementById('btn-video-resume');
@@ -6996,21 +6950,7 @@
       document.body.classList.toggle('sidekick-open', Boolean(open));
     };
 
-    // Native macOS floating-window bridge
-    window.__setFloatingState = (isFloating) => {
-      btnFloat.classList.add('available');
-      btnFloat.classList.toggle('pinned', Boolean(isFloating));
-    };
-
-    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.floatToggle) {
-      btnFloat.classList.add('available');
-      btnFloat.addEventListener('click', () => {
-        chime(560, 0.06);
-        window.webkit.messageHandlers.floatToggle.postMessage({});
-      });
-    }
-
-    // Allow dragging the native floating window from anywhere outside interactive controls
+    // Allow dragging the native window from anywhere outside interactive controls
     if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.windowDrag) {
       document.addEventListener('mousedown', (e) => {
         if (e.button !== 0) return;

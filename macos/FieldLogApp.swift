@@ -1436,7 +1436,6 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
     private var pendingPairToken: String?
     private var cameraWebViewReady = false
 
-    private let kFloatEnabled = "FieldLogFloatEnabled"
     private let kVideoLayerMode = "FieldLogVideoLayerMode"
     private let kSidekickOpen = "FieldLogSidekickOpen"
     private let kUseCloud = "FieldLogUseCloud"
@@ -1540,7 +1539,6 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         setupMenuBarItem()
         setupWindow()
         setupActivityHUD()
-        applyFloatingState(isFloating)
         applyVideoLayerMode(videoLayerMode, notifyWeb: false)
         applySidekickState(isSidekickOpen, animate: false)
         setupSystemAudioCapture()
@@ -2124,7 +2122,6 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
             (captureHeadphones ? "✓ Capture Headphone Audio" : "Capture Headphone Audio", #selector(toggleHeadphoneCapture), ""),
             (separateMusicApps ? "✓ Separate Music Apps (Spotify/Music)" : "Separate Music Apps (Spotify/Music)", #selector(toggleSeparateMusicApps), ""),
             (systemAudioSource == "loopback" ? "✓ Use BlackHole / Loopback Input" : "Use BlackHole / Loopback Input", #selector(toggleLoopbackSource), ""),
-            (isFloating ? "Disable Always on Top" : "Float Above All Apps", #selector(toggleFloatAction), ""),
             nil,
             ("Quit FieldLog", #selector(quitApp), "q")
         ]
@@ -2178,7 +2175,7 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         let contentRect = NSRect(x: 0, y: 0, width: initialWidth, height: panelHeight)
         window = FloatingPanel(
             contentRect: contentRect,
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView, .utilityWindow],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
@@ -2187,7 +2184,9 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         window.titlebarAppearsTransparent = true
         window.isMovableByWindowBackground = true
         window.hidesOnDeactivate = false
-        window.isFloatingPanel = true
+        window.isFloatingPanel = false
+        window.level = .normal
+        window.collectionBehavior = []
         window.backgroundColor = NSColor(red: 0.035, green: 0.045, blue: 0.04, alpha: 1.0)
         window.minSize = NSSize(width: 340, height: 460)
 
@@ -2455,8 +2454,6 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         }
     }
 
-    @objc private func toggleFloatAction() {
-        isFloating.toggle()
         applyFloatingState(isFloating)
     }
 
@@ -2580,7 +2577,6 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
             if let event = NSApp.currentEvent { window.performDrag(with: event) }
         } else if message.name == "sidekickToggle" {
             toggleSidekickAction()
-        } else if message.name == "floatToggle" {
             toggleFloatAction()
         } else if message.name == "videoModeChange" {
             if let dict = message.body as? [String: Any], let mode = dict["mode"] as? String {
