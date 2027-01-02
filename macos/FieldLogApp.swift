@@ -1379,6 +1379,8 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
     private var statusItem: NSStatusItem!
     private var statusHasImage = false
     private var window: FloatingPanel!
+    private var detachedPipWindow: FloatingPanel?
+    private var detachedPipWebView: WKWebView?
     private var splitView: NSSplitView!
     private var cameraWebView: WKWebView!
     private var sidekickContainer: NSView!
@@ -1477,10 +1479,7 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         set { UserDefaults.standard.set(newValue, forKey: kSystemAudioSource) }
     }
 
-    private var isFloating: Bool {
-        get { UserDefaults.standard.object(forKey: kFloatEnabled) == nil ? true : UserDefaults.standard.bool(forKey: kFloatEnabled) }
-        set { UserDefaults.standard.set(newValue, forKey: kFloatEnabled) }
-    }
+    private var isFloating: Bool { false }
 
     /// Detachable video layer mode: "fullscreen", "pip", or "hidden"
     private var videoLayerMode: String {
@@ -2293,6 +2292,7 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         let camConfig = WKWebViewConfiguration()
         camConfig.websiteDataStore = sharedStore
         camConfig.mediaTypesRequiringUserActionForPlayback = []
+        camConfig.preferences.isElementFullscreenEnabled = true
         camConfig.setURLSchemeHandler(LocalNodeSchemeHandler(localToken: localAuthToken), forURLScheme: "fieldlog-local")
         camConfig.userContentController.addUserScript(localBridgeScript)
         camConfig.userContentController.add(self, name: "sidekickToggle")
@@ -2455,12 +2455,8 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         }
     }
 
-        applyFloatingState(isFloating)
-    }
-
     private func pushFloatingStateToWebView() {
-        let effectiveFloat = isFloating || (videoLayerMode == "pip")
-        let js = "window.__setFloatingState && window.__setFloatingState(\(effectiveFloat ? "true" : "false"));"
+        let js = "window.__setFloatingState && window.__setFloatingState(\(isFloating ? "true" : "false"));"
         cameraWebView?.evaluateJavaScript(js, completionHandler: nil)
     }
 
@@ -2475,26 +2471,84 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         }
     }
 
-    /// Reuses the existing FloatingPanel float/PiP machinery when switching video layer modes.
+    /// Opens a standalone floating OS window strictly for the PiP video feed (completely detached from the main app/Harness).
+    private func openDetachedPipWindow() {
+        if let existing = detachedPipWindow {
+            existing.makeKeyAndOrderFront(nil)
+            return
+        }
+        let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let pipW: CGFloat = 360
+        let pipH: CGFloat = 216
+        let rect = NSRect(
+            x: screenFrame.maxX - pipW - 24,
+            y: screenFrame.minY + 24,
+            width: pipW,
+            height: pipH
+        )
+        let panel = FloatingPanel(
+            contentRect: rect,
+            styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        panel.title = "FieldLog PiP"
+        panel.titlebarAppearsTransparent = true
+        panel.titleVisibility = .hidden
+        panel.isMovableByWindowBackground = true
+        panel.isFloatingPanel = true
+        panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.minSize = NSSize(width: 240, height: 144)
+
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = cameraWebView.configuration.websiteDataStore
+        cfg.mediaTypesRequiringUserActionForPlayback = []
+        cfg.preferences.isElementFullscreenEnabled = true
+        cfg.setURLSchemeHandler(LocalNodeSchemeHandler(localToken: localAuthToken), forURLScheme: "fieldlog-local")
+        cfg.userContentController.add(self, name: "videoModeChange")
+
+        let wv = WKWebView(frame: panel.contentView?.bounds ?? rect, configuration: cfg)
+        wv.autoresizingMask = [.width, .height]
+        wv.uiDelegate = self
+        panel.contentView?.addSubview(wv)
+
+        let base = useCloud ? cloudBaseURL : localBaseURL
+        if let url = URL(string: base + "/camera?detached=pip") {
+            wv.load(URLRequest(url: url))
+        }
+
+        detachedPipWindow = panel
+        detachedPipWebView = wv
+        panel.orderFrontRegardless()
+    }
+
+    private func closeDetachedPipWindow() {
+        detachedPipWebView?.stopLoading()
+        detachedPipWebView?.configuration.userContentController.removeScriptMessageHandler(forName: "videoModeChange")
+        detachedPipWebView = nil
+        detachedPipWindow?.orderOut(nil)
+        detachedPipWindow = nil
+    }
+
+    /// Detaches PiP into its own standalone floating window so the main app/Harness stays normal.
     private func applyVideoLayerMode(_ mode: String, notifyWeb: Bool) {
         let normalized = (mode == "fullscreen" || mode == "pip" || mode == "hidden") ? mode : "fullscreen"
         videoLayerMode = normalized
         if normalized == "pip" {
-            window.isFloatingPanel = true
-            window.level = .floating
-            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            applyFloatingState(isFloating)
+            openDetachedPipWindow()
         } else {
+            closeDetachedPipWindow()
             applyFloatingState(isFloating)
         }
-        pushFloatingStateToWebView()
         if notifyWeb {
             pushVideoModeToWebView()
         }
     }
 
     private func applyFloatingState(_ floating: Bool) {
-        let effectiveFloat = floating || (videoLayerMode == "pip")
-        if effectiveFloat {
+        if floating {
             window.isFloatingPanel = true
             window.level = .floating
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -2578,7 +2632,6 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
             if let event = NSApp.currentEvent { window.performDrag(with: event) }
         } else if message.name == "sidekickToggle" {
             toggleSidekickAction()
-            toggleFloatAction()
         } else if message.name == "videoModeChange" {
             if let dict = message.body as? [String: Any], let mode = dict["mode"] as? String {
                 applyVideoLayerMode(mode, notifyWeb: false)

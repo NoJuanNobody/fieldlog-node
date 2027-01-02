@@ -187,6 +187,26 @@
       opacity: 0;
     }
 
+    /* Detached standalone PiP window mode (?detached=pip): pure video only, zero app chrome */
+    body.detached-pip-window > *:not(#video-layer) {
+      display: none !important;
+    }
+    body.detached-pip-window #video-layer {
+      position: fixed !important;
+      inset: 0 !important;
+      width: 100vw !important;
+      height: 100vh !important;
+      border-radius: 0 !important;
+      border: none !important;
+      display: block !important;
+    }
+    body.detached-pip-window #video-pip-chrome {
+      display: flex !important;
+      opacity: 0;
+    }
+    body.detached-pip-window:hover #video-pip-chrome {
+      opacity: 1;
+    }
     /* Single segmented Video Layer mode selector (Fullscreen / PiP / Hidden) */
     #video-mode-control {
       display: inline-flex;
@@ -6951,6 +6971,8 @@
     }
 
     // --- DETACHABLE VIDEO LAYER (fullscreen | pip | hidden) ---
+    // Takes video completely OUT of the app/Harness UI via true OS PiP / OS Fullscreen
+    // (or dedicated standalone native NSPanel / browser pop-out window).
     (function initDetachableVideoLayer() {
       const videoLayer = document.getElementById('video-layer');
       const modeControl = document.getElementById('video-mode-control');
@@ -6958,88 +6980,200 @@
       const btnPipHide = document.getElementById('btn-pip-hide');
       if (!videoLayer || !modeControl) return;
 
+      const params = new URLSearchParams(window.location.search);
+      const isDetachedPipWindow = params.get('detached') === 'pip';
+      if (isDetachedPipWindow) {
+        document.body.classList.add('detached-pip-window');
+      }
+
       const MODE_KEY = 'fieldlog_video_layer_mode';
-      const POS_KEY = 'fieldlog_video_pip_pos';
       const VALID_MODES = ['fullscreen', 'pip', 'hidden'];
       let currentMode = 'fullscreen';
+      let popoutWin = null;
 
-      function loadSavedPipPos() {
-        try {
-          const raw = localStorage.getItem(POS_KEY);
-          if (!raw) return null;
-          const parsed = JSON.parse(raw);
-          if (typeof parsed?.left === 'number' && typeof parsed?.top === 'number') {
-            return parsed;
-          }
-        } catch (_) {}
-        return null;
+      function getActiveVideoEl() {
+        const remote = document.getElementById('remote-video');
+        if (remote && remote.srcObject && remote.style.display !== 'none') return remote;
+        return document.getElementById('preview');
       }
 
-      function savePipPos(left, top) {
-        try {
-          localStorage.setItem(POS_KEY, JSON.stringify({ left: Math.round(left), top: Math.round(top) }));
-        } catch (_) {}
-      }
-
-      function clampPipPosition(left, top) {
-        const w = videoLayer.offsetWidth || 236;
-        const h = videoLayer.offsetHeight || 164;
-        const maxLeft = Math.max(12, window.innerWidth - w - 12);
-        const maxTop = Math.max(12, window.innerHeight - h - 12);
-        return {
-          left: Math.min(Math.max(12, left), maxLeft),
-          top: Math.min(Math.max(12, top), maxTop)
-        };
-      }
-
-      function applyPipPosition() {
-        const saved = loadSavedPipPos();
-        if (!saved) {
-          videoLayer.style.left = '';
-          videoLayer.style.top = '';
-          videoLayer.style.right = '';
-          videoLayer.style.bottom = '';
-          return;
-        }
-        const pos = clampPipPosition(saved.left, saved.top);
-        videoLayer.style.left = pos.left + 'px';
-        videoLayer.style.top = pos.top + 'px';
-        videoLayer.style.right = 'auto';
-        videoLayer.style.bottom = 'auto';
-      }
-
-      function setVideoLayerMode(mode, { fromNative = false, silent = false } = {}) {
-        const clean = VALID_MODES.includes(mode) ? mode : 'fullscreen';
-        currentMode = clean;
-        videoLayer.classList.remove('mode-fullscreen', 'mode-pip', 'mode-hidden');
-        videoLayer.classList.add('mode-' + clean);
-        videoLayer.dataset.mode = clean;
-
-        document.body.classList.remove('video-mode-fullscreen', 'video-mode-pip', 'video-mode-hidden');
-        document.body.classList.add('video-mode-' + clean);
-
-        if (clean === 'pip') {
-          applyPipPosition();
-        } else {
-          videoLayer.style.left = '';
-          videoLayer.style.top = '';
-          videoLayer.style.right = '';
-          videoLayer.style.bottom = '';
-        }
-
+      function syncButtons(mode) {
         modeControl.querySelectorAll('.vm-btn').forEach((btn) => {
-          const isActive = btn.dataset.videoMode === clean;
+          const isActive = btn.dataset.videoMode === mode;
           btn.classList.toggle('active', isActive);
           btn.setAttribute('aria-checked', isActive ? 'true' : 'false');
         });
+      }
 
+      function applyInlineClass(cls) {
+        videoLayer.classList.remove('mode-fullscreen', 'mode-pip', 'mode-hidden');
+        videoLayer.classList.add('mode-' + cls);
+        videoLayer.dataset.mode = cls;
+        document.body.classList.remove('video-mode-fullscreen', 'video-mode-pip', 'video-mode-hidden');
+        document.body.classList.add('video-mode-' + cls);
+        videoLayer.style.left = '';
+        videoLayer.style.top = '';
+        videoLayer.style.right = '';
+        videoLayer.style.bottom = '';
+      }
+
+      async function exitOsPipAndPopout() {
+        try {
+          if (document.pictureInPictureElement) {
+            await document.exitPictureInPicture();
+          }
+        } catch (_) {}
+        const vid = getActiveVideoEl();
+        try {
+          if (vid && vid.webkitPresentationMode === 'picture-in-picture') {
+            vid.webkitSetPresentationMode('inline');
+          }
+        } catch (_) {}
+        if (popoutWin && !popoutWin.closed) {
+          try { popoutWin.close(); } catch (_) {}
+        }
+        popoutWin = null;
+      }
+
+      async function exitOsFullscreen() {
+        try {
+          if (document.fullscreenElement) {
+            await document.exitFullscreen();
+          } else if (document.webkitFullscreenElement && document.webkitExitFullscreen) {
+            document.webkitExitFullscreen();
+          }
+        } catch (_) {}
+      }
+
+      function openBrowserPopoutPip(vid) {
+        const stream = vid && vid.srcObject;
+        if (!stream) return false;
+        const win = window.open('', 'fieldlog-detached-pip', 'popup=yes,width=420,height=250,resizable=yes');
+        if (!win) return false;
+        popoutWin = win;
+        win.document.title = 'FieldLog PiP';
+        win.document.body.style.cssText = 'margin:0;background:#000;overflow:hidden;width:100vw;height:100vh;display:flex;align-items:center;justify-content:center;';
+        const v = win.document.createElement('video');
+        v.autoplay = true;
+        v.playsInline = true;
+        v.muted = (vid.id === 'preview');
+        v.style.cssText = 'width:100%;height:100%;object-fit:cover;' + (vid.id === 'preview' ? 'transform:scaleX(-1);' : '');
+        v.srcObject = stream;
+        win.document.body.appendChild(v);
+        v.play().catch(() => {});
+        win.addEventListener('beforeunload', () => {
+          popoutWin = null;
+          if (currentMode === 'pip') {
+            setVideoLayerMode('fullscreen', { silent: true, skipOsFullscreen: true });
+          }
+        });
+        return true;
+      }
+
+      async function enterDetachedPip(fromNative) {
+        await exitOsFullscreen();
+        const vid = getActiveVideoEl();
+
+        // Inside macOS FieldLog.app, spawn a dedicated standalone floating NSPanel (outside the app/Harness)
+        if (window.webkit?.messageHandlers?.videoModeChange) {
+          applyInlineClass('hidden');
+          if (!fromNative) {
+            window.webkit.messageHandlers.videoModeChange.postMessage({ mode: 'pip', standalone: true });
+          }
+          return true;
+        }
+
+        // In desktop browsers, use true OS Picture-in-Picture first
+        if (vid) {
+          vid.disablePictureInPicture = false;
+          if (document.pictureInPictureEnabled && typeof vid.requestPictureInPicture === 'function') {
+            try {
+              await vid.requestPictureInPicture();
+              applyInlineClass('hidden');
+              return true;
+            } catch (_) {}
+          }
+          if (typeof vid.webkitSupportsPresentationMode === 'function' && vid.webkitSupportsPresentationMode('picture-in-picture')) {
+            try {
+              vid.webkitSetPresentationMode('picture-in-picture');
+              applyInlineClass('hidden');
+              return true;
+            } catch (_) {}
+          }
+          // Fallback: standalone browser popup window (still completely outside the app/Harness UI)
+          if (openBrowserPopoutPip(vid)) {
+            applyInlineClass('hidden');
+            return true;
+          }
+        }
+        return false;
+      }
+
+      async function enterDetachedFullscreen() {
+        await exitOsPipAndPopout();
+        applyInlineClass('fullscreen');
+        const vid = getActiveVideoEl();
+        if (!vid) return;
+        try {
+          if (typeof vid.requestFullscreen === 'function') {
+            await vid.requestFullscreen();
+          } else if (typeof vid.webkitRequestFullscreen === 'function') {
+            vid.webkitRequestFullscreen();
+          } else if (typeof vid.webkitEnterFullscreen === 'function') {
+            vid.webkitEnterFullscreen();
+          }
+        } catch (_) {}
+      }
+
+      async function setVideoLayerMode(mode, { fromNative = false, silent = false, skipOsFullscreen = false } = {}) {
+        const clean = VALID_MODES.includes(mode) ? mode : 'fullscreen';
+        currentMode = clean;
+        syncButtons(clean);
         try { localStorage.setItem(MODE_KEY, clean); } catch (_) {}
         if (!silent) chime(clean === 'pip' ? 620 : (clean === 'hidden' ? 420 : 520), 0.05);
 
+        if (clean === 'pip') {
+          const detached = await enterDetachedPip(fromNative);
+          if (!detached) {
+            // If video isn't ready yet, hide from inline UI until ready
+            applyInlineClass('hidden');
+          }
+          return;
+        }
+
+        await exitOsPipAndPopout();
+
         if (!fromNative && window.webkit?.messageHandlers?.videoModeChange) {
-          window.webkit.messageHandlers.videoModeChange.postMessage({ mode: clean });
+          window.webkit.messageHandlers.videoModeChange.postMessage({ mode: clean, standalone: false });
+        }
+
+        if (clean === 'hidden') {
+          await exitOsFullscreen();
+          applyInlineClass('hidden');
+        } else {
+          if (skipOsFullscreen || silent) {
+            applyInlineClass('fullscreen');
+          } else {
+            await enterDetachedFullscreen();
+          }
         }
       }
+
+      // Sync state when user closes OS Picture-in-Picture or exits OS Fullscreen
+      const previewEl = document.getElementById('preview');
+      const remoteEl = document.getElementById('remote-video');
+      [previewEl, remoteEl].filter(Boolean).forEach((v) => {
+        v.addEventListener('leavepictureinpicture', () => {
+          if (currentMode === 'pip') {
+            setVideoLayerMode('fullscreen', { silent: true, skipOsFullscreen: true });
+          }
+        });
+        v.addEventListener('webkitpresentationmodechanged', () => {
+          if (currentMode === 'pip' && v.webkitPresentationMode !== 'picture-in-picture') {
+            setVideoLayerMode('fullscreen', { silent: true, skipOsFullscreen: true });
+          }
+        });
+      });
 
       window.__fieldlogSetVideoMode = (mode, opts) => setVideoLayerMode(mode, opts || {});
 
@@ -7052,65 +7186,31 @@
       if (btnPipExpand) {
         btnPipExpand.addEventListener('click', (e) => {
           e.stopPropagation();
-          setVideoLayerMode('fullscreen');
+          if (isDetachedPipWindow && window.webkit?.messageHandlers?.videoModeChange) {
+            window.webkit.messageHandlers.videoModeChange.postMessage({ mode: 'fullscreen', standalone: false });
+          } else {
+            setVideoLayerMode('fullscreen');
+          }
         });
       }
       if (btnPipHide) {
         btnPipHide.addEventListener('click', (e) => {
           e.stopPropagation();
-          setVideoLayerMode('hidden');
+          if (isDetachedPipWindow && window.webkit?.messageHandlers?.videoModeChange) {
+            window.webkit.messageHandlers.videoModeChange.postMessage({ mode: 'hidden', standalone: false });
+          } else {
+            setVideoLayerMode('hidden');
+          }
         });
       }
 
-      // Draggable PiP floating window with persistent coordinates
-      let dragging = false;
-      let dragOffsetX = 0;
-      let dragOffsetY = 0;
-
-      videoLayer.addEventListener('pointerdown', (e) => {
-        if (currentMode !== 'pip' || e.button !== 0) return;
-        if (e.target.closest('button, a, input')) return;
-        const rect = videoLayer.getBoundingClientRect();
-        dragging = true;
-        dragOffsetX = e.clientX - rect.left;
-        dragOffsetY = e.clientY - rect.top;
-        videoLayer.classList.add('dragging');
-        videoLayer.setPointerCapture?.(e.pointerId);
-        e.preventDefault();
-        e.stopPropagation();
-      });
-
-      videoLayer.addEventListener('pointermove', (e) => {
-        if (!dragging || currentMode !== 'pip') return;
-        const pos = clampPipPosition(e.clientX - dragOffsetX, e.clientY - dragOffsetY);
-        videoLayer.style.left = pos.left + 'px';
-        videoLayer.style.top = pos.top + 'px';
-        videoLayer.style.right = 'auto';
-        videoLayer.style.bottom = 'auto';
-      });
-
-      function finishPipDrag(e) {
-        if (!dragging) return;
-        dragging = false;
-        videoLayer.classList.remove('dragging');
-        if (e && videoLayer.hasPointerCapture?.(e.pointerId)) {
-          try { videoLayer.releasePointerCapture(e.pointerId); } catch (_) {}
-        }
-        const rect = videoLayer.getBoundingClientRect();
-        const pos = clampPipPosition(rect.left, rect.top);
-        savePipPos(pos.left, pos.top);
+      // On initial load, stay inline (never force OS fullscreen/PiP without a user click)
+      if (!isDetachedPipWindow) {
+        const savedMode = (() => {
+          try { return localStorage.getItem(MODE_KEY) || 'fullscreen'; } catch (_) { return 'fullscreen'; }
+        })();
+        setVideoLayerMode(savedMode === 'hidden' ? 'hidden' : 'fullscreen', { fromNative: true, silent: true, skipOsFullscreen: true });
       }
-
-      videoLayer.addEventListener('pointerup', finishPipDrag);
-      videoLayer.addEventListener('pointercancel', finishPipDrag);
-      window.addEventListener('resize', () => {
-        if (currentMode === 'pip') applyPipPosition();
-      });
-
-      const savedMode = (() => {
-        try { return localStorage.getItem(MODE_KEY) || 'fullscreen'; } catch (_) { return 'fullscreen'; }
-      })();
-      setVideoLayerMode(savedMode, { fromNative: true, silent: true });
     })();
 
     // --- TRANSPORT-AGNOSTIC WEBRTC CALL BY NODE ID ---
