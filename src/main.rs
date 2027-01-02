@@ -76,6 +76,7 @@ const INDEX_HTML: &str = include_str!("../web/index.html");
 const DASHBOARD_HTML: &str = include_str!("../web/dashboard.html");
 const TRANSCRIPTIONS_HTML: &str = include_str!("../web/transcriptions.html");
 const HARNESS_HTML: &str = include_str!("../web/harness.html");
+const PLUGINS_HTML: &str = include_str!("../web/plugins.html");
 const XTERM_JS: &str = include_str!("../web/vendor/xterm.min.js");
 const XTERM_CSS: &str = include_str!("../web/vendor/xterm.min.css");
 const XTERM_FIT_JS: &str = include_str!("../web/vendor/addon-fit.min.js");
@@ -594,6 +595,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/app/update/apply", post(app_update_apply))
         .route("/transcriptions", get(serve_transcriptions))
         .route("/harness", get(serve_harness))
+        .route("/plugins", get(serve_plugins))
+        // Deprecated for direct zero-text embedded panel injection; retained as iframe source for /plugins?open={name}
         .route("/plugins/{name}/ui", get(serve_plugin_ui))
         .route("/api/plugins", get(plugins_list))
         .route("/api/plugins/marketplace", get(plugins_marketplace))
@@ -4469,6 +4472,12 @@ async fn app_update_apply(
     Json(updater::trigger_update(req))
 }
 
+async fn serve_plugins() -> Html<&'static str> {
+    Html(PLUGINS_HTML)
+}
+
+/// Deprecated for direct zero-text embedded panel injection (issue #74).
+/// Retained as the sandboxed iframe content source for the first-class `/plugins?open={name}` surface.
 async fn serve_plugin_ui(
     State(state): State<Arc<AppState>>,
     AxumPath(name): AxumPath<String>,
@@ -4909,7 +4918,16 @@ mod plugin_tool_api_tests {
             .execute_single_tool("plugin_open_panel", &serde_json::json!({ "name": "weather-hud" }))
             .await;
         assert!(open_res.ok, "plugin_open_panel failed: {}", open_res.output);
+        assert!(
+            open_res.output.contains("/plugins?open=weather-hud"),
+            "expected new /plugins surface URL, got: {}",
+            open_res.output
+        );
         assert!(open_res.output.contains("/plugins/weather-hud/ui"));
+
+        // First-class /plugins navigation surface renders cleanly
+        let Html(plugins_page) = serve_plugins().await;
+        assert!(plugins_page.contains("FieldLog Plugins"));
 
         let close_res = state
             .agent

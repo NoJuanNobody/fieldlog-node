@@ -1,0 +1,716 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>FieldLog — Plugins</title>
+  <link rel="icon" type="image/png" href="/signal-bloom.png">
+  <style>
+    :root {
+      --bg: #07060d;
+      --surface: #0f1117;
+      --surface-2: #171a23;
+      --border: rgba(255, 255, 255, 0.10);
+      --border-strong: rgba(255, 255, 255, 0.18);
+      --text: #f4f4f5;
+      --muted: #a1a1aa;
+      --accent: #34d399;
+      --accent-dim: rgba(52, 211, 153, 0.14);
+      --danger: #f87171;
+      --bloom: linear-gradient(115deg, #ffef24 4%, #ff721e 28%, #ff1555 56%, #ff159e 71%, #424aff 97%);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      -webkit-font-smoothing: antialiased;
+    }
+    .app {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      overflow: hidden;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 18px;
+      background: rgba(12, 13, 18, 0.94);
+      border-bottom: 2px solid transparent;
+      border-image: var(--bloom) 1;
+      flex-shrink: 0;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+      font-size: 14px;
+      color: #fff1d6;
+    }
+    .brand img { width: 22px; height: 22px; object-fit: contain; }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .nav-link {
+      color: var(--muted);
+      text-decoration: none;
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 5px 10px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+    }
+    .nav-link:hover { color: var(--text); background: var(--surface-2); }
+    .nav-link.active {
+      color: var(--text);
+      background: var(--surface-2);
+      border-color: var(--border-strong);
+    }
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 6px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      text-decoration: none;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .btn:hover { background: #202432; border-color: var(--border-strong); }
+    .btn.primary {
+      background: var(--accent-dim);
+      border-color: rgba(52, 211, 153, 0.45);
+      color: #a7f3d0;
+    }
+    .btn.primary:hover { background: rgba(52, 211, 153, 0.24); }
+    .btn.danger {
+      border-color: rgba(248, 113, 113, 0.35);
+      color: #fca5a5;
+    }
+    .btn.danger:hover { background: rgba(248, 113, 113, 0.14); }
+    .btn:disabled { opacity: 0.5; cursor: default; }
+
+    .workspace {
+      display: grid;
+      grid-template-columns: 380px 1fr;
+      flex: 1;
+      min-height: 0;
+    }
+    @media (max-width: 900px) {
+      .workspace { grid-template-columns: 1fr; grid-template-rows: 46% 54%; }
+    }
+    .sidebar {
+      display: flex;
+      flex-direction: column;
+      border-right: 1px solid var(--border);
+      background: var(--surface);
+      min-height: 0;
+    }
+    .sidebar-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .tabs {
+      display: inline-flex;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .tab-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 5px 11px;
+      border-radius: 7px;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: var(--surface-2);
+      color: var(--text);
+    }
+    .plugin-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .plugin-list.hidden { display: none; }
+    .plugin-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .plugin-card.enabled { border-color: rgba(52, 211, 153, 0.35); }
+    .plugin-card.selected {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.35);
+    }
+    .plugin-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .plugin-title {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 13.5px;
+      font-weight: 600;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: #52525b;
+      flex-shrink: 0;
+    }
+    .plugin-card.enabled .dot { background: var(--accent); }
+    .ver {
+      font-size: 11px;
+      font-family: var(--mono);
+      color: var(--muted);
+      font-weight: 400;
+    }
+    .desc {
+      font-size: 12.5px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+    .perms {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    .perm-chip {
+      font-size: 10.5px;
+      font-family: var(--mono);
+      color: #d4d4d8;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 2px 6px;
+    }
+    .actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 2px;
+    }
+    .toggle {
+      position: relative;
+      width: 36px;
+      height: 20px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: #27272a;
+      cursor: pointer;
+      padding: 0;
+      flex-shrink: 0;
+    }
+    .toggle::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 14px;
+      height: 14px;
+      border-radius: 999px;
+      background: #d4d4d8;
+      transition: transform 0.15s ease, background 0.15s ease;
+    }
+    .toggle[aria-checked="true"] {
+      background: rgba(52, 211, 153, 0.25);
+      border-color: rgba(52, 211, 153, 0.6);
+    }
+    .toggle[aria-checked="true"]::after {
+      transform: translateX(16px);
+      background: var(--accent);
+    }
+    .empty {
+      color: var(--muted);
+      font-size: 13px;
+      text-align: center;
+      padding: 28px 14px;
+      border: 1px dashed var(--border);
+      border-radius: 12px;
+    }
+
+    .stage {
+      display: flex;
+      flex-direction: column;
+      background: #0b0d13;
+      min-height: 0;
+    }
+    .stage-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(15, 17, 23, 0.9);
+      min-height: 46px;
+    }
+    .stage-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .stage-url {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .stage-body {
+      flex: 1;
+      position: relative;
+      min-height: 0;
+    }
+    .stage-placeholder {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      color: var(--muted);
+      text-align: center;
+      padding: 24px;
+    }
+    .stage-placeholder h2 {
+      margin: 0;
+      color: var(--text);
+      font-size: 16px;
+      font-weight: 600;
+    }
+    .stage-placeholder p {
+      margin: 0;
+      font-size: 13px;
+      max-width: 420px;
+      line-height: 1.5;
+    }
+    #plugin-stage-iframe {
+      width: 100%;
+      height: 100%;
+      border: none;
+      display: none;
+      background: #0b0f0d;
+    }
+    #plugin-stage-iframe.active { display: block; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <img src="/signal-bloom.png" alt="" />
+        <span>FieldLog Plugins</span>
+      </div>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a class="nav-link" href="/dashboard">Dashboard</a>
+        <a class="nav-link" href="/transcriptions">Transcripts</a>
+        <a class="nav-link" href="/harness">Harness Shell</a>
+        <a class="nav-link active" href="/plugins">Plugins</a>
+      </nav>
+      <div class="top-actions">
+        <button id="btn-refresh" class="btn" type="button">↻ Refresh</button>
+        <a class="btn primary" href="/">Camera / Voice</a>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <aside class="sidebar">
+        <div class="sidebar-head">
+          <div class="tabs" role="tablist" aria-label="Plugin sections">
+            <button id="tab-installed" class="tab-btn active" type="button" role="tab" aria-selected="true">Installed</button>
+            <button id="tab-marketplace" class="tab-btn" type="button" role="tab" aria-selected="false">Marketplace</button>
+          </div>
+          <span id="plugin-count" class="ver">0 plugins</span>
+        </div>
+        <div id="installed-list" class="plugin-list" role="tabpanel"></div>
+        <div id="marketplace-list" class="plugin-list hidden" role="tabpanel"></div>
+      </aside>
+
+      <section class="stage" aria-label="Plugin workspace">
+        <div class="stage-bar">
+          <div class="stage-title">
+            <span id="stage-plugin-name">No plugin selected</span>
+            <span id="stage-plugin-url" class="stage-url"></span>
+          </div>
+          <div class="top-actions">
+            <button id="btn-close-plugin" class="btn" type="button" style="display:none;">Close Plugin</button>
+          </div>
+        </div>
+        <div class="stage-body">
+          <div id="stage-placeholder" class="stage-placeholder">
+            <h2>Plugin Workspace</h2>
+            <p>Select an enabled plugin with a UI from the left sidebar, or let the agent open one with <code>plugin_open_panel</code>. Plugin UIs now run here instead of interrupting the zero-text conversational surface.</p>
+          </div>
+          <iframe id="plugin-stage-iframe" title="Plugin UI" sandbox="allow-scripts allow-forms allow-same-origin"></iframe>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    const tabInstalled = document.getElementById('tab-installed');
+    const tabMarketplace = document.getElementById('tab-marketplace');
+    const installedListEl = document.getElementById('installed-list');
+    const marketplaceListEl = document.getElementById('marketplace-list');
+    const pluginCountEl = document.getElementById('plugin-count');
+    const btnRefresh = document.getElementById('btn-refresh');
+    const stageNameEl = document.getElementById('stage-plugin-name');
+    const stageUrlEl = document.getElementById('stage-plugin-url');
+    const stagePlaceholder = document.getElementById('stage-placeholder');
+    const stageIframe = document.getElementById('plugin-stage-iframe');
+    const btnClosePlugin = document.getElementById('btn-close-plugin');
+
+    let activeTab = 'installed';
+    let currentOpenPlugin = null;
+
+    function authHeaders() {
+      const h = {};
+      if (window.__fieldlogLocalToken) {
+        h['X-FieldLog-Token'] = window.__fieldlogLocalToken;
+      }
+      return h;
+    }
+
+    function setTab(tab) {
+      activeTab = tab === 'marketplace' ? 'marketplace' : 'installed';
+      const isMp = activeTab === 'marketplace';
+      tabInstalled.classList.toggle('active', !isMp);
+      tabInstalled.setAttribute('aria-selected', String(!isMp));
+      tabMarketplace.classList.toggle('active', isMp);
+      tabMarketplace.setAttribute('aria-selected', String(isMp));
+      installedListEl.classList.toggle('hidden', isMp);
+      marketplaceListEl.classList.toggle('hidden', !isMp);
+      if (isMp) refreshMarketplace();
+      else refreshInstalled();
+    }
+
+    function openPluginInStage(name, uiUrl, pushQuery = true) {
+      if (!name) return;
+      const target = uiUrl || `/plugins/${encodeURIComponent(name)}/ui`;
+      currentOpenPlugin = name;
+      stageNameEl.textContent = name;
+      stageUrlEl.textContent = target;
+      stageIframe.src = target;
+      stageIframe.classList.add('active');
+      stagePlaceholder.style.display = 'none';
+      btnClosePlugin.style.display = '';
+      if (pushQuery) {
+        const nextUrl = `/plugins?open=${encodeURIComponent(name)}`;
+        if (window.location.pathname + window.location.search !== nextUrl) {
+          window.history.replaceState(null, '', nextUrl);
+        }
+      }
+      highlightSelectedCard();
+    }
+
+    function closePluginInStage() {
+      currentOpenPlugin = null;
+      stageNameEl.textContent = 'No plugin selected';
+      stageUrlEl.textContent = '';
+      stageIframe.src = 'about:blank';
+      stageIframe.classList.remove('active');
+      stagePlaceholder.style.display = '';
+      btnClosePlugin.style.display = 'none';
+      if (window.location.search) {
+        window.history.replaceState(null, '', '/plugins');
+      }
+      highlightSelectedCard();
+    }
+
+    function highlightSelectedCard() {
+      installedListEl.querySelectorAll('.plugin-card').forEach((card) => {
+        card.classList.toggle('selected', card.dataset.pluginName === currentOpenPlugin);
+      });
+    }
+
+    async function refreshInstalled() {
+      try {
+        const r = await fetch('/api/plugins', { headers: authHeaders() });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const data = await r.json();
+        const items = Array.isArray(data.plugins) ? data.plugins : [];
+        pluginCountEl.textContent = `${items.length} installed`;
+        installedListEl.innerHTML = '';
+        if (items.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'empty';
+          empty.textContent = 'No plugins installed yet. Switch to Marketplace to browse local plugins.';
+          installedListEl.appendChild(empty);
+          return;
+        }
+        for (const p of items) {
+          const card = document.createElement('div');
+          card.className = `plugin-card${p.enabled ? ' enabled' : ''}${currentOpenPlugin === p.name ? ' selected' : ''}`;
+          card.dataset.pluginName = p.name;
+
+          const head = document.createElement('div');
+          head.className = 'plugin-head';
+
+          const title = document.createElement('div');
+          title.className = 'plugin-title';
+          const dot = document.createElement('span');
+          dot.className = 'dot';
+          const nameSpan = document.createElement('span');
+          nameSpan.textContent = p.name;
+          const ver = document.createElement('span');
+          ver.className = 'ver';
+          ver.textContent = `v${p.version || '0.1.0'}`;
+          title.append(dot, nameSpan, ver);
+
+          const toggle = document.createElement('button');
+          toggle.type = 'button';
+          toggle.className = 'toggle';
+          toggle.setAttribute('role', 'switch');
+          toggle.setAttribute('aria-checked', p.enabled ? 'true' : 'false');
+          toggle.setAttribute('aria-label', `${p.enabled ? 'Disable' : 'Enable'} ${p.name}`);
+          toggle.addEventListener('click', async () => {
+            const ep = p.enabled
+              ? `/api/plugins/${encodeURIComponent(p.name)}/disable`
+              : `/api/plugins/${encodeURIComponent(p.name)}/enable`;
+            toggle.disabled = true;
+            try {
+              await fetch(ep, { method: 'POST', headers: authHeaders() });
+              if (p.enabled && currentOpenPlugin === p.name) {
+                closePluginInStage();
+              }
+            } finally {
+              await refreshInstalled();
+            }
+          });
+          head.append(title, toggle);
+          card.appendChild(head);
+
+          const desc = document.createElement('div');
+          desc.className = 'desc';
+          desc.textContent = p.description || (p.enabled ? 'Enabled' : 'Disabled (not loaded)');
+          card.appendChild(desc);
+
+          const actions = document.createElement('div');
+          actions.className = 'actions';
+          if (p.has_ui && p.enabled) {
+            const openBtn = document.createElement('button');
+            openBtn.type = 'button';
+            openBtn.className = 'btn primary';
+            openBtn.textContent = currentOpenPlugin === p.name ? 'Viewing' : 'Open UI';
+            openBtn.addEventListener('click', () => openPluginInStage(p.name, p.ui_url));
+            actions.appendChild(openBtn);
+          } else {
+            const tag = document.createElement('span');
+            tag.className = 'ver';
+            tag.textContent = p.enabled ? 'Loaded (no UI)' : 'Disabled';
+            actions.appendChild(tag);
+          }
+
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'btn danger';
+          delBtn.textContent = 'Remove';
+          delBtn.addEventListener('click', async () => {
+            delBtn.disabled = true;
+            try {
+              await fetch(`/api/plugins/${encodeURIComponent(p.name)}`, {
+                method: 'DELETE',
+                headers: authHeaders(),
+              });
+              if (currentOpenPlugin === p.name) closePluginInStage();
+            } finally {
+              await refreshInstalled();
+            }
+          });
+          actions.appendChild(delBtn);
+          card.appendChild(actions);
+          installedListEl.appendChild(card);
+        }
+      } catch (_) {}
+    }
+
+    async function refreshMarketplace() {
+      try {
+        const r = await fetch('/api/plugins/marketplace', { headers: authHeaders() });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const data = await r.json();
+        const items = Array.isArray(data.plugins) ? data.plugins : [];
+        pluginCountEl.textContent = `${items.length} in catalog`;
+        marketplaceListEl.innerHTML = '';
+        if (items.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'empty';
+          const dirHint = data.marketplace_dir ? ` (${data.marketplace_dir})` : '';
+          empty.textContent = `No marketplace plugins found in local catalog${dirHint}.`;
+          marketplaceListEl.appendChild(empty);
+          return;
+        }
+        for (const item of items) {
+          const card = document.createElement('div');
+          card.className = `plugin-card${item.installed ? ' enabled' : ''}`;
+          card.dataset.marketplaceId = item.id;
+
+          const head = document.createElement('div');
+          head.className = 'plugin-head';
+          const title = document.createElement('div');
+          title.className = 'plugin-title';
+          const nameSpan = document.createElement('span');
+          nameSpan.textContent = item.name || item.id;
+          const ver = document.createElement('span');
+          ver.className = 'ver';
+          ver.textContent = `v${item.version || '0.1.0'}`;
+          title.append(nameSpan, ver);
+          head.appendChild(title);
+          card.appendChild(head);
+
+          const perms = document.createElement('div');
+          perms.className = 'perms';
+          const list = Array.isArray(item.permissions) ? item.permissions : [];
+          if (list.length > 0) {
+            for (const perm of list) {
+              const chip = document.createElement('span');
+              chip.className = 'perm-chip';
+              chip.textContent = perm;
+              perms.appendChild(chip);
+            }
+          } else {
+            const chip = document.createElement('span');
+            chip.className = 'perm-chip';
+            chip.textContent = item.permissions_summary || 'No special permissions';
+            perms.appendChild(chip);
+          }
+          card.appendChild(perms);
+
+          const desc = document.createElement('div');
+          desc.className = 'desc';
+          desc.textContent = item.description || 'No description provided.';
+          card.appendChild(desc);
+
+          const actions = document.createElement('div');
+          actions.className = 'actions';
+          const meta = document.createElement('span');
+          meta.className = 'ver';
+          meta.textContent = item.installed
+            ? (item.enabled ? 'Installed · Enabled' : 'Installed · Disabled')
+            : (item.author ? `by ${item.author}` : 'Local catalog');
+          actions.appendChild(meta);
+
+          const installBtn = document.createElement('button');
+          installBtn.type = 'button';
+          installBtn.className = 'btn primary';
+          if (item.installed) {
+            installBtn.textContent = 'Installed';
+            installBtn.disabled = true;
+          } else {
+            installBtn.textContent = 'Install';
+            installBtn.addEventListener('click', async () => {
+              installBtn.disabled = true;
+              installBtn.textContent = 'Installing…';
+              try {
+                const resp = await fetch('/api/plugins/install', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', ...authHeaders() },
+                  body: JSON.stringify({ marketplace_id: item.id, enabled: false }),
+                });
+                if (!resp.ok) {
+                  throw new Error((await resp.text().catch(() => '')) || `HTTP ${resp.status}`);
+                }
+                await Promise.all([refreshInstalled(), refreshMarketplace()]);
+              } catch (err) {
+                installBtn.disabled = false;
+                installBtn.textContent = 'Retry Install';
+                meta.textContent = err && err.message ? err.message : 'Install failed';
+              }
+            });
+          }
+          actions.appendChild(installBtn);
+          card.appendChild(actions);
+          marketplaceListEl.appendChild(card);
+        }
+      } catch (_) {}
+    }
+
+    tabInstalled.addEventListener('click', () => setTab('installed'));
+    tabMarketplace.addEventListener('click', () => setTab('marketplace'));
+    btnRefresh.addEventListener('click', () => {
+      if (activeTab === 'marketplace') refreshMarketplace();
+      else refreshInstalled();
+    });
+    btnClosePlugin.addEventListener('click', closePluginInStage);
+
+    // Listen to agent work stream so plugin_open_panel / plugin_close_panel drive this surface live
+    function connectWorkStream() {
+      try {
+        const es = new EventSource('/api/agent/work/stream');
+        es.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(ev.data);
+            if (msg && msg.kind === 'plugin_panel') {
+              const title = String(msg.title || '');
+              if (title.startsWith('open:')) {
+                const name = title.slice('open:'.length).trim();
+                if (name) openPluginInStage(name, `/plugins/${encodeURIComponent(name)}/ui`);
+              } else if (title === 'close') {
+                closePluginInStage();
+              }
+            }
+          } catch (_) {}
+        };
+      } catch (_) {}
+    }
+
+    (async () => {
+      await refreshInstalled();
+      const params = new URLSearchParams(window.location.search);
+      const openName = params.get('open');
+      if (openName && openName.trim()) {
+        openPluginInStage(openName.trim(), `/plugins/${encodeURIComponent(openName.trim())}/ui`, false);
+      }
+      connectWorkStream();
+    })();
+  </script>
+</body>
+</html>

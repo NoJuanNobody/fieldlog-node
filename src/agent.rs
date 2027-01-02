@@ -2260,11 +2260,12 @@ impl AgentHarness {
                 }
                 match self.plugins.get_ui_html(plugin_name).await {
                     Ok(_) => {
-                        let url = format!("/plugins/{}/ui", plugin_name);
+                        let surface_url = format!("/plugins?open={}", plugin_name);
+                        let deprecated_ui_url = format!("/plugins/{}/ui", plugin_name);
                         self.emit_work(
                             "plugin_panel",
                             format!("open:{}", plugin_name),
-                            url.clone(),
+                            surface_url.clone(),
                             Some("plugin_open_panel".to_string()),
                             Some(true),
                             None,
@@ -2273,7 +2274,10 @@ impl AgentHarness {
                         Ok(json!({
                             "action": "open_panel",
                             "name": plugin_name,
-                            "url": url,
+                            "surface": "plugins",
+                            "surface_url": surface_url,
+                            "url": surface_url,
+                            "deprecated_ui_url": deprecated_ui_url,
                         })
                         .to_string())
                     }
@@ -3596,7 +3600,7 @@ impl AgentHarness {
             }));
             specs.push(json!({
                 "name": "plugin_open_panel",
-                "description": "Open an installed, enabled FieldLog plugin's HTML UI panel in the zero-text interface (/plugins/{name}/ui).",
+                "description": "Open an installed, enabled FieldLog plugin in the dedicated Plugins navigation surface (/plugins?open={name}) rather than injecting into the zero-text interface.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -3610,7 +3614,7 @@ impl AgentHarness {
             }));
             specs.push(json!({
                 "name": "plugin_close_panel",
-                "description": "Close the currently open FieldLog plugin UI panel in the zero-text interface.",
+                "description": "Close the currently open FieldLog plugin in the Plugins navigation surface.",
                 "parameters": {
                     "type": "object",
                     "properties": {

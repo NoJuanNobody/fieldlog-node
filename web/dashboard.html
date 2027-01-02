@@ -1071,6 +1071,8 @@
       <button id="btn-credits-flag" class="btn" title="Toggle Out of Credits local-only mode">Credits OK</button>
       <a href="/epk" class="btn">EPK</a>
       <a href="/transcriptions" class="btn">Transcriptions</a>
+      <a href="/harness" class="btn">Harness</a>
+      <a href="/plugins" class="btn">Plugins</a>
       <button id="btn-refresh" class="btn">Refresh</button>
       <a href="/" class="btn primary">Camera / Voice</a>
     </div>
@@ -1126,6 +1128,17 @@
         <button id="btn-save-cp" class="btn primary">📌 Checkpoint</button>
       </div>
       <div id="rv-checkpoints" style="display:flex;flex-direction:column;gap:8px;"></div>
+    </section>
+
+    <section class="card" id="plugins-card">
+      <div class="card-head">
+        <span class="card-title">Plugins</span>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <span id="dash-plugins-count" class="badge">0 installed</span>
+          <a href="/plugins" class="btn primary" style="padding:5px 10px;font-size:12px;">Open Plugins →</a>
+        </div>
+      </div>
+      <div id="dash-plugins-list" style="display:flex;flex-direction:column;gap:8px;font-size:13px;color:var(--muted);">Loading plugins…</div>
     </section>
 
     <section class="card" id="contacts-card">
@@ -3043,6 +3056,66 @@
 
       fetchSnapshotFallback();
       connectProcessStream();
+    })();
+
+    // Dashboard Plugins section (issue #74 first-class navigation)
+    (function initDashboardPlugins() {
+      const listEl = document.getElementById('dash-plugins-list');
+      const countEl = document.getElementById('dash-plugins-count');
+      if (!listEl) return;
+      async function loadDashPlugins() {
+        try {
+          const headers = {};
+          if (window.__fieldlogLocalToken) headers['X-FieldLog-Token'] = window.__fieldlogLocalToken;
+          const r = await fetch('/api/plugins', { headers });
+          if (!r.ok) return;
+          const data = await r.json();
+          const items = Array.isArray(data.plugins) ? data.plugins : [];
+          if (countEl) countEl.textContent = `${items.length} installed`;
+          listEl.innerHTML = '';
+          if (items.length === 0) {
+            listEl.innerHTML = '<div style="font-size:12.5px;color:var(--muted);">No plugins installed yet. <a href="/plugins" style="color:#34d399;text-decoration:none;">Browse Marketplace →</a></div>';
+            return;
+          }
+          for (const p of items) {
+            const row = document.createElement('div');
+            row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,0.03);border:1px solid var(--border);';
+            const left = document.createElement('div');
+            left.style.cssText = 'display:flex;align-items:center;gap:8px;min-width:0;';
+            const badge = document.createElement('span');
+            badge.className = `badge ${p.enabled ? 'on' : ''}`;
+            badge.textContent = p.enabled ? 'Enabled' : 'Disabled';
+            const name = document.createElement('strong');
+            name.style.cssText = 'color:var(--text);font-size:13px;';
+            name.textContent = p.name;
+            const desc = document.createElement('span');
+            desc.style.cssText = 'color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+            desc.textContent = p.description || '';
+            left.append(badge, name, desc);
+
+            const right = document.createElement('div');
+            right.style.cssText = 'display:flex;align-items:center;gap:6px;flex-shrink:0;';
+            if (p.has_ui && p.enabled) {
+              const openLink = document.createElement('a');
+              openLink.href = `/plugins?open=${encodeURIComponent(p.name)}`;
+              openLink.className = 'btn primary';
+              openLink.style.cssText = 'padding:4px 9px;font-size:11.5px;';
+              openLink.textContent = 'Open UI';
+              right.appendChild(openLink);
+            }
+            const manageLink = document.createElement('a');
+            manageLink.href = '/plugins';
+            manageLink.className = 'btn';
+            manageLink.style.cssText = 'padding:4px 9px;font-size:11.5px;';
+            manageLink.textContent = 'Manage';
+            right.appendChild(manageLink);
+
+            row.append(left, right);
+            listEl.appendChild(row);
+          }
+        } catch (_) {}
+      }
+      loadDashPlugins();
     })();
   </script>
 </body>
