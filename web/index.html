@@ -348,39 +348,6 @@
       50% { box-shadow: inset 0 0 58px 6px rgba(239, 68, 68, 0.45); }
     }
 
-    /* Top-left floating pin toggle (visible in native macOS shell) */
-    #btn-float {
-      position: fixed;
-      top: max(16px, env(safe-area-inset-top));
-      left: 18px;
-      width: 40px;
-      height: 40px;
-      display: none;
-      z-index: 25;
-      background: var(--glass);
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
-    }
-
-    #btn-float.available {
-      display: flex;
-    }
-
-    #btn-float svg {
-      width: 18px;
-      height: 18px;
-    }
-
-    #btn-float.pinned {
-      border-color: rgba(16, 185, 129, 0.7);
-      background: rgba(16, 185, 129, 0.22);
-      box-shadow: 0 0 18px rgba(16, 185, 129, 0.45);
-    }
-
-    #btn-float.pinned svg {
-      stroke: var(--emerald);
-    }
-
     /* Top-right action bar (prevents overlap and auto-closes gap when Sidekick hides dashboard) */
     #top-actions {
       position: fixed;
@@ -1318,44 +1285,8 @@
       cursor: default;
     }
 
-    /* Embedded Plugin HTML UI Panel (opened from fourth surface or agent plugin_open_panel) */
-    #plugin-panel-overlay {
-      position: fixed;
-      inset: max(18px, env(safe-area-inset-top)) 18px 18px 18px;
-      z-index: 48;
-      display: none;
-      flex-direction: column;
-      border-radius: 20px;
-      overflow: hidden;
-      background: rgba(9, 12, 11, 0.96);
-      border: 1px solid rgba(52, 211, 153, 0.35);
-      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
-      backdrop-filter: blur(24px);
-      -webkit-backdrop-filter: blur(24px);
-    }
-
-    #plugin-panel-overlay.open {
-      display: flex;
-    }
-
-    #plugin-panel-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 10px 14px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-      background: rgba(15, 20, 18, 0.92);
-      color: #e6f2ec;
-      font-size: 13px;
-      font-weight: 600;
-    }
-
-    #plugin-panel-iframe {
-      flex: 1;
-      width: 100%;
-      border: none;
-      background: #0b0f0d;
-    }
+    /* Deprecated (issue #74): embedded zero-text plugin HTML panel injection removed;
+       plugin UIs now open in the dedicated /plugins navigation surface. */
 
     .overlay-top {
       display: flex;
@@ -1584,9 +1515,6 @@
       width: calc(100% - 328px);
       transition: left 0.24s ease, width 0.24s ease;
     }
-    body.contacts-open #btn-float {
-      left: 344px;
-    }
     body.contacts-open #status-dot {
       left: 346px;
     }
@@ -1617,9 +1545,6 @@
       body.contacts-open #stage {
         left: 0;
         width: 100%;
-      }
-      body.contacts-open #btn-float {
-        left: 16px;
       }
       #contacts-rail {
         width: min(328px, 88vw);
@@ -2641,12 +2566,6 @@
 
   <div class="vignette"></div>
   <div id="rec-aura"></div>
-  <button id="btn-float" class="icon-btn" aria-label="Toggle float above apps">
-    <svg viewBox="0 0 24 24">
-      <path d="M12 17v5"></path>
-      <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6a1 1 0 0 1 1-1h1V3H7v2h1a1 1 0 0 1 1 1z"></path>
-    </svg>
-  </button>
   <div id="top-actions">
     <div id="video-mode-control" role="radiogroup" aria-label="Video layer mode" title="Video Layer: Fullscreen, PiP Floating Window, or Hidden">
       <button type="button" class="vm-btn active" data-video-mode="fullscreen" role="radio" aria-checked="true" title="Fullscreen video">
@@ -2773,19 +2692,7 @@
     <div id="plugins-marketplace-list" aria-label="Local plugin marketplace"></div>
   </div>
 
-  <!-- Embedded plugin HTML UI panel (/plugins/{name}/ui) -->
-  <div id="plugin-panel-overlay" aria-label="Plugin panel">
-    <div id="plugin-panel-bar">
-      <span id="plugin-panel-title">Plugin</span>
-      <button id="btn-plugin-panel-close" class="icon-btn" type="button" aria-label="Close plugin panel" style="width:32px;height:32px;">
-        <svg viewBox="0 0 24 24">
-          <line x1="18" y1="6" x2="6" y2="18"></line>
-          <line x1="6" y1="6" x2="18" y2="18"></line>
-        </svg>
-      </button>
-    </div>
-    <iframe id="plugin-panel-iframe" title="Plugin UI" sandbox="allow-scripts allow-forms allow-same-origin"></iframe>
-  </div>
+  <!-- Embedded plugin panel injection deprecated (issue #74): plugins open in /plugins -->
 
   <!-- Pure visual vault drawer -->
   <div id="vault-overlay">
@@ -2825,7 +2732,6 @@
   <script>
     const preview = document.getElementById('preview');
     const recAura = document.getElementById('rec-aura');
-    const btnFloat = document.getElementById('btn-float');
     const btnCamera = document.getElementById('btn-camera');
     const btnCameraIcon = document.getElementById('btn-camera-icon');
     const btnVideoResume = document.getElementById('btn-video-resume');
@@ -5933,7 +5839,7 @@
           if (r.ok) {
             const data = await r.json();
             if (data && data.ok && toolName === 'plugin_open_panel' && args && args.name) {
-              openPluginPanel(String(args.name), `/plugins/${encodeURIComponent(String(args.name))}/ui`);
+              openPluginPanel(String(args.name), `/plugins?open=${encodeURIComponent(String(args.name))}`);
             } else if (data && data.ok && toolName === 'plugin_close_panel') {
               closePluginPanel();
             }
@@ -6745,7 +6651,7 @@
     btnVault.addEventListener('click', openVault);
     btnVaultClose.addEventListener('click', () => vaultOverlay.classList.remove('open'));
 
-    // Fourth surface: Plugins overlay + Marketplace tab + embedded plugin panel (/plugins/{name}/ui)
+    // Plugins surface navigation (embedded zero-text panel injection deprecated in issue #74)
     const btnPlugins = document.getElementById('btn-plugins');
     const pluginsOverlay = document.getElementById('plugins-overlay');
     const btnPluginsClose = document.getElementById('btn-plugins-close');
@@ -6754,11 +6660,8 @@
     const tabPluginsMarketplace = document.getElementById('tab-plugins-marketplace');
     const pluginsListEl = document.getElementById('plugins-list');
     const pluginsMarketplaceEl = document.getElementById('plugins-marketplace-list');
-    const pluginPanelOverlay = document.getElementById('plugin-panel-overlay');
-    const pluginPanelTitle = document.getElementById('plugin-panel-title');
-    const pluginPanelIframe = document.getElementById('plugin-panel-iframe');
-    const btnPluginPanelClose = document.getElementById('btn-plugin-panel-close');
     let activePluginsTab = 'installed';
+    let pluginSurfaceWindow = null;
 
     function setPluginsTab(tab) {
       activePluginsTab = tab === 'marketplace' ? 'marketplace' : 'installed';
@@ -6893,17 +6796,23 @@
     }
 
     function openPluginPanel(name, url) {
-      if (!pluginPanelOverlay || !pluginPanelIframe) return;
-      const targetUrl = url || `/plugins/${encodeURIComponent(name)}/ui`;
-      if (pluginPanelTitle) pluginPanelTitle.textContent = name;
-      pluginPanelIframe.src = targetUrl;
-      pluginPanelOverlay.classList.add('open');
+      const targetUrl = (url && url.startsWith('/plugins?'))
+        ? url
+        : `/plugins?open=${encodeURIComponent(name || '')}`;
+      try {
+        pluginSurfaceWindow = window.open(targetUrl, 'fieldlog-plugins');
+      } catch (_) {
+        window.location.href = targetUrl;
+      }
     }
 
     function closePluginPanel() {
-      if (!pluginPanelOverlay || !pluginPanelIframe) return;
-      pluginPanelOverlay.classList.remove('open');
-      pluginPanelIframe.src = 'about:blank';
+      try {
+        if (pluginSurfaceWindow && !pluginSurfaceWindow.closed) {
+          pluginSurfaceWindow.close();
+        }
+      } catch (_) {}
+      pluginSurfaceWindow = null;
     }
 
     async function refreshPluginsSurface() {
@@ -6953,9 +6862,6 @@
             toggle.disabled = true;
             try {
               await fetch(endpoint, { method: 'POST' });
-              if (p.enabled && pluginPanelOverlay && pluginPanelOverlay.classList.contains('open') && pluginPanelTitle && pluginPanelTitle.textContent === p.name) {
-                closePluginPanel();
-              }
             } finally {
               await refreshPluginsSurface();
             }
@@ -6977,7 +6883,7 @@
             openBtn.type = 'button';
             openBtn.className = 'plugin-action-btn primary';
             openBtn.textContent = 'Open UI';
-            openBtn.addEventListener('click', () => openPluginPanel(p.name, p.ui_url));
+            openBtn.addEventListener('click', () => openPluginPanel(p.name, `/plugins?open=${encodeURIComponent(p.name)}`));
             actions.appendChild(openBtn);
           } else {
             const stateTag = document.createElement('span');
@@ -6994,9 +6900,6 @@
             delBtn.disabled = true;
             try {
               await fetch(`/api/plugins/${encodeURIComponent(p.name)}`, { method: 'DELETE' });
-              if (pluginPanelTitle && pluginPanelTitle.textContent === p.name) {
-                closePluginPanel();
-              }
             } finally {
               await refreshPluginsSurface();
             }
@@ -7009,13 +6912,12 @@
       } catch (_) {}
     }
 
-    if (btnPlugins && pluginsOverlay) {
+    if (btnPlugins) {
       btnPlugins.addEventListener('click', () => {
-        pluginsOverlay.classList.add('open');
-        if (activePluginsTab === 'marketplace') {
-          refreshMarketplaceSurface();
-        } else {
-          refreshPluginsSurface();
+        try {
+          pluginSurfaceWindow = window.open('/plugins', 'fieldlog-plugins');
+        } catch (_) {
+          window.location.href = '/plugins';
         }
       });
     }
@@ -7037,9 +6939,6 @@
         }
       });
     }
-    if (btnPluginPanelClose) {
-      btnPluginPanelClose.addEventListener('click', () => closePluginPanel());
-    }
     playerClose.addEventListener('click', () => {
       playerVideo.pause();
       playerVideo.removeAttribute('src');
@@ -7051,21 +6950,7 @@
       document.body.classList.toggle('sidekick-open', Boolean(open));
     };
 
-    // Native macOS floating-window bridge
-    window.__setFloatingState = (isFloating) => {
-      btnFloat.classList.add('available');
-      btnFloat.classList.toggle('pinned', Boolean(isFloating));
-    };
-
-    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.floatToggle) {
-      btnFloat.classList.add('available');
-      btnFloat.addEventListener('click', () => {
-        chime(560, 0.06);
-        window.webkit.messageHandlers.floatToggle.postMessage({});
-      });
-    }
-
-    // Allow dragging the native floating window from anywhere outside interactive controls
+    // Allow dragging the native window from anywhere outside interactive controls
     if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.windowDrag) {
       document.addEventListener('mousedown', (e) => {
         if (e.button !== 0) return;
