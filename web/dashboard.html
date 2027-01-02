@@ -1069,16 +1069,6 @@
       <a href="/settings" data-view="/settings" class="btn" style="border:none;background:transparent;padding:5px 10px;">Settings</a>
     </nav>
     <div class="top-actions">
-      <button id="activity-pill" class="activity-pill" title="Toggle Live Processes &amp; Audit Drawer">
-        <span class="activity-dot"></span>
-        <span id="activity-pill-text">Idle (0 running)</span>
-      </button>
-      <button id="btn-stop-all-procs" class="btn danger" style="display:none;" title="Kill all running subprocesses">Stop All</button>
-      <button id="btn-credits-flag" class="btn" title="Toggle Out of Credits local-only mode">Credits OK</button>
-      <a href="/epk" class="btn">EPK</a>
-      <a href="/transcriptions" class="btn">Transcriptions</a>
-      <a href="/harness" class="btn">Harness</a>
-      <a href="/plugins" class="btn">Plugins</a>
       <button id="btn-refresh" class="btn">Refresh</button>
       <a href="/camera" class="btn primary">Camera / Voice</a>
     </div>
@@ -1397,7 +1387,7 @@
       }
     }
 
-    document.getElementById('btn-credits-flag').addEventListener('click', () => {
+    document.getElementById('btn-credits-flag')?.addEventListener('click', () => {
       setCreditsFlagState(!currentCreditsFlag.active);
     });
     document.getElementById('btn-clear-credits').addEventListener('click', () => {

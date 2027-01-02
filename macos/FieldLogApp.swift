@@ -2048,6 +2048,8 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         }
         viewMenu.addItem(NSMenuItem.separator())
         let extraRoutes: [(String, String)] = [
+            ("Plugins", "/plugins"),
+            ("EPK", "/epk"),
             ("Audio Routing Studio", "/audio"),
             ("Telemetry", "/telemetry"),
             ("Skydive", "/skydive"),
@@ -2085,6 +2087,7 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
             ("Toggle BlackHole / Loopback Input", #selector(toggleLoopbackSource), ""),
             ("Toggle Screen Recording", #selector(toggleScreenCapture), ""),
             ("Toggle Floating Activity HUD", #selector(toggleActivityHUDAction), ""),
+            ("Stop All Running Processes", #selector(killAllProcessesAction), ""),
         ]
         for (title, action, key) in captureActions {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
@@ -2350,6 +2353,17 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
             window.__fieldlogLocalBase = 'fieldlog-local://local';
             window.__fieldlogLocalToken = (\(tokenJson))[0];
             window.__fieldlogMediaAuthorized = \(mediaAlreadyAuthorized ? "true" : "false");
+            (function() {
+              const hideWebNav = () => {
+                if (document.getElementById('fl-native-hide-nav')) return;
+                const st = document.createElement('style');
+                st.id = 'fl-native-hide-nav';
+                st.textContent = '.view-switcher { display: none !important; }';
+                (document.head || document.documentElement).appendChild(st);
+              };
+              if (document.head) hideWebNav();
+              else document.addEventListener('DOMContentLoaded', hideWebNav, { once: true });
+            })();
             (function() {
               const origFetch = window.fetch.bind(window);
               window.fetch = function(input, init) {
