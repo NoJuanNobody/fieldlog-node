@@ -1005,6 +1005,7 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
     private var cameraWebViewReady = false
 
     private let kFloatEnabled = "FieldLogFloatEnabled"
+    private let kVideoLayerMode = "FieldLogVideoLayerMode"
     private let kSidekickOpen = "FieldLogSidekickOpen"
     private let kUseCloud = "FieldLogUseCloud"
     private let kCaptureHeadphones = "FieldLogCaptureHeadphones"
@@ -1036,6 +1037,18 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
     private var isFloating: Bool {
         get { UserDefaults.standard.object(forKey: kFloatEnabled) == nil ? true : UserDefaults.standard.bool(forKey: kFloatEnabled) }
         set { UserDefaults.standard.set(newValue, forKey: kFloatEnabled) }
+    }
+
+    /// Detachable video layer mode: "fullscreen", "pip", or "hidden"
+    private var videoLayerMode: String {
+        get {
+            let raw = UserDefaults.standard.string(forKey: kVideoLayerMode) ?? "fullscreen"
+            return (raw == "fullscreen" || raw == "pip" || raw == "hidden") ? raw : "fullscreen"
+        }
+        set {
+            let clean = (newValue == "fullscreen" || newValue == "pip" || newValue == "hidden") ? newValue : "fullscreen"
+            UserDefaults.standard.set(clean, forKey: kVideoLayerMode)
+        }
     }
 
     private var isSidekickOpen: Bool {
@@ -1084,6 +1097,7 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         setupWindow()
         setupActivityHUD()
         applyFloatingState(isFloating)
+        applyVideoLayerMode(videoLayerMode, notifyWeb: false)
         applySidekickState(isSidekickOpen, animate: false)
         setupSystemAudioCapture()
         nativeMicCapture.onMicPacket = { [weak self] b64 in
@@ -1557,6 +1571,23 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         menu.addItem(hudToggleItem)
 
         menu.addItem(NSMenuItem.separator())
+        let videoLayerItem = NSMenuItem(title: "Video Layer", action: nil, keyEquivalent: "")
+        let videoLayerMenu = NSMenu(title: "Video Layer")
+        let videoModes: [(String, String)] = [
+            ("Fullscreen", "fullscreen"),
+            ("PiP Floating Window", "pip"),
+            ("Hidden", "hidden")
+        ]
+        for (label, modeKey) in videoModes {
+            let mItem = NSMenuItem(title: label, action: #selector(selectVideoLayerModeMenuItem(_:)), keyEquivalent: "")
+            mItem.target = self
+            mItem.representedObject = modeKey
+            mItem.state = (videoLayerMode == modeKey) ? .on : .off
+            videoLayerMenu.addItem(mItem)
+        }
+        videoLayerItem.submenu = videoLayerMenu
+        menu.addItem(videoLayerItem)
+
         let bottomItems: [(String, Selector, String)?] = [
             (useCloud ? "Switch to Local Node (localhost:8787)" : "Switch to Cloud (Allowlist)", #selector(toggleServerMode), ""),
             (captureHeadphones ? "✓ Capture Headphone Audio" : "Capture Headphone Audio", #selector(toggleHeadphoneCapture), ""),
@@ -1734,6 +1765,8 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         camConfig.setURLSchemeHandler(LocalNodeSchemeHandler(localToken: localAuthToken), forURLScheme: "fieldlog-local")
         camConfig.userContentController.addUserScript(localBridgeScript)
         camConfig.userContentController.add(self, name: "sidekickToggle")
+        camConfig.userContentController.add(self, name: "floatToggle")
+        camConfig.userContentController.add(self, name: "videoModeChange")
         camConfig.userContentController.add(self, name: "windowDrag")
         camConfig.userContentController.add(self, name: "systemAudioToggle")
         camConfig.userContentController.add(self, name: "nativeMicToggle")
@@ -1894,8 +1927,43 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
         applyFloatingState(isFloating)
     }
 
+    private func pushFloatingStateToWebView() {
+        let effectiveFloat = isFloating || (videoLayerMode == "pip")
+        let js = "window.__setFloatingState && window.__setFloatingState(\(effectiveFloat ? "true" : "false"));"
+        cameraWebView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    private func pushVideoModeToWebView() {
+        let js = "window.__fieldlogSetVideoMode && window.__fieldlogSetVideoMode('\(videoLayerMode)', { fromNative: true });"
+        cameraWebView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    @objc private func selectVideoLayerModeMenuItem(_ sender: NSMenuItem) {
+        if let mode = sender.representedObject as? String {
+            applyVideoLayerMode(mode, notifyWeb: true)
+        }
+    }
+
+    /// Reuses the existing FloatingPanel float/PiP machinery when switching video layer modes.
+    private func applyVideoLayerMode(_ mode: String, notifyWeb: Bool) {
+        let normalized = (mode == "fullscreen" || mode == "pip" || mode == "hidden") ? mode : "fullscreen"
+        videoLayerMode = normalized
+        if normalized == "pip" {
+            window.isFloatingPanel = true
+            window.level = .floating
+            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        } else {
+            applyFloatingState(isFloating)
+        }
+        pushFloatingStateToWebView()
+        if notifyWeb {
+            pushVideoModeToWebView()
+        }
+    }
+
     private func applyFloatingState(_ floating: Bool) {
-        if floating {
+        let effectiveFloat = floating || (videoLayerMode == "pip")
+        if effectiveFloat {
             window.isFloatingPanel = true
             window.level = .floating
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -1904,6 +1972,7 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
             window.level = .normal
             window.collectionBehavior = []
         }
+        pushFloatingStateToWebView()
     }
 
     @objc private func quitApp() {
@@ -1980,6 +2049,12 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
             toggleSidekickAction()
         } else if message.name == "floatToggle" {
             toggleFloatAction()
+        } else if message.name == "videoModeChange" {
+            if let dict = message.body as? [String: Any], let mode = dict["mode"] as? String {
+                applyVideoLayerMode(mode, notifyWeb: false)
+            } else if let mode = message.body as? String {
+                applyVideoLayerMode(mode, notifyWeb: false)
+            }
         } else if message.name == "systemAudioToggle" {
             toggleHeadphoneCapture()
         } else if message.name == "nativeMicToggle" {
@@ -2095,6 +2170,8 @@ final class FieldLogAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, 
             cameraWebViewReady = true
             pushAudioStateToWebView()
             pushSidekickStateToWebView()
+            pushFloatingStateToWebView()
+            pushVideoModeToWebView()
             dispatchPendingPairToken()
         } else if webView === sidekickWebView {
             if webView.url?.path == "/harness" {
