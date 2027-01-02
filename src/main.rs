@@ -14,6 +14,7 @@ mod signal;
 mod skydive;
 mod social;
 mod store;
+mod streamclip;
 mod telemetry;
 mod vad;
 mod voice;
@@ -56,6 +57,7 @@ use serde::{Deserialize, Serialize};
 use shell::ShellManager;
 use signal::{SignalEnvelope, SignalHub};
 use social::SocialPublisher;
+use streamclip::{types as sc_types, StreamClipService};
 use std::env;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -101,6 +103,7 @@ struct AppState {
     permission_gate: Arc<PermissionGate>,
     telemetry: Arc<telemetry::Telemetry>,
     skydive: Arc<skydive::service::SkydiveService>,
+    streamclip: Arc<StreamClipService>,
 }
 
 impl AppState {
@@ -445,6 +448,10 @@ async fn main() -> anyhow::Result<()> {
         &data_dir,
         !is_cloud_server,
     ));
+    let streamclip = Arc::new(StreamClipService::open(
+        &data_dir,
+        agent.workspace_root(),
+    ));
     if skydive.mode() == skydive::service::SkydiveMode::Live {
         tracing::warn!(
             "skydive live execution is ARMED (persistent setting); SafetyGate \
@@ -472,6 +479,7 @@ async fn main() -> anyhow::Result<()> {
         permission_gate: permission_gate,
         telemetry,
         skydive,
+        streamclip,
     });
 
     // Local Mac node: spawn single authoritative background signal poller (eliminates duplicate-pane mailbox stealing)
@@ -590,6 +598,19 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/social/status", get(social_status))
         .route("/api/social/tiktok/publish", post(social_publish_tiktok))
         .route("/api/social/instagram/publish", post(social_publish_instagram))
+        .route("/api/streamclip/status", get(streamclip_status))
+        .route("/api/streamclip/events", get(streamclip_events))
+        .route("/api/streamclip/monitor/start", post(streamclip_start_monitor))
+        .route("/api/streamclip/monitor/stop", post(streamclip_stop_monitor))
+        .route("/api/streamclip/trigger", post(streamclip_trigger))
+        .route("/api/streamclip/chat-signal", post(streamclip_chat_signal))
+        .route("/api/streamclip/voice-command", post(streamclip_voice_command))
+        .route("/api/streamclip/queue", get(streamclip_get_queue))
+        .route("/api/streamclip/clips/{id}/approve", post(streamclip_approve_clip))
+        .route("/api/streamclip/clips/{id}/reject", post(streamclip_reject_clip))
+        .route("/api/streamclip/clips/{id}/publish", post(streamclip_publish_clip))
+        .route("/api/streamclip/clips/{id}/video.mp4", get(streamclip_serve_video))
+        .route("/api/streamclip/published", get(streamclip_list_published))
         .route("/api/blocks/{sha256}", get(get_block))
         .route("/api/sync/log", get(sync_log))
         .route("/api/transcripts", get(list_transcripts))
@@ -1794,6 +1815,250 @@ async fn social_publish_instagram(
         .await
         .map_err(internal_err)?;
     Ok(Json(res))
+}
+
+// ── StreamClip Live AI Clipping Pipeline (issue #76) ─────────────────────────
+
+async fn streamclip_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(state.streamclip.status().await)
+}
+
+async fn streamclip_events(
+    State(state): State<Arc<AppState>>,
+) -> Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>> {
+    let rx = state.streamclip.subscribe();
+    let stream = stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    if let Ok(data) = serde_json::to_string(&ev) {
+                        return Some((Ok(Event::default().data(data)), rx));
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+async fn streamclip_start_monitor(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(config): Json<sc_types::StreamMonitorConfig>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let status = state
+        .streamclip
+        .start_monitor(config)
+        .await
+        .map_err(internal_err)?;
+    Ok(Json(status))
+}
+
+async fn streamclip_stop_monitor(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let status = state
+        .streamclip
+        .stop_monitor()
+        .await
+        .map_err(internal_err)?;
+    Ok(Json(status))
+}
+
+#[derive(Deserialize)]
+struct StreamClipTriggerReq {
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    caption: Option<String>,
+}
+
+async fn streamclip_trigger(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<StreamClipTriggerReq>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let clip = state
+        .streamclip
+        .trigger_manual_clip(req.reason.as_deref(), req.caption.as_deref())
+        .await
+        .map_err(internal_err)?;
+    Ok(Json(clip))
+}
+
+#[derive(Deserialize)]
+struct StreamClipChatSignalReq {
+    msgs_per_min: f32,
+}
+
+async fn streamclip_chat_signal(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<StreamClipChatSignalReq>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    state.streamclip.ingest_chat_signal(req.msgs_per_min).await;
+    Ok(Json(serde_json::json!({ "ok": true, "msgs_per_min": req.msgs_per_min })))
+}
+
+#[derive(Deserialize)]
+struct StreamClipVoiceCmdReq {
+    utterance: String,
+}
+
+async fn streamclip_voice_command(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<StreamClipVoiceCmdReq>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let handled = state
+        .streamclip
+        .handle_voice_command(&req.utterance)
+        .await
+        .map_err(internal_err)?;
+    Ok(Json(serde_json::json!({
+        "matched": handled.is_some(),
+        "result": handled,
+    })))
+}
+
+#[derive(Deserialize)]
+struct StreamClipQueueQuery {
+    #[serde(default)]
+    status: Option<sc_types::ClipStatus>,
+}
+
+async fn streamclip_get_queue(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<StreamClipQueueQuery>,
+) -> impl IntoResponse {
+    let clips = state.streamclip.get_clip_queue(q.status).await;
+    Json(serde_json::json!({
+        "count": clips.len(),
+        "clips": clips,
+        "review_dir": state.streamclip.review_dir().display().to_string(),
+    }))
+}
+
+#[derive(Deserialize, Default)]
+struct StreamClipApproveReq {
+    #[serde(default)]
+    caption: Option<String>,
+}
+
+async fn streamclip_approve_clip(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<StreamClipApproveReq>>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let req = body.map(|b| b.0).unwrap_or_default();
+    let clip = state
+        .streamclip
+        .approve_clip(&id, req.caption.as_deref())
+        .await
+        .map_err(not_found_err)?;
+    Ok(Json(clip))
+}
+
+async fn streamclip_reject_clip(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let clip = state
+        .streamclip
+        .reject_clip(&id)
+        .await
+        .map_err(not_found_err)?;
+    Ok(Json(clip))
+}
+
+#[derive(Deserialize)]
+struct StreamClipPublishReq {
+    #[serde(default = "default_tiktok_platform")]
+    platform: String,
+    #[serde(default)]
+    caption: Option<String>,
+    #[serde(default)]
+    privacy_level: Option<String>,
+    #[serde(default)]
+    direct_post: bool,
+    #[serde(default)]
+    public_base_url: Option<String>,
+}
+
+fn default_tiktok_platform() -> String {
+    "tiktok".to_string()
+}
+
+async fn streamclip_publish_clip(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<StreamClipPublishReq>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    state.require_local_token(&headers, None)?;
+    let public_base = req
+        .public_base_url
+        .or_else(|| Some(state.public_url.clone()).filter(|u| u.starts_with("https://")));
+    let receipts = state
+        .streamclip
+        .publish_clip(
+            &id,
+            &req.platform,
+            req.caption.as_deref(),
+            req.privacy_level.as_deref(),
+            req.direct_post,
+            public_base.as_deref(),
+        )
+        .await
+        .map_err(internal_err)?;
+    Ok(Json(serde_json::json!({
+        "clip_id": id,
+        "platform": req.platform,
+        "receipts": receipts,
+    })))
+}
+
+async fn streamclip_serve_video(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, (StatusCode, String)> {
+    let clip = state
+        .streamclip
+        .get_clip(&id)
+        .await
+        .ok_or_else(|| (StatusCode::NOT_FOUND, format!("clip '{}' not found", id)))?;
+    let mp4_path = clip
+        .rendered_mp4_path
+        .ok_or_else(|| (StatusCode::NOT_FOUND, format!("clip '{}' not rendered yet", id)))?;
+    let bytes = tokio::fs::read(&mp4_path)
+        .await
+        .map_err(not_found_err)?;
+    let mut resp = Response::new(Body::from(bytes));
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("video/mp4"),
+    );
+    Ok(resp)
+}
+
+async fn streamclip_list_published(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let clips = state.streamclip.list_published().await;
+    Json(serde_json::json!({
+        "count": clips.len(),
+        "clips": clips,
+    }))
 }
 
 fn parse_byte_range(header_val: &str, total: u64) -> Option<(u64, u64)> {
@@ -4198,6 +4463,7 @@ mod plugin_tool_api_tests {
         let http = reqwest::Client::new();
         let telemetry = Arc::new(telemetry::Telemetry::open(tmp));
         let skydive = Arc::new(skydive::service::SkydiveService::open(tmp, false));
+        let streamclip = Arc::new(StreamClipService::open(tmp, tmp));
         Arc::new(AppState {
             store,
             voice,
@@ -4218,6 +4484,7 @@ mod plugin_tool_api_tests {
             permission_gate,
             telemetry,
             skydive,
+            streamclip,
         })
     }
 
