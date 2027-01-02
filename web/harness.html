@@ -859,43 +859,73 @@
       font-variant-numeric: tabular-nums;
     }
 
+    /* ── Rich Visual Widget Primitives (Zero Raw Code!) ── */
+    .w-card.kind-thought .w-title {
+      font-size: 15px;
+      color: #ffffff;
+    }
+    .w-card.is-latest {
+      border-left: 3px solid #f4f4f5;
+      box-shadow: 0 6px 24px rgba(0, 0, 0, 0.48);
+    }
+    .cot-step-divider {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 2px 4px;
+      color: var(--muted);
+      font-size: 10.5px;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      opacity: 0.72;
+    }
+    .cot-step-divider::before,
+    .cot-step-divider::after {
+      content: '';
+      flex: 1;
+      height: 1px;
+      background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.14), transparent);
+    }
     .w-body {
       padding: 14px 16px 16px;
       border-radius: 0 0 11px 11px;
       min-width: 0;
       overflow-wrap: break-word;
+      padding: 13px 16px 15px;
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 11px;
     }
-
-    /* ── Rich Visual Widget Primitives (Zero Raw Code!) ── */
     .w-prose {
       font-size: 12.8px;
       line-height: 1.56;
       color: var(--text);
       overflow-wrap: break-word;
       word-break: break-word;
+      font-size: 15px;
+      line-height: 1.66;
+      color: #f4f4f5;
+      letter-spacing: -0.005em;
     }
-    .w-prose p + p { margin-top: 7px; }
+    .w-prose p + p { margin-top: 9px; }
 
     /* Reasoning Steps & Plan Roadmap */
     .w-steps {
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 7px;
     }
     .w-step-row {
       display: flex;
       align-items: flex-start;
-      gap: 9px;
-      padding: 7px 10px;
+      gap: 10px;
+      padding: 9px 12px;
       border-radius: 8px;
-      background: rgba(255, 255, 255, 0.03);
+      background: rgba(255, 255, 255, 0.04);
       border: 1px solid var(--border-soft);
-      font-size: 12.3px;
-      line-height: 1.48;
-      color: var(--text-soft);
+      font-size: 14px;
+      line-height: 1.58;
+      color: #f4f4f5;
     }
     .w-step-num {
       width: 20px;
@@ -1425,12 +1455,18 @@
         <a class="nav-link" href="/transcriptions">Transcripts</a>
         <a class="nav-link active" href="/harness">Harness Shell</a>
         <a class="nav-link" href="/plugins">Plugins</a>
+      <nav class="nav-links" aria-label="Primary views">
+        <a class="nav-link active" href="/harness" data-view="/harness">Harness</a>
+        <a class="nav-link" href="/dashboard" data-view="/dashboard">Dashboard</a>
+        <a class="nav-link" href="/transcriptions" data-view="/transcriptions">Transcriptions</a>
+        <a class="nav-link" href="/settings" data-view="/settings">Settings</a>
       </nav>
       <div class="status-group">
         <button id="streamclip-pill" class="activity-pill" title="Toggle StreamClip Live AI Clipping Drawer">
           <span class="activity-dot"></span>
           <span id="streamclip-pill-text">StreamClip: Off</span>
         </button>
+        <a class="btn" href="/camera" style="text-decoration:none;" title="Open Camera &amp; Voice">Camera</a>
         <button id="activity-pill" class="activity-pill" title="Toggle Live Processes &amp; Audit Drawer">
           <span class="activity-dot"></span>
           <span id="activity-pill-text">Idle (0 running)</span>
@@ -1557,8 +1593,29 @@
     let sessions = []; // [{ id, title, cwd, pid, alive }]
     const termInstances = new Map(); // sessionId -> { hostEl, term, fitAddon, es, ro, queue, flushing, resizeTimer }
 
+    // Session view switcher persistence (cold start defaults to Harness; remembers last-used view within session)
+    (function initSessionViewSwitcher() {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const saved = sessionStorage.getItem('fieldlog_session_view');
+        const allowed = new Set(['/harness', '/dashboard', '/transcriptions', '/settings']);
+        if (window.location.pathname === '/' && !params.get('panel') && !params.get('resume') && params.get('view') !== 'harness') {
+          if (saved && saved !== '/harness' && allowed.has(saved)) {
+            window.location.replace(saved);
+            return;
+          }
+        }
+        sessionStorage.setItem('fieldlog_session_view', '/harness');
+        document.querySelectorAll('.nav-links a[data-view]').forEach((a) => {
+          a.addEventListener('click', () => {
+            try { sessionStorage.setItem('fieldlog_session_view', a.getAttribute('data-view')); } catch (_) {}
+          });
+        });
+      } catch (_) {}
+    })();
+
     let layoutMode = loadPref('fieldlog_harness_layout', 'split'); // 'single' | 'split' | 'stack' | 'grid'
-    let splitRatio = parseFloat(loadPref('fieldlog_harness_split_ratio', '0.52')) || 0.52;
+    let splitRatio = parseFloat(loadPref('fieldlog_harness_split_ratio', '0.62')) || 0.62;
     let activeTabId = loadPref('fieldlog_harness_active_tab', COT_TAB_ID);
     let focusedPaneTabId = activeTabId;
     let focusedShellId = null;
@@ -2165,6 +2222,8 @@
           <div class="cot-subtabs">
             <button type="button" class="cot-subtab active" data-subview="live">✦ Live Feed</button>
             <button type="button" class="cot-subtab" data-subview="history">Run History</button>
+            <button type="button" class="cot-subtab" data-subview="continuity">📌 Continuity</button>
+            <button type="button" class="cot-subtab" data-subview="telemetry">📡 Telemetry</button>
           </div>
         </div>
         <div class="cot-kpis">
@@ -2202,17 +2261,23 @@
     const kpiShell = cotViewEl.querySelector('#kpi-shell');
     const kpiReplies = cotViewEl.querySelector('#kpi-replies');
 
+    function setCotSubView(next) {
+      cotSubView = next;
+      cotViewEl.querySelectorAll('.cot-subtab').forEach((b) => b.classList.toggle('active', b.getAttribute('data-subview') === next));
+      cotFiltersBar.style.display = cotSubView === 'live' ? 'flex' : 'none';
+      if (cotSubView === 'history') {
+        loadRuns();
+      } else if (cotSubView === 'continuity') {
+        loadContinuityPanel();
+      } else if (cotSubView === 'telemetry') {
+        loadTelemetryPanel();
+      } else {
+        renderCotFeed();
+      }
+    }
+
     cotViewEl.querySelectorAll('.cot-subtab').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        cotSubView = btn.getAttribute('data-subview');
-        cotViewEl.querySelectorAll('.cot-subtab').forEach((b) => b.classList.toggle('active', b === btn));
-        cotFiltersBar.style.display = cotSubView === 'live' ? 'flex' : 'none';
-        if (cotSubView === 'history') {
-          loadRuns();
-        } else {
-          renderCotFeed();
-        }
-      });
+      btn.addEventListener('click', () => setCotSubView(btn.getAttribute('data-subview')));
     });
 
     cotViewEl.querySelectorAll('.filter-pill').forEach((btn) => {
@@ -2237,8 +2302,280 @@
 
     cotViewEl.querySelector('#btn-cot-refresh').addEventListener('click', () => {
       if (cotSubView === 'history') loadRuns();
+      else if (cotSubView === 'continuity') loadContinuityPanel();
+      else if (cotSubView === 'telemetry') loadTelemetryPanel();
       else renderCotFeed();
     });
+
+    async function loadContinuityPanel() {
+      cotStreamEl.innerHTML = '<div class="cot-empty-hero"><h3>Loading Continuity…</h3></div>';
+      try {
+        const r = await fetch('/api/continuity/brief');
+        const b = r.ok ? await r.json() : {};
+        if (cotSubView !== 'continuity') return;
+        const idleMin = b.idle_minutes || 0;
+        const idleTxt = idleMin >= 60 ? `${Math.floor(idleMin / 60)}h ${idleMin % 60}m idle` : `${idleMin}m idle`;
+        const ch = b.changes || {};
+        const cps = b.active_checkpoints || [];
+
+        const cpRows = cps.length ? cps.map((cp) => `
+          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border);margin-bottom:8px;">
+            <div style="min-width:0;">
+              <div style="font-size:13.5px;font-weight:650;color:var(--text);">📌 ${escHtml(cp.title)}</div>
+              <div style="font-size:12px;color:var(--muted);margin-top:3px;line-height:1.45;">${escHtml(cp.summary || cp.last_prompt || '')}</div>
+            </div>
+            <div style="display:flex;gap:6px;flex-shrink:0;">
+              <button type="button" class="btn primary" data-cp-resume="${escHtml(cp.id)}">Resume</button>
+              <button type="button" class="btn" data-cp-done="${escHtml(cp.id)}" title="Mark done">✓</button>
+              <button type="button" class="btn danger" data-cp-del="${escHtml(cp.id)}" title="Delete">×</button>
+            </div>
+          </div>
+        `).join('') : '<div style="font-size:12.5px;color:var(--muted);">No paused checkpoints. Save a checkpoint before switching topics.</div>';
+
+        cotStreamEl.innerHTML = `
+          <article class="w-card kind-thought">
+            <div class="w-head">
+              <div class="w-head-left">
+                <span class="w-icon emerald">📌</span>
+                <div class="w-title-block">
+                  <div class="w-title">Return Visit Brief</div>
+                  <div class="w-subtitle">${escHtml(idleTxt)} · zero-LLM continuity recap</div>
+                </div>
+              </div>
+              <div class="w-meta">
+                <button type="button" class="btn" id="harness-btn-reviewed">✓ Mark Reviewed</button>
+              </div>
+            </div>
+            <div class="w-body">
+              <div class="w-prose" style="margin-bottom:10px;">${escHtml(b.where_you_were || 'Ready for a fresh FieldLog session.')}</div>
+              <div class="w-pill-list">
+                <span class="w-pill">+${ch.new_videos || 0} videos</span>
+                <span class="w-pill">+${ch.new_voice_turns || 0} voice turns</span>
+                <span class="w-pill">+${ch.new_agent_runs || 0} agent runs</span>
+                ${(b.top_topics || []).slice(0, 4).map((t) => `<span class="w-pill">${escHtml(t)}</span>`).join('')}
+              </div>
+            </div>
+          </article>
+
+          <article class="w-card kind-action">
+            <div class="w-head">
+              <div class="w-head-left">
+                <span class="w-icon cyan">🔖</span>
+                <div class="w-title-block">
+                  <div class="w-title">Interruption Checkpoints</div>
+                  <div class="w-subtitle">${cps.length} active checkpoint${cps.length === 1 ? '' : 's'}</div>
+                </div>
+              </div>
+            </div>
+            <div class="w-body">
+              <div style="display:flex;gap:8px;margin-bottom:12px;">
+                <input id="harness-cp-input" class="cot-search" style="flex:1;width:auto;" type="text" placeholder="Optional checkpoint note (blank = auto-capture latest thread)…" />
+                <button type="button" class="btn primary" id="harness-cp-save">📌 Save Checkpoint</button>
+              </div>
+              ${cpRows}
+            </div>
+          </article>
+        `;
+
+        cotStreamEl.querySelector('#harness-btn-reviewed')?.addEventListener('click', async () => {
+          await fetch('/api/continuity/reviewed', { method: 'POST' });
+          loadContinuityPanel();
+        });
+        cotStreamEl.querySelector('#harness-cp-save')?.addEventListener('click', async () => {
+          const inp = cotStreamEl.querySelector('#harness-cp-input');
+          const title = (inp?.value || '').trim();
+          const s = sessions.find((x) => x.id === focusedShellId);
+          await fetch('/api/continuity/checkpoints', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title: title || null, cwd: s ? s.cwd : '~/dev' }),
+          });
+          loadContinuityPanel();
+        });
+        cotStreamEl.querySelectorAll('[data-cp-resume]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const id = btn.getAttribute('data-cp-resume');
+            await fetch(`/api/continuity/checkpoints/${encodeURIComponent(id)}/resume`, { method: 'POST' });
+            setCotSubView('live');
+          });
+        });
+        cotStreamEl.querySelectorAll('[data-cp-done]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const id = btn.getAttribute('data-cp-done');
+            await fetch(`/api/continuity/checkpoints/${encodeURIComponent(id)}/done`, { method: 'POST' });
+            loadContinuityPanel();
+          });
+        });
+        cotStreamEl.querySelectorAll('[data-cp-del]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const id = btn.getAttribute('data-cp-del');
+            await fetch(`/api/continuity/checkpoints/${encodeURIComponent(id)}`, { method: 'DELETE' });
+            loadContinuityPanel();
+          });
+        });
+      } catch (err) {
+        cotStreamEl.innerHTML = `<div class="cot-empty-hero"><h3>Continuity unavailable</h3><p>${escHtml(err.message)}</p></div>`;
+      }
+    }
+
+    async function loadTelemetryPanel() {
+      cotStreamEl.innerHTML = '<div class="cot-empty-hero"><h3>Loading Operational Telemetry…</h3></div>';
+      try {
+        const [info, syncLog, entries] = await Promise.all([
+          fetch('/api/node/info').then((r) => r.ok ? r.json() : {}).catch(() => ({})),
+          fetch('/api/sync/log').then((r) => r.ok ? r.json() : []).catch(() => []),
+          fetch('/api/entries').then((r) => r.ok ? r.json() : []).catch(() => []),
+        ]);
+        if (cotSubView !== 'telemetry') return;
+
+        const duckCfg = (() => {
+          try { return Object.assign({ floor: 0.04, thresh: 0.48, frames: 2 }, JSON.parse(localStorage.getItem('fieldlog_duck_cfg') || '{}')); }
+          catch (_) { return { floor: 0.04, thresh: 0.48, frames: 2 }; }
+        })();
+
+        const voiceLabel = info.voice?.openai_configured
+          ? `OpenAI ${info.voice.openai_model || ''}`
+          : `Ollama ${info.voice?.ollama_model || 'local'}`;
+        const ttsLabel = info.voice?.openai_configured
+          ? `TTS: ${info.voice.openai_tts_voice || 'coral'} · Local fallback`
+          : 'TTS: Kokoro-82M';
+
+        const recentSync = (Array.isArray(syncLog) ? syncLog : []).slice(-20).reverse();
+        const recentEntries = (Array.isArray(entries) ? entries : []).slice().sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0)).slice(0, 15);
+        const fmtB = (b) => {
+          if (!b) return '0 B';
+          const u = ['B', 'KB', 'MB', 'GB'];
+          const i = Math.min(u.length - 1, Math.floor(Math.log(b) / Math.log(1024)));
+          return (b / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1) + ' ' + u[i];
+        };
+
+        cotStreamEl.innerHTML = `
+          <article class="w-card kind-action">
+            <div class="w-head">
+              <div class="w-head-left">
+                <span class="w-icon emerald">🎙️</span>
+                <div class="w-title-block">
+                  <div class="w-title">Voice Pipeline &amp; Silero VAD v5</div>
+                  <div class="w-subtitle">${escHtml(voiceLabel)} · ${escHtml(ttsLabel)}</div>
+                </div>
+              </div>
+              <div class="w-meta">
+                <button type="button" class="btn" id="harness-reset-voice-mem">Reset Voice Memory</button>
+              </div>
+            </div>
+            <div class="w-body">
+              <div class="w-pill-list" style="margin-bottom:12px;">
+                <span class="w-pill">${info.neural_vad_ducking ? 'Silero VAD v5: ON' : 'Energy VAD'}</span>
+                <span class="w-pill">${info.voice?.music_separation_enabled ? 'Music Separation: ON' : 'Music Separation: Off'}</span>
+                <span class="w-pill">${info.voice?.openai_configured ? 'OpenAI Voice: Active' : 'OpenAI: Off'}</span>
+                <span class="w-pill">Ollama: ${escHtml(info.voice?.ollama_model || 'none')}</span>
+                ${info.voice?.whisper_model ? '<span class="w-pill">Local Whisper: Ready</span>' : ''}
+                <span class="w-pill">Kokoro-82M: Ready</span>
+              </div>
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;">
+                <label style="font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:4px;">
+                  <span>Duck Gain Floor: <strong id="h-val-floor" style="color:var(--text);">${Number(duckCfg.floor).toFixed(2)}</strong></span>
+                  <input id="h-cfg-floor" type="range" min="0.00" max="0.40" step="0.01" value="${duckCfg.floor}" />
+                </label>
+                <label style="font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:4px;">
+                  <span>Speech Trigger: <strong id="h-val-thresh" style="color:var(--text);">${Number(duckCfg.thresh).toFixed(2)}</strong></span>
+                  <input id="h-cfg-thresh" type="range" min="0.25" max="0.85" step="0.02" value="${duckCfg.thresh}" />
+                </label>
+                <label style="font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:4px;">
+                  <span>Barge-In Frames: <strong id="h-val-frames" style="color:var(--text);">${duckCfg.frames}</strong></span>
+                  <input id="h-cfg-frames" type="range" min="1" max="5" step="1" value="${duckCfg.frames}" />
+                </label>
+              </div>
+            </div>
+          </article>
+
+          <article class="w-card kind-shell_exec">
+            <div class="w-head">
+              <div class="w-head-left">
+                <span class="w-icon cyan">🗂️</span>
+                <div class="w-title-block">
+                  <div class="w-title">Field Logs (${recentEntries.length}${entries.length > 15 ? ` of ${entries.length}` : ''})</div>
+                  <div class="w-subtitle">Recorded video/audio entries · full view in Transcriptions</div>
+                </div>
+              </div>
+              <div class="w-meta">
+                <a class="btn" href="/transcriptions" style="text-decoration:none;">Open Transcriptions →</a>
+              </div>
+            </div>
+            <div class="w-body">
+              ${recentEntries.length ? `
+                <div class="w-table-wrap">
+                  <table class="w-table">
+                    <thead><tr><th>Entry ID</th><th>Size</th><th>Status</th><th>Transcript</th></tr></thead>
+                    <tbody>
+                      ${recentEntries.map((e) => `
+                        <tr>
+                          <td style="font-family:var(--mono);font-size:11.5px;">${escHtml(e.entry_id || '')}</td>
+                          <td>${escHtml(fmtB(e.total_bytes || 0))}</td>
+                          <td>${escHtml(e.transcript_status || (e.transcript ? 'ready' : 'none'))}</td>
+                          <td>${escHtml(String(e.transcript || '').slice(0, 80))}</td>
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              ` : '<div style="font-size:12.5px;color:var(--muted);">No field logs recorded yet.</div>'}
+            </div>
+          </article>
+
+          <article class="w-card kind-action">
+            <div class="w-head">
+              <div class="w-head-left">
+                <span class="w-icon amber">🔁</span>
+                <div class="w-title-block">
+                  <div class="w-title">Sync Events (${syncLog.length})</div>
+                  <div class="w-subtitle">Append-only replication log.jsonl</div>
+                </div>
+              </div>
+            </div>
+            <div class="w-body">
+              ${recentSync.length ? `
+                <div class="w-table-wrap">
+                  <table class="w-table">
+                    <thead><tr><th>Seq</th><th>Event</th><th>Entry</th><th>Hash</th></tr></thead>
+                    <tbody>
+                      ${recentSync.map((ev) => `
+                        <tr>
+                          <td>#${escHtml(ev.seq)}</td>
+                          <td>${escHtml(ev.event_type)}</td>
+                          <td style="font-family:var(--mono);font-size:11.5px;">${escHtml(ev.entry_id || '')}</td>
+                          <td style="font-family:var(--mono);font-size:11.5px;">${escHtml(String(ev.event_hash || '').slice(0, 12))}</td>
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              ` : '<div style="font-size:12.5px;color:var(--muted);">No sync events logged yet.</div>'}
+            </div>
+          </article>
+        `;
+
+        const syncDuck = () => {
+          const f = cotStreamEl.querySelector('#h-cfg-floor');
+          const t = cotStreamEl.querySelector('#h-cfg-thresh');
+          const fr = cotStreamEl.querySelector('#h-cfg-frames');
+          if (!f || !t || !fr) return;
+          const next = { floor: parseFloat(f.value), thresh: parseFloat(t.value), frames: parseInt(fr.value, 10) };
+          cotStreamEl.querySelector('#h-val-floor').textContent = next.floor.toFixed(2);
+          cotStreamEl.querySelector('#h-val-thresh').textContent = next.thresh.toFixed(2);
+          cotStreamEl.querySelector('#h-val-frames').textContent = String(next.frames);
+          try { localStorage.setItem('fieldlog_duck_cfg', JSON.stringify(next)); } catch (_) {}
+        };
+        ['#h-cfg-floor', '#h-cfg-thresh', '#h-cfg-frames'].forEach((sel) => {
+          cotStreamEl.querySelector(sel)?.addEventListener('input', syncDuck);
+        });
+        cotStreamEl.querySelector('#harness-reset-voice-mem')?.addEventListener('click', async () => {
+          await fetch('/api/voice/reset', { method: 'POST' });
+        });
+      } catch (err) {
+        cotStreamEl.innerHTML = `<div class="cot-empty-hero"><h3>Telemetry unavailable</h3><p>${escHtml(err.message)}</p></div>`;
+      }
+    }
 
     function isCotVisible() {
       return getVisibleTabIds().includes(COT_TAB_ID);
@@ -2569,9 +2906,20 @@
         return;
       }
 
-      cotStreamEl.innerHTML = filtered.map(renderEventCardHtml).join('');
+      // Anchor latest reasoning at the top of the viewport with subtle step dividers
+      const ordered = filtered.slice().reverse();
+      cotStreamEl.innerHTML = ordered.map((rec, idx) => {
+        const cardHtml = renderEventCardHtml(rec);
+        const tagged = idx === 0
+          ? cardHtml.replace('<article class="w-card ', '<article class="w-card is-latest ')
+          : cardHtml;
+        const divider = idx < ordered.length - 1
+          ? `<div class="cot-step-divider"><span>Step ${ordered.length - idx - 1}</span></div>`
+          : '';
+        return tagged + divider;
+      }).join('');
       if (cotAutoScroll) {
-        cotStreamEl.scrollTop = cotStreamEl.scrollHeight;
+        cotStreamEl.scrollTop = 0;
       }
     }
 
@@ -3435,10 +3783,16 @@
     connectWorkStream();
     loadRuns();
 
-    const resumeId = new URLSearchParams(window.location.search).get('resume');
+    const urlParams = new URLSearchParams(window.location.search);
+    const resumeId = urlParams.get('resume');
     if (resumeId) {
       focusTab(COT_TAB_ID);
       fetch(`/api/continuity/checkpoints/${encodeURIComponent(resumeId)}/resume`, { method: 'POST' }).catch(() => {});
+    }
+    const initPanel = urlParams.get('panel');
+    if (initPanel === 'continuity' || initPanel === 'telemetry' || initPanel === 'history') {
+      focusTab(COT_TAB_ID);
+      setCotSubView(initPanel);
     }
 
     // --- Live Activity Pill + Live Processes & Audit Drawer (/api/processes/stream) ---

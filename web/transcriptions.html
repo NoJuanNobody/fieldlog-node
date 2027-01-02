@@ -673,6 +673,12 @@
       <span>FieldLog</span>
       <span class="brand-tag">Transcriptions</span>
     </div>
+    <nav class="view-switcher" aria-label="Primary views" style="display:inline-flex;align-items:center;gap:4px;padding:3px;border-radius:10px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.12);">
+      <a href="/harness" data-view="/harness" class="btn" style="border:none;background:transparent;padding:5px 10px;">Harness</a>
+      <a href="/dashboard" data-view="/dashboard" class="btn" style="border:none;background:transparent;padding:5px 10px;">Dashboard</a>
+      <a href="/transcriptions" data-view="/transcriptions" class="btn primary" style="padding:5px 10px;">Transcriptions</a>
+      <a href="/settings" data-view="/settings" class="btn" style="border:none;background:transparent;padding:5px 10px;">Settings</a>
+    </nav>
     <div class="top-actions">
       <button id="btn-tx-pending" class="btn amber">Transcribe Pending</button>
       <a href="/api/transcriptions/export?format=md" class="btn">Export .md</a>
@@ -682,8 +688,17 @@
       <a href="/harness" class="btn">Harness</a>
       <a href="/dashboard" class="btn">Node</a>
       <a href="/" class="btn primary">Camera / Voice</a>
+      <a href="/camera" class="btn">Camera / Voice</a>
     </div>
   </header>
+  <script>
+    try {
+      sessionStorage.setItem('fieldlog_session_view', '/transcriptions');
+      document.querySelectorAll('.view-switcher a[data-view]').forEach((a) => {
+        a.addEventListener('click', () => { try { sessionStorage.setItem('fieldlog_session_view', a.getAttribute('data-view')); } catch (_) {} });
+      });
+    } catch (_) {}
+  </script>
 
   <main class="wrap">
     <section class="stats-grid">
